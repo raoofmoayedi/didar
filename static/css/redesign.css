@@ -27,3 +27,20 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .product-card .card-sellers{height:36px;min-height:36px;max-height:36px;flex:0 0 36px;margin:10px 0 0;overflow:hidden}
 .product-card .card-sellers a{display:block;width:100%;line-height:36px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--red);font-weight:600}
 .comparison-table .product-visual{width:220px;max-width:100%;height:160px;flex:0 0 160px;margin-inline:auto}
+
+/* Native radios keep brand filtering usable with a keyboard and without scripts. */
+.filter-panel .stack-form>.brand-filter{display:flex;flex-direction:column;gap:8px;margin:14px 0 8px}
+.brand-filter legend{padding:0;margin-bottom:10px;color:var(--ink);font-weight:600}
+.brand-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-height:252px;overflow-y:auto;padding:3px;margin:-3px;scrollbar-width:thin;scrollbar-color:#cbd0d7 transparent}
+.brand-option{position:relative;display:block;min-width:0;cursor:pointer}
+.filter-panel .brand-option input{width:1px;height:1px;min-height:0;padding:0;border:0}
+.brand-option>span{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px;height:100%;padding:9px 16px;border:1px solid #e1e4e8;border-radius:9px;background:#fff;color:#536170;font-size:12px;line-height:1.7;text-align:center;transition:background-color .18s,border-color .18s,color .18s}
+.brand-option bdi{min-width:0;overflow-wrap:anywhere;text-transform:uppercase;font-weight:600}
+.brand-option svg{position:absolute;inset-inline-end:4px;top:5px;width:11px;height:11px;stroke-width:2.5;visibility:hidden}
+.brand-option:hover>span{background:#f8f9fb;border-color:#bcc4ce}
+.brand-option input:checked+span{background:#fff2f3;border-color:var(--red);color:var(--red-dark);font-weight:600}
+.brand-option input:checked+span svg{visibility:visible}
+.brand-option input:focus-visible+span{outline:3px solid #5797cd;outline-offset:2px}
+.brand-option-all>span{justify-content:flex-start;padding-inline:12px 32px}
+.brand-option-all svg{inset-inline-end:12px;top:50%;transform:translateY(-50%);width:15px;height:15px}
+.brand-filter-empty{font-size:11px;color:var(--muted);line-height:1.9}

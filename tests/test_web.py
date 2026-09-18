@@ -2,6 +2,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
 from django.test import Client
 from django.urls import reverse
@@ -286,6 +287,40 @@ def test_search_price_sort_filter_and_invalid_range(client, market):
     response = client.get(reverse("search"), {"min_price": 30, "max_price": 10})
     assert response.status_code == 400
     assert response.context["form"].errors
+
+
+@pytest.mark.parametrize("brand", ["ASUS", "asus", "ایسوس"])
+def test_brand_filter_renders_one_selected_option_for_aliases(client, market, brand):
+    product = market["product"]
+    product.brand = "ASUS"
+    product.save(update_fields=["brand"])
+    sibling(market)
+
+    response = client.get(reverse("category", args=["phone"]), {"brand": brand})
+
+    assert response.status_code == 200
+    assert [item.pk for item in response.context["page_obj"]] == [product.pk]
+    html = BeautifulSoup(response.content, "html.parser")
+    options = html.select('input[type="radio"][name="brand"]')
+    assert [option["value"] for option in options if option.has_attr("checked")] == ["ASUS"]
+    assert sorted(option["value"] for option in options) == ["", "ASUS", "NOVA"]
+
+
+def test_brand_filter_preserves_unknown_selection_and_omits_empty_brands(client, market):
+    product = sibling(market)
+    product.brand = ""
+    product.save(update_fields=["brand"])
+    unknown = 'Missing & "Brand"'
+
+    response = client.get(reverse("category", args=["phone"]), {"brand": f"  {unknown}  "})
+
+    assert response.status_code == 200
+    assert response.context["result_count"] == 0
+    html = BeautifulSoup(response.content, "html.parser")
+    options = html.select('input[type="radio"][name="brand"]')
+    assert [option["value"] for option in options if option.has_attr("checked")] == [unknown]
+    assert sum(option["value"] == "" for option in options) == 1
+    assert {option["value"] for option in options} == {"", "NOVA", unknown}
 
 
 def test_technical_search_filters_and_validation(client, market):

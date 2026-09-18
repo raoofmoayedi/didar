@@ -1,0 +1,19 @@
+<fieldset class="brand-filter">
+  <legend>برند</legend>
+  <label class="brand-option brand-option-all">
+    <input class="sr-only" type="radio" name="brand" value="" {% if not selected_brand %}checked{% endif %}>
+    <span>همهٔ برندها<svg aria-hidden="true" viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg></span>
+  </label>
+  {% if brand_options %}
+  <div class="brand-options">
+    {% for brand in brand_options %}
+    <label class="brand-option">
+      <input class="sr-only" type="radio" name="brand" value="{{ brand }}" {% if selected_brand == brand %}checked{% endif %}>
+      <span><bdi>{{ brand }}</bdi><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m4 10 4 4 8-8"/></svg></span>
+    </label>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="brand-filter-empty">هنوز برندی در این دسته ثبت نشده است.</p>
+  {% endif %}
+</fieldset>

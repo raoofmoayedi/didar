@@ -27,7 +27,7 @@ from catalog.models import (
     SourceVariant,
     Store,
 )
-from catalog.profiles import PROFILES
+from catalog.profiles import PROFILES, normalize_brand
 from catalog.services.pricing import (
     catalog_price_summaries,
     catalog_sellers,
@@ -181,6 +181,20 @@ def search(request, category_slug=None):
     brands = BaseProduct.objects.filter(live_data(), is_active=True)
     if current_category:
         brands = brands.filter(category=current_category)
+    brands = list(brands.order_by("brand").values_list("brand", flat=True).distinct())
+    brand_options = [brand for brand in brands if brand.strip()]
+    selected_brand = (form["brand"].value() or "").strip()
+    selected_brand = next(
+        (
+            brand
+            for brand in brand_options
+            if normalize_brand(brand) == normalize_brand(selected_brand)
+        ),
+        selected_brand,
+    )
+    # Preserve filters from bookmarked URLs, even when a brand leaves the catalog.
+    if selected_brand and selected_brand not in brand_options:
+        brand_options.insert(0, selected_brand)
     technical_names = {"ram_gb", "storage_gb", "screen_inches", "connectivity", "edition"}
     if current_category:
         technical_names &= set(PROFILES.get(current_category.slug, {}).get("identity", []))
@@ -201,7 +215,9 @@ def search(request, category_slug=None):
             "page_obj": page,
             "result_count": len(products),
             "current_category": current_category,
-            "brands": brands.order_by("brand").values_list("brand", flat=True).distinct(),
+            "brands": brands,
+            "brand_options": brand_options,
+            "selected_brand": selected_brand,
             "technical_fields": technical_fields,
             "category_stores": category_stores.distinct().order_by("name"),
         },
