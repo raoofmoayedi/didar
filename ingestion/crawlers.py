@@ -388,6 +388,17 @@ class JSONLDCrawler(BaseStoreCrawler):
 
         def metadata(node, parent):
             attrs = {**parent.get("attributes", {}), **properties(node)}
+            explicit_model = text_value(node.get("model"))
+            mpn = text_value(node.get("mpn"))
+            if explicit_model:
+                model_evidence = {"kind": "schema_model", "value": explicit_model}
+            elif mpn:
+                model_evidence = {"kind": "mpn", "value": mpn}
+            else:
+                model_evidence = parent.get("_model_evidence") or {
+                    "kind": "configured" if parent.get("model") else "missing",
+                    "value": parent.get("model", ""),
+                }
             image = deref(next(iter(_list(node.get("image"))), ""))
             if isinstance(image, dict):
                 image = image.get("url") or image.get("contentUrl") or ""
@@ -398,9 +409,8 @@ class JSONLDCrawler(BaseStoreCrawler):
                 or text_value(node.get("category"))
                 or parent.get("category", ""),
                 "brand": text_value(node.get("brand")) or parent.get("brand", ""),
-                "model": text_value(node.get("model"))
-                or text_value(node.get("mpn"))
-                or parent.get("model", ""),
+                "model": explicit_model or mpn or parent.get("model", ""),
+                "_model_evidence": model_evidence,
                 "attributes": attrs,
                 "image_url": urljoin(url, image) if image else parent.get("image_url", ""),
                 "color": text_value(node.get("color")) or parent.get("color", ""),
@@ -564,6 +574,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                     "image_url": meta["image_url"],
                     "variants": [],
                     "_jsonld": product,
+                    "_model_evidence": meta["_model_evidence"],
                     "_parser_version": "jsonld-2",
                 }
                 leaf_nodes = list(leaves(product, initial, set(), product_id))
@@ -707,6 +718,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     "category": child_meta["category"],
                                     "brand": child_meta["brand"],
                                     "model": child_meta["model"],
+                                    "_model_evidence": child_meta["_model_evidence"],
                                     "attributes": child_meta["attributes"],
                                     "image_url": child_meta["image_url"],
                                     "color": color,

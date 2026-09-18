@@ -10,6 +10,7 @@ import gzip
 import json
 import os
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -66,12 +67,24 @@ def main():
             previous = {v.external_id: v for v in page.variants.filter(is_current=True)}
             result.update(
                 variants=len(variants),
+                previous_variants=len(previous),
+                previous_complete=sum(not missing(v) for v in previous.values()),
                 revised=sum(
                     v.external_id in previous
                     and v.identity_hash != previous[v.external_id].identity_hash
                     for v in variants
                 ),
                 complete=sum(not missing(v) for v in variants),
+                missing_counts=dict(Counter(key for v in variants for key in missing(v))),
+                field_statuses={
+                    key: field["status"]
+                    for key, field in record.get("_retailer_evidence", {})
+                    .get("field_evidence", {})
+                    .items()
+                },
+                offer_conditions=dict(Counter(v.preview_offer["condition"] for v in variants)),
+                price_kinds=dict(Counter(v.preview_offer["price_kind"] for v in variants)),
+                parser_version=record.get("_parser_version"),
                 conflicts=record.get("attributes", {}).get("identity_conflicts", []),
                 previously_published=sorted(
                     {v.product_id for v in previous.values() if v.product_id}

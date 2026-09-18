@@ -4,6 +4,7 @@ The dated HTML archives and manifest are evidence for parser regression review.
 This is bounded by known current pages, honors robots, and makes no catalog writes.
 """
 
+import argparse
 import gzip
 import json
 import os
@@ -26,19 +27,31 @@ from ingestion.http import CrawlError, SafeHTTPClient  # noqa: E402
 
 
 def main():
-    output = Path("data/catalog-audit") / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    output.mkdir(parents=True)
-    pages = list(
-        ProductPage.objects.filter(
-            source__enabled=True,
-            source__store__is_demo=False,
-            source__adapter__in=["technolife", "farnaa", "phone-jsonld"],
-            variants__is_current=True,
-        )
-        .select_related("source")
-        .distinct()
-        .order_by("pk")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--source", action="append", default=[], help="Exact source key; repeatable"
     )
+    parser.add_argument("--page-id", action="append", type=int, default=[], help="Known page ID")
+    parser.add_argument("--limit", type=int, default=20, help="Maximum known pages (1–1000)")
+    args = parser.parse_args()
+    if not 1 <= args.limit <= 1000:
+        parser.error("--limit must be between 1 and 1000")
+    selected = ProductPage.objects.filter(
+        source__enabled=True,
+        source__store__is_demo=False,
+        source__store__is_active=True,
+        source__adapter__in=["technolife", "farnaa", "phone-jsonld"],
+        variants__is_current=True,
+    )
+    if args.source:
+        selected = selected.filter(source__key__in=args.source)
+    if args.page_id:
+        selected = selected.filter(pk__in=args.page_id)
+    pages = list(selected.select_related("source").distinct().order_by("pk")[: args.limit])
+    if not pages:
+        parser.error("No current live pages match the selected scope")
+    output = Path("data/catalog-audit") / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    output.mkdir(parents=True)
     policies, limits = {}, {}
     for page in pages:
         origin = page.source.base_url
@@ -52,7 +65,9 @@ def main():
                 client.get(urljoin(origin, "/robots.txt"), content_types=("text/plain",))
             )
         except CrawlError as exc:
-            policies[origin] = RobotsPolicy("") if exc.status_code in (404, 410) else str(exc)
+            policies[origin] = (
+                RobotsPolicy("") if getattr(exc, "status_code", None) in (404, 410) else str(exc)
+            )
 
     def fetch(page):
         result = {"page_id": page.pk, "source_id": page.source_id, "url": page.url}
@@ -91,10 +106,14 @@ def main():
             {
                 "directory": str(output),
                 "pages": len(rows),
+                "limit": args.limit,
+                "scope": "selected known pages only; not full-store coverage",
                 "errors": sum(r["status"] == "error" for r in rows),
             }
         )
     )
+    if any(row["status"] == "error" for row in rows):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

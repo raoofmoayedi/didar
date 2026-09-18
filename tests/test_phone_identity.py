@@ -90,10 +90,25 @@ def test_model_label_colon_does_not_require_intervening_space():
 
 
 def test_explicit_package_and_negated_network_claims():
-    title = "گوشی موبایل مدل Alpha ظرفیت 128 گیگابایت بسته استاندارد"
+    title = "گوشی موبایل مدل Alpha 5G ظرفیت 128 گیگابایت بسته استاندارد"
     assert phone_title_identity(title)["package"] == "standard"
-    assert phone_title_identity(title + " به همراه هدیه")["package"].startswith("bundle-")
+    assert phone_title_identity(title)["network"] == "5g"
+    assert "package" not in phone_title_identity(title + " به همراه هدیه")
     assert "network" not in phone_title_identity("گوشی موبایل مدل Alpha بدون پشتیبانی از 5G")
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "without standard package",
+        "not a standard package",
+        "بدون بسته استاندارد",
+        "bundle",
+        "به همراه هدیه",
+    ],
+)
+def test_negated_or_unspecified_bundle_claim_never_becomes_a_package_identity(suffix):
+    assert "package" not in phone_title_identity("mobile phone model Alpha " + suffix)
 
 
 @pytest.mark.parametrize("network", ["4.5G", "۴.۵G", "4G / 4.5G"])
@@ -134,7 +149,7 @@ def test_numeric_merchant_mpn_is_replaced_with_explicit_model_not_published_with
     assert variant["model"] == "galaxy a57"
     assert variant["brand"] == "samsung"
     assert variant["attributes"] == {"storage_gb": 256, "ram_gb": 8}
-    assert record["_parser_version"] == "phone-jsonld-2"
+    assert record["_parser_version"] == "phone-jsonld-3"
     assert variant["price"] == "123000000" and variant["currency"] == "IRR"
     assert variant["registration"] is None
 
@@ -149,6 +164,100 @@ def test_explicit_numeric_model_is_preserved_and_title_model_is_not_required():
 def test_unknown_numeric_mpn_does_not_become_usable_model():
     record = parse_product("گوشی موبایل اقتصادی", sku="909661", mpn="909661")
     assert record["variants"][0]["model"] == ""
+
+
+@pytest.mark.parametrize("mpn", ["909661", "SKU-A9981"])
+def test_merchant_identifiers_remain_evidence_without_becoming_model_claims(mpn):
+    record = parse_product("mobile phone economy", sku=mpn, mpn=mpn)
+    variant = record["variants"][0]
+    assert variant["model"] == ""
+    assert variant["_model_evidence"] == {"kind": "mpn", "value": mpn}
+    assert "package" not in variant["attributes"]
+
+
+@pytest.mark.parametrize("mpn", ["909661", "SKU-A9981"])
+@pytest.mark.parametrize("labelled_title", [True, False])
+def test_nested_child_mpn_uses_only_its_own_explicit_title_model(mpn, labelled_title):
+    record = parse_product(
+        "mobile phone product family",
+        hasVariant=[
+            {
+                "@type": "Product",
+                "name": "mobile phone model Alpha" if labelled_title else "mobile phone economy",
+                "mpn": mpn,
+                "offers": {"@type": "Offer", "price": 100, "priceCurrency": "IRT"},
+            }
+        ],
+    )
+    variant = record["variants"][0]
+    assert variant["model"] == ("alpha" if labelled_title else "")
+    assert variant["_model_evidence"] == {"kind": "mpn", "value": mpn}
+    assert variant["_phone_identity_evidence"]["schema_model"] == ""
+
+
+def test_nested_explicit_numeric_model_is_not_confused_with_child_mpn():
+    record = parse_product(
+        "mobile phone product family",
+        hasVariant=[
+            {
+                "@type": "Product",
+                "name": "mobile phone model 106",
+                "model": "106",
+                "mpn": "SKU-106",
+                "offers": {"@type": "Offer", "price": 100, "priceCurrency": "IRT"},
+            }
+        ],
+    )
+    variant = record["variants"][0]
+    assert variant["model"] == "106"
+    assert variant["_model_evidence"] == {"kind": "schema_model", "value": "106"}
+    assert "identity_conflicts" not in variant["attributes"]
+
+
+@pytest.mark.parametrize("model", ["Alpha 4G", "Beta 5G", "SM-A123"])
+def test_unresolved_title_and_explicit_model_disagreement_requires_review(model):
+    from catalog.profiles import missing_identity
+
+    record = parse_product(
+        "mobile phone model Alpha 5G storage 128GB RAM 8GB standard package",
+        model=model,
+    )
+    variant = record["variants"][0]
+    attrs = variant["attributes"]
+    assert "model" in attrs["identity_conflicts"]
+    assert "source_identity_conflict" in missing_identity(
+        "phone", variant["brand"], variant["model"], attrs
+    )
+    assert variant["_phone_identity_evidence"]["schema_model"] == model
+    assert attrs["source_identity"]["model_source"] == "schema_model"
+
+
+@pytest.mark.parametrize(
+    "title", ["mobile phone model Alpha without 5G", "گوشی موبایل مدل Alpha بدون پشتیبانی از 5G"]
+)
+def test_negated_title_network_cannot_be_reintroduced_by_technical_extraction(title):
+    variant = parse_product(title)["variants"][0]
+    assert "network" not in variant["attributes"]
+
+
+def test_explicit_network_contradicting_negative_title_is_quarantined():
+    variant = parse_product(
+        "mobile phone model Alpha without 5G",
+        additionalProperty=[{"name": "network", "value": "5g"}],
+    )["variants"][0]
+    assert "network" not in variant["attributes"]
+    assert "network" in variant["attributes"]["identity_conflicts"]
+
+
+@pytest.mark.parametrize("suffix", ["bundle", "without standard package", "بدون بسته استاندارد"])
+def test_ambiguous_title_package_cannot_inherit_structured_standard_package(suffix):
+    variant = parse_product(
+        "mobile phone model Alpha " + suffix,
+        additionalProperty=[{"name": "package", "value": "standard"}],
+    )["variants"][0]
+    assert "package" not in variant["attributes"]
+    assert "package" in variant["attributes"]["identity_conflicts"]
+    assert variant["_phone_identity_evidence"]["package"]["status"] == "ambiguous"
 
 
 def test_title_and_structured_capacity_conflict_is_rejected():

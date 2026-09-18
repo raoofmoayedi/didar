@@ -1,6 +1,6 @@
 # بازار دیجیتال
 
-[دامنه و قرارداد محصول](docs/PRODUCT_SCOPE.fa.md) · [ممیزی تازه و راه‌اندازی](docs/BASELINE_AUDIT.fa.md) · [برنامهٔ اجرایی و اولویت‌ها](docs/EXECUTION_PLAN.fa.md)
+[دامنه و قرارداد محصول](docs/PRODUCT_SCOPE.fa.md) · [ممیزی تازه و راه‌اندازی](docs/BASELINE_AUDIT.fa.md) · [برنامهٔ اجرایی و اولویت‌ها](docs/EXECUTION_PLAN.fa.md) · [گزارش مرحلهٔ ۳: کیفیت استخراج](docs/EXTRACTION_QUALITY.fa.md)
 
 [پایش کرالر و پشتیبان‌گیری با آزمون بازیابی](OPERATIONS.fa.md)
 

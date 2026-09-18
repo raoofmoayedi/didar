@@ -1,4 +1,8 @@
-"""Public retailer state contracts and exact cross-store identity integration."""
+"""Synthetic retailer state contracts and exact cross-store identity integration.
+
+Fixtures can explicitly declare package/condition to exercise complete identities;
+those declarations are test inputs, not claims about the current retailer pages.
+"""
 
 import gzip
 import json
@@ -18,8 +22,10 @@ from ingestion.services import ingest_record
 from matching.services import match_variant
 
 
-def page(adapter, *, capacity=256, ram=8, available=True):
+def page(adapter, *, capacity=256, ram=8, available=True, package=None, condition=None):
     properties = {"حافظه داخلی": f"{capacity} گیگابایت", "حافظه RAM": f"{ram} گیگابایت"}
+    if package is not None:
+        properties["package"] = package
     title = f"Samsung Galaxy A56 5G {capacity}GB"
     if adapter == "technolife":
         data = {
@@ -52,9 +58,23 @@ def page(adapter, *, capacity=256, ram=8, available=True):
         state = {
             "props": {"pageProps": {"dehydratedState": {"queries": [{"state": {"data": data}}]}}}
         }
-        return (
+        markup = (
             '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(state) + "</script>"
         )
+        if condition is not None:
+            schema = {
+                "@type": "Product",
+                "sku": "99485",
+                "name": title,
+                "offers": {
+                    "@type": "Offer",
+                    "identifier": "seller-a",
+                    "itemCondition": condition,
+                    "price": 106663000,
+                },
+            }
+            markup += '<script type="application/ld+json">' + json.dumps(schema) + "</script>"
+        return markup
     schema = {
         "type": "Product",
         "name": title,
@@ -64,6 +84,8 @@ def page(adapter, *, capacity=256, ram=8, available=True):
         # This misleading currency tag must not scale the explicit UI price.
         "offers": {"price": 105999000, "priceCurrency": "IRR"},
     }
+    if condition is not None:
+        schema["offers"]["itemCondition"] = condition
     offers = [
         {
             "VariantId": 91350,
@@ -136,7 +158,7 @@ def test_technolife_gallery_fallback_skips_videos_and_handles_missing_images():
 
 
 @pytest.mark.parametrize("adapter,amount", [("technolife", 106663000), ("farnaa", 105999000)])
-def test_real_state_shape_extracts_specs_photos_and_toman(adapter, amount):
+def test_synthetic_state_shape_extracts_specs_photos_and_toman(adapter, amount):
     record = parsed(adapter)
     assert record["model"] == "galaxy a56 5g"
     assert record["brand"] == "samsung"
@@ -147,11 +169,13 @@ def test_real_state_shape_extracts_specs_photos_and_toman(adapter, amount):
     assert record["variants"][0]["price"] == amount
     assert record["variants"][0]["currency"] == "IRT"
     assert record["variants"][0]["registration"] is None
+    assert record["variants"][0]["condition"] is None
+    assert "package" not in record["attributes"]
     assert parsed(adapter, available=False)["variants"][0]["availability"] == "out_of_stock"
 
 
 @pytest.mark.django_db
-def test_live_cross_store_match_capacity_split_images_and_registration():
+def test_explicit_synthetic_cross_store_match_capacity_split_images_and_registration():
     Category.objects.create(slug="phone", name="موبایل")
     variants = []
     for adapter, capacity in [("technolife", 256), ("farnaa", 256), ("farnaa", 128)]:
@@ -169,7 +193,12 @@ def test_live_cross_store_match_capacity_split_images_and_registration():
                 "config": {"allow_structured_identity": True},
             },
         )
-        record = parsed(adapter, capacity=capacity)
+        record = parsed(
+            adapter,
+            capacity=capacity,
+            package="standard",
+            condition="https://schema.org/NewCondition",
+        )
         record["external_id"] += str(capacity)
         variant = ingest_record(source, record)[0]
         decision = match_variant(variant, use_llm=False)
@@ -184,8 +213,85 @@ def test_live_cross_store_match_capacity_split_images_and_registration():
     assert "source_identity" not in product.attributes
     assert price_summary(product)["store_count"] == 0  # No invented registration claim.
     summary = price_summary(product, registration="any")
-    assert summary["store_count"] == 2 and summary["min_price"] == 105999000
+    # Farnaa's observed amount has no verified payment mode; identity matching
+    # cannot promote it to a comparable cash price.
+    assert summary["store_count"] == 1 and summary["min_price"] == 106663000
     assert Offer.objects.filter(registration="unknown").count() == 3
+    assert Offer.objects.filter(price_kind="unknown", price_toman__isnull=True).count() == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("adapter", ["technolife", "farnaa"])
+def test_missing_package_stays_unknown_and_requires_review(adapter):
+    from catalog.models import ReviewTask
+
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(slug=adapter, name=adapter)
+    source = Source.objects.create(
+        key=adapter,
+        store=store,
+        adapter=adapter,
+        base_url="https://" + ("www.technolife.com" if adapter == "technolife" else "farnaa.com"),
+        config={"allow_structured_identity": True},
+    )
+    record = parsed(adapter, condition="https://schema.org/NewCondition")
+    assert "package" not in record["attributes"]
+    assert record["_retailer_evidence"]["field_evidence"]["package"]["status"] == "missing"
+    variant = ingest_record(source, record)[0]
+    decision = match_variant(variant, use_llm=False)
+    assert isinstance(decision, ReviewTask)
+    assert decision.reason == "missing_identity"
+    assert "package" in decision.evidence["missing"]
+    variant.refresh_from_db()
+    assert variant.product_id is None
+    assert not BaseProduct.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("adapter", ["technolife", "farnaa"])
+def test_missing_condition_stays_unknown_and_is_not_a_new_offer(adapter):
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(slug=adapter, name=adapter)
+    source = Source.objects.create(
+        key=adapter,
+        store=store,
+        adapter=adapter,
+        base_url="https://" + ("www.technolife.com" if adapter == "technolife" else "farnaa.com"),
+        config={"allow_structured_identity": True},
+    )
+    record = parsed(adapter, package="standard")
+    assert record["variants"][0]["condition"] is None
+    assert record["variants"][0]["_condition_evidence"] == {"status": "missing", "observations": []}
+    variant = ingest_record(source, record)[0]
+    match_variant(variant, use_llm=False)
+    variant.refresh_from_db()
+    assert variant.product_id is not None
+    assert variant.offers.get().condition == "unknown"
+    assert price_summary(variant.product, registration="any")["min_price"] is None
+
+
+@pytest.mark.django_db
+def test_farnaa_unverified_payment_mode_excludes_amount_but_preserves_raw_evidence():
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(slug="farnaa", name="Farnaa")
+    source = Source.objects.create(
+        key="farnaa",
+        store=store,
+        adapter="farnaa",
+        base_url="https://farnaa.com",
+        config={"allow_structured_identity": True},
+    )
+    record = parsed("farnaa", package="standard", condition="https://schema.org/NewCondition")
+    assert record["variants"][0]["price_kind"] == "unknown"
+    assert record["variants"][0]["price"] == 105999000
+    variant = ingest_record(source, record)[0]
+    match_variant(variant, use_llm=False)
+    variant.refresh_from_db()
+    offer = variant.offers.get()
+    assert offer.condition == "new" and offer.availability == "in_stock"
+    assert offer.price_kind == "unknown" and offer.price_toman is None
+    assert price_summary(variant.product, registration="any")["min_price"] is None
+    assert offer.observations.get().snapshot.raw_data["variants"][0]["price"] == 105999000
 
 
 @pytest.mark.django_db
@@ -209,9 +315,17 @@ def test_structured_catalog_requires_explicit_opt_in_and_unambiguous_package(ena
     assert variant.reviews.filter(status="pending").exists()
 
 
-def test_unknown_numeric_specs_are_not_guessed_and_bundle_is_separate():
-    attrs = technical_attributes("phone", {"حافظه داخلی": "نامشخص"}, "Galaxy A56 bundle", "")
-    assert "storage_gb" not in attrs and attrs["package"].startswith("bundle-")
+def test_unknown_numeric_specs_and_unspecified_bundle_composition_are_not_guessed():
+    evidence = {}
+    attrs = technical_attributes(
+        "phone", {"حافظه داخلی": "نامشخص"}, "Galaxy A56 bundle", "", evidence=evidence
+    )
+    assert "storage_gb" not in attrs and "package" not in attrs
+    assert evidence["package"]["status"] == "ambiguous"
+    claim = evidence["package"]["observations"]
+    assert len(claim) == 1
+    assert claim[0]["source"] == "title/model"
+    assert claim[0]["raw"].strip() == "galaxy a56 bundle"
 
 
 def test_retailer_specs_recognize_explicit_network_gpu_and_sim_labels():
@@ -328,7 +442,7 @@ def test_new_conflicting_source_specs_withdraw_old_price_without_rewriting_histo
         base_url="https://www.technolife.com",
         config={"allow_structured_identity": True},
     )
-    record = parsed("technolife")
+    record = parsed("technolife", package="standard", condition="https://schema.org/NewCondition")
     if not previously_known:
         record["attributes"].pop("network")
     variant = ingest_record(source, record, observed_at=timezone.now() - timedelta(hours=1))[0]
@@ -398,7 +512,9 @@ def test_farnaa_dom_specs_are_used_when_schema_has_no_additional_properties():
         ("پردازنده گرافیکی - GPU", " پردازنده گرافیکی - gpu "),
     ],
 )
-def test_farnaa_dom_normalized_label_collision_preserves_structured_gpu(schema_label, dom_label):
+def test_farnaa_dom_schema_conflicts_preserve_both_claims_and_quarantine_identity(
+    schema_label, dom_label
+):
     soup = BeautifulSoup(page("farnaa"), "html.parser")
     node = soup.select_one('script[type="application/ld+json"]')
     data = json.loads(node.string)
@@ -420,14 +536,20 @@ def test_farnaa_dom_normalized_label_collision_preserves_structured_gpu(schema_l
             {"category": "phone"},
         )
     )
-    assert record["attributes"]["gpu"] == "apple gpu (6-core graphics)"
-    assert record["attributes"]["ram_gb"] == 8
-    assert "identity_conflicts" not in record["attributes"]
-    assert record["_retailer_evidence"]["properties"] == {
-        "حافظه داخلی": "256 گیگابایت",
-        "حافظه RAM": "8 گیگابایت",
-        schema_label: "Apple GPU (6-core graphics)",
-    }
+    assert "gpu" not in record["attributes"]
+    assert "ram_gb" not in record["attributes"]
+    assert "ram_gb" in record["attributes"]["identity_conflicts"]
+    evidence = record["_retailer_evidence"]
+    for field, values in (
+        ("gpu", {"Apple GPU (6-core graphics)", "Ceramic Shield glass (2024 gen)"}),
+        ("ram_gb", {"8 گیگابایت", "12 گیگابایت"}),
+    ):
+        claims = evidence["field_evidence"][field]
+        assert claims["status"] == "conflict"
+        assert {item["raw"] for item in claims["observations"]} == values
+        assert any(item["source"].startswith("jsonld.") for item in claims["observations"])
+        assert any(item["source"].startswith("dom.") for item in claims["observations"])
+    assert len(evidence["properties"]) == 5
 
 
 def test_bounded_gzip_valid_and_size_limit():
@@ -484,7 +606,10 @@ def test_complete_page_withdraws_missing_offer_but_partial_import_preserves_it(c
     assert (offer.availability == "discontinued") is complete
     assert variant.reviews.filter(status="pending").exists() is (not complete)
     first.refresh_from_db()
-    assert first.price_toman == 105999000 and first.availability == "in_stock"
+    assert first.price_toman is None and first.availability == "in_stock"
+    assert first.conditions["price_kind"] == "unknown"
+    # Preserve the raw observed amount even when its payment mode is unknown.
+    assert first.snapshot.raw_data["variants"][0]["price"] == 105999000
     if complete:
         assert offer.observations.count() == 2
         # A returning merchant SKU receives a new revision; old evidence survives.
@@ -503,7 +628,57 @@ def test_missing_seller_state_is_not_reported_as_known_unavailability():
         )
 
 
-def test_verified_manufacturer_facts_are_model_specific_and_do_not_apply_to_bundles():
+def _technolife_with_seller_groups(groups):
+    soup = BeautifulSoup(page("technolife"), "html.parser")
+    node = soup.select_one("script#__NEXT_DATA__")
+    state = json.loads(node.string)
+    data = state["props"]["pageProps"]["dehydratedState"]["queries"][0]["state"]["data"]
+    data["seller_items_component"] = groups
+    node.string = json.dumps(state)
+    source = SimpleNamespace(adapter="technolife", config={})
+    return list(
+        TechnolifeCrawler(source).parse_html(
+            str(soup), "https://www.technolife.com/product-99485/", {"category": "phone"}
+        )
+    )
+
+
+@pytest.mark.parametrize("groups", [None, {}, [{}], [{"seller_items": None}]])
+def test_incomplete_technolife_seller_state_cannot_withdraw_existing_offers(groups):
+    with pytest.raises(CrawlError, match="seller (state|group)"):
+        _technolife_with_seller_groups(groups)
+
+
+@pytest.mark.parametrize("conflicting_field", ["price", "color"])
+def test_technolife_rejects_same_offer_identifier_with_conflicting_claims(conflicting_field):
+    first = {
+        "color": {"value": "black"},
+        "seller_items": [{"_id": "same-offer", "price": 10000000, "available": 2}],
+    }
+    second = deepcopy(first)
+    if conflicting_field == "price":
+        second["seller_items"][0]["price"] = 20000000
+    else:
+        second["color"]["value"] = "white"
+    with pytest.raises(CrawlError, match="duplicate seller identifier.*conflicting"):
+        _technolife_with_seller_groups([first, second])
+
+
+def test_technolife_exact_duplicate_offer_is_deduplicated_without_losing_price():
+    group = {
+        "color": {"value": "black"},
+        "seller_items": [{"_id": "same-offer", "price": 10000000, "available": 2}],
+    }
+    records = _technolife_with_seller_groups([group, deepcopy(group)])
+    assert len(records) == 1
+    assert len(records[0]["variants"]) == 1
+    offer = records[0]["variants"][0]
+    assert offer["external_id"] == "same-offer"
+    assert offer["price"] == 10000000 and offer["color"] == "black"
+    assert offer["availability"] == "in_stock"
+
+
+def test_model_name_does_not_supply_unobserved_manufacturer_or_package_facts():
     crawler = TechnolifeCrawler(SimpleNamespace(adapter="technolife", config={}))
 
     def record(title, model):
@@ -520,13 +695,14 @@ def test_verified_manufacturer_facts_are_model_specific_and_do_not_apply_to_bund
             evidence={},
         )
 
-    exact = record("روتر شیائومی مدل AX1500", "AX1500")
-    assert exact["attributes"]["pack_count"] == 1
-    assert exact["attributes"]["network_standard"] == "802.11ax"
-    assert exact["_retailer_evidence"]["manufacturer_reference"].startswith("https://www.mi.com/")
     for title, model in [
+        ("روتر شیائومی مدل AX1500", "AX1500"),
         ("روتر AX1500 بسته دو عددی", "AX1500"),
         ("Router AX1500 bundle", "AX1500"),
         ("Router AX3000", "AX3000"),
     ]:
-        assert "pack_count" not in record(title, model)["attributes"]
+        result = record(title, model)
+        assert "pack_count" not in result["attributes"]
+        assert "network_standard" not in result["attributes"]
+        assert "package" not in result["attributes"]
+        assert "manufacturer_reference" not in result["_retailer_evidence"]

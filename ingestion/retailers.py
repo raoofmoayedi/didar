@@ -4,7 +4,6 @@ Both retailers currently label toman amounts IRR in some JSON-LD. These adapters
 use the same explicit product/offer state that renders the public toman UI.
 """
 
-import hashlib
 import json
 import re
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
@@ -16,6 +15,15 @@ from catalog.profiles import normalize_attributes, normalize_brand, normalize_te
 from .crawlers import JSONLDCrawler
 from .discovery import RobotsPolicy
 from .http import CrawlError, SafeHTTPClient
+from .property_evidence import extract_property_attributes
+from .retailer_claims import (
+    NEGATION,
+    choose_farnaa_product,
+    explicit_package,
+    offer_conditions,
+    product_schema,
+    stock_claim,
+)
 
 BRANDS = {
     "انکر": "anker",
@@ -65,19 +73,6 @@ ATTRIBUTE_LABELS = {
     "panel": ["نوع پنل", "پنل", "تکنولوژی پنل"],
     "case_mm": ["اندازه قاب", "قطر قاب", "سایز ساعت"],
     "network_standard": ["استاندارد بی سیم", "استاندارد شبکه بی سیم", "استانداردهای بی سیم"],
-}
-
-# Audited manufacturer facts for the standard, single-device retail package.
-# These never supply prices or availability, and never apply to bundles.
-MANUFACTURER_FACTS = {
-    ("network", "xiaomi", "ax1500"): {
-        "attributes": {"network_standard": "802.11ax", "pack_count": 1},
-        "url": "https://www.mi.com/tr/product/xiaomi-router-ax1500/specs/",
-    },
-    ("network", "huawei", "be3"): {
-        "attributes": {"network_standard": "802.11be", "pack_count": 1},
-        "url": "https://consumer.huawei.com/uk/routers/wifi-be3/specs/",
-    },
 }
 
 
@@ -135,65 +130,74 @@ def explicit_title_model(title):
     return re.split(r"\s+(?:ظرفیت|حافظه|رم|سایز|اندازه)\s+", match[1])[0].strip()
 
 
-def technical_attributes(category, properties, raw_model, title):
-    props = {normalize_text(clean(key)): clean(value) for key, value in properties.items()}
-    attrs = {}
-    for key, labels in ATTRIBUTE_LABELS.items():
-        values = [
-            value
-            for label, value in props.items()
-            if any(label == expected or label.startswith(expected + " (") for expected in labels)
-        ]
-        if not values:
-            continue
-        value = normalize_text(values[0])
-        if key in {"storage_gb", "ram_gb", "screen_inches", "refresh_hz", "case_mm"}:
-            pattern = r"(\d+(?:\.\d+)?)\s*(gb|tb|mb|گیگابایت|گیگ|ترابایت|مگابایت|اینچ|inch|hz|هرتز|mm|میلی متر)?"
-            match = re.match(pattern, value)
-            if not match:
-                continue
-            if not match[2] and value[match.end() :].strip():
-                continue
-            unit = "mb" if match[2] == "مگابایت" else match[2] or ""
-            value = match[1] + " " + unit
-        try:
-            attrs.update(normalize_attributes(category, {key: value}))
-        except ValueError:
-            continue  # Missing identity is reviewed, never filled with a guessed value.
+def technical_attributes(category, properties, raw_model, title, *, evidence=None):
+    rows = (
+        [{"label": k, "value": v, "source": "properties"} for k, v in properties.items()]
+        if isinstance(properties, dict)
+        else properties
+    )
+    props = {}
+    for row in rows:
+        key = normalize_text(clean(row["label"]))
+        props[key] = " | ".join(filter(None, [props.get(key), clean(row.get("value"))]))
+    attrs, field_evidence = extract_property_attributes(category, rows, ATTRIBUTE_LABELS)
+    if evidence is not None:
+        evidence.update(field_evidence)
     text = normalize_text(raw_model + " " + title)
     if category == "television" and "screen_inches" not in attrs:
         size = re.search(r"\b(\d{2,3})\s*(?:inch|اینچ)\b", text)
         if size:
             attrs["screen_inches"] = int(size[1])
     if category == "phone":
-        networks = " ".join(
-            normalize_text(v)
-            for k, v in props.items()
-            if k
-            in {
-                "شبکه اینترنت",
-                "شبکه های ارتباطی",
-                "شبکه ارتباطی",
-                "شبکه های مخابراتی قابل پشتیبانی",
-            }
-        )
+        network_labels = {
+            "network",
+            "شبکه اینترنت",
+            "شبکه های ارتباطی",
+            "شبکه ارتباطی",
+            "شبکه های مخابراتی قابل پشتیبانی",
+        }
 
-        def network_claim(value):
+        def network_claim(value, *, specification=False):
             value = re.sub(r"(?<![\w.])4\.5g\b", "4g", value)
-            return next(
-                (
-                    standard
-                    for standard in ("5g", "4g", "3g", "2g")
-                    if re.search(r"(?<![\w.])" + standard + r"\b", value)
-                ),
-                "",
-            )
+            values = set(re.findall(r"(?<![\w.])[2345]g\b", value))
+            if not values:
+                return "", False
+            if re.search(NEGATION, value):
+                return "", True
+            if len(values) > 1 and not specification:
+                return "", True
+            return max(values), False  # Explicit list of supported generations.
 
-        declared_network, spec_network = network_claim(text), network_claim(networks)
-        if declared_network and spec_network and declared_network != spec_network:
+        claims = [("title", title, False), ("model", raw_model, False)] + [
+            (row.get("source", "properties") + ":" + str(row["label"]), row.get("value"), True)
+            for row in rows
+            if normalize_text(clean(row["label"])) in network_labels
+        ]
+        observations, values, ambiguous = [], set(), False
+        for source, raw, is_spec in claims:
+            value, uncertain = network_claim(normalize_text(clean(raw)), specification=is_spec)
+            if value or uncertain:
+                observations.append({"source": source, "raw": raw, "normalized": value or None})
+            if value:
+                values.add(value)
+            ambiguous = ambiguous or uncertain
+        status = (
+            "conflict"
+            if len(values) > 1
+            else "ambiguous"
+            if ambiguous
+            else "observed"
+            if values
+            else "missing"
+        )
+        if status == "observed":
+            attrs["network"] = next(iter(values))
+        elif status in {"conflict", "ambiguous"}:
             attrs.setdefault("identity_conflicts", []).append("network")
-        elif declared_network or spec_network:
-            attrs["network"] = declared_network or spec_network
+        if evidence is not None:
+            evidence["network"] = {"status": status, "observations": observations}
+            if status == "observed":
+                evidence["network"]["value"] = attrs["network"]
     if category in {"tablet", "watch"}:
         sim = next(
             (
@@ -269,12 +273,13 @@ def technical_attributes(category, properties, raw_model, title):
         found = re.search(r"(\d+(?:\.\d+)?)\s*(ترابایت|گیگابایت|tb|gb)\b", storage)
         if found:
             attrs.update(normalize_attributes(category, {"storage_gb": found[0]}))
-    # These catalog sections contain individual retail products, not seller bundles.
-    # Explicit bundles retain a distinct identity and are excluded from automation.
-    if re.search(r"bundle|باندل|به همراه|همراه با|\bkit\b", text):
-        attrs["package"] = "bundle-" + hashlib.sha256(text.encode()).hexdigest()[:16]
-    else:
-        attrs["package"] = "standard"
+    package, package_evidence = explicit_package(rows, title, raw_model)
+    if package:
+        attrs["package"] = package
+    if evidence is not None:
+        evidence["package"] = package_evidence
+    if attrs.get("identity_conflicts"):
+        attrs["identity_conflicts"] = sorted(set(attrs["identity_conflicts"]))
     return attrs
 
 
@@ -319,7 +324,8 @@ class RetailerCrawler(JSONLDCrawler):
         evidence,
     ):
         brand = BRANDS.get(normalize_text(brand), normalize_brand(brand))
-        attributes = technical_attributes(category, properties, model, title)
+        fields = {}
+        attributes = technical_attributes(category, properties, model, title, evidence=fields)
         normalized_model = canonical_model(model, brand, category)
         if category == "phone":
             from .phone_crawler import phone_title_identity
@@ -332,8 +338,16 @@ class RetailerCrawler(JSONLDCrawler):
                 if key in attributes and attributes[key] != title_identity[key]:
                     attributes.pop(key)
                     attributes.setdefault("identity_conflicts", []).append(key)
+                    fields[key]["status"] = "conflict"
+                    fields[key].pop("value", None)
                 else:
                     attributes[key] = title_identity[key]
+                    fields.setdefault(key, {"observations": []}).update(
+                        status="observed", value=title_identity[key]
+                    )
+                fields[key]["observations"].append(
+                    {"source": "title", "raw": title, "normalized": title_identity[key]}
+                )
             if not normalized_model:
                 normalized_model = title_model
             elif title_model and normalized_model == (
@@ -342,6 +356,8 @@ class RetailerCrawler(JSONLDCrawler):
                 # Some subtitles omit GB after the storage value; the labelled
                 # title must independently corroborate that exact model prefix.
                 normalized_model = title_model
+            if normalized_model and title_model and normalized_model != title_model:
+                attributes.setdefault("identity_conflicts", []).append("model")
             evidence["phone_title_identity"] = {"model": title_model, **title_identity}
         if category == "laptop" and attributes.get("gpu"):
             title_gpu = re.search(
@@ -351,15 +367,18 @@ class RetailerCrawler(JSONLDCrawler):
             if title_gpu and spec_gpu and title_gpu.groups() != spec_gpu.groups():
                 attributes.pop("gpu")
                 attributes.setdefault("identity_conflicts", []).append("gpu")
-        facts = MANUFACTURER_FACTS.get((category, brand, normalized_model))
-        if (
-            facts
-            and attributes.get("package") == "standard"
-            and not re.search(r"\bpack\b|بسته|مجموعه", normalize_text(title + " " + model))
-        ):
-            for key, value in facts["attributes"].items():
-                attributes.setdefault(key, value)
-            evidence["manufacturer_reference"] = facts["url"]
+        fields["model"] = {
+            "status": "conflict"
+            if "model" in attributes.get("identity_conflicts", [])
+            else "observed"
+            if normalized_model
+            else "missing",
+            "observations": [{"source": "model", "raw": model}, {"source": "title", "raw": title}],
+        }
+        if fields["model"]["status"] == "observed":
+            fields["model"]["value"] = normalized_model
+        evidence["field_evidence"] = fields
+        evidence["extraction_policy"] = "source-claims-v1"
         attributes["source_identity"] = {
             "adapter": self.source.adapter,
             "model_raw": model,
@@ -383,7 +402,7 @@ class RetailerCrawler(JSONLDCrawler):
 
 class TechnolifeCrawler(RetailerCrawler):
     host = "www.technolife.com"
-    parser_version = "technolife-3"
+    parser_version = "technolife-4"
 
     @staticmethod
     def product_image(soup, info, url):
@@ -433,25 +452,40 @@ class TechnolifeCrawler(RetailerCrawler):
         if data is None or not data.get("product_info"):
             raise CrawlError("Technolife product info is missing")
         info = data["product_info"]
-        if "seller_items_component" not in data:
-            raise CrawlError("Technolife seller state is missing; availability is unverified")
-        properties = {
-            row["item"]: row.get("value", "")
-            for group in data.get("configurations_component") or []
-            for row in group.get("info") or []
+        groups = data.get("seller_items_component")
+        if not isinstance(groups, list):
+            raise CrawlError(
+                "Technolife seller state is missing or invalid; availability is unverified"
+            )
+        properties = [
+            {
+                "label": row["item"],
+                "value": row.get("value"),
+                "source": f"state.configurations[{gi}].info[{ri}]",
+            }
+            for gi, group in enumerate(data.get("configurations_component") or [])
+            for ri, row in enumerate(group.get("info") or [])
             if row.get("item")
-        }
+        ]
         image, image_selection = self.product_image(soup, info, url)
         variants = []
-        seen = set()
-        for group in data.get("seller_items_component") or []:
-            for offer in group.get("seller_items") or []:
+        seen = {}
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("seller_items"), list):
+                raise CrawlError("Technolife seller group is incomplete")
+            for offer in group["seller_items"]:
+                if not isinstance(offer, dict):
+                    raise CrawlError("Technolife seller item is invalid")
                 identifier = str(offer.get("_id") or "")
                 if not identifier:
                     raise CrawlError("Technolife seller item lacks a stable identifier")
                 if identifier in seen:
+                    if seen[identifier] != (offer, group.get("color")):
+                        raise CrawlError(
+                            "Technolife duplicate seller identifier has conflicting claims"
+                        )
                     continue
-                seen.add(identifier)
+                seen[identifier] = (offer, group.get("color"))
                 price = (
                     offer.get("discounted_price")
                     if offer.get("discounted_price") is not None
@@ -463,14 +497,22 @@ class TechnolifeCrawler(RetailerCrawler):
                         "price": price,
                         "currency": "IRT",
                         "price_kind": "cash",
-                        "availability": "in_stock"
-                        if offer.get("available", 0) > 0
-                        else "out_of_stock",
-                        "condition": "new",
+                        "availability": stock_claim(offer.get("available")),
+                        "condition": offer.get("itemCondition"),
                         "color": (group.get("color") or {}).get("value", ""),
                         "warranty": clean(offer.get("guarantee"))[:150],
                         "registration": defaults.get("registration"),
                         "marketplace_seller": offer.get("seller"),
+                        "_stock_evidence": {
+                            "source": "seller_items.available",
+                            "raw": offer.get("available"),
+                        },
+                        "_price_evidence": {
+                            "source": "seller_items",
+                            "policy": "regular_toman_price_excludes_loan_bnpl",
+                            "raw_price": offer.get("price"),
+                            "raw_discounted_price": offer.get("discounted_price"),
+                        },
                     }
                 )
         if not variants:
@@ -480,9 +522,12 @@ class TechnolifeCrawler(RetailerCrawler):
                     "price": None,
                     "currency": "IRT",
                     "availability": "out_of_stock",
-                    "condition": "new",
+                    "condition": None,
                 }
             ]
+        offer_conditions(
+            variants, product_schema(soup, str(info["code"]).removeprefix("TLP-")), info["title"]
+        )
         yield self.record(
             url=urljoin(url, "/product-" + str(info["code"]).removeprefix("TLP-") + "/"),
             external_id=info["code"],
@@ -498,6 +543,7 @@ class TechnolifeCrawler(RetailerCrawler):
                 "category": info.get("category"),
                 "properties": properties,
                 "currency_source": "public product state / toman UI",
+                "payment_source": "regular seller_items only; cluster_seller_items LOAN/BNPL excluded",
                 "image_selection": image_selection,
             },
         )
@@ -505,31 +551,12 @@ class TechnolifeCrawler(RetailerCrawler):
 
 class FarnaaCrawler(RetailerCrawler):
     host = "farnaa.com"
-    parser_version = "farnaa-2"
+    parser_version = "farnaa-3"
 
     def parse_html(self, html, url, defaults=None, mapping=None):
         defaults = defaults or {}
         soup = BeautifulSoup(html, "html.parser")
-        product = None
-        for script in soup.select('script[type="application/ld+json"]'):
-            try:
-                value = json.loads(script.string or script.get_text())
-                if value.get("type") == "Product":
-                    product = value
-                    break
-            except (ValueError, AttributeError):
-                continue
-        if product is None:
-            for script in soup.select('script[type="application/ld+json"]'):
-                try:
-                    value = json.loads(script.string or script.get_text())
-                    if value.get("@type") == "Product":
-                        product = value
-                        break
-                except (ValueError, AttributeError):
-                    continue
-        if product is None:
-            raise CrawlError("Farnaa product schema is missing")
+        product = choose_farnaa_product(soup, url)
         raw_offers = []
         found_offers = False
         for script in soup.find_all("script"):
@@ -541,23 +568,29 @@ class FarnaaCrawler(RetailerCrawler):
                 break
         if not found_offers or not isinstance(raw_offers, list):
             raise CrawlError("Farnaa variant state is invalid")
-        properties = {
-            row["name"]: row.get("value", "")
-            for row in product.get("additionalProperty", [])
+        properties = [
+            {
+                "label": row["name"],
+                "value": row.get("value"),
+                "source": f"jsonld.additionalProperty[{index}]",
+            }
+            for index, row in enumerate(product.get("additionalProperty", []))
             if row.get("name")
-        }
-        known_labels = {normalize_text(clean(label)) for label in properties}
-        for row in soup.select(".specification-item"):
+        ]
+        for index, row in enumerate(soup.select(".specification-item")):
             label, value = (
                 row.select_one(".specification-label"),
                 row.select_one(".specification-value"),
             )
             if label and value:
                 label_text = clean(label.get_text())
-                normalized_label = normalize_text(label_text)
-                if normalized_label not in known_labels:
-                    properties[label_text] = clean(value.get_text())
-                    known_labels.add(normalized_label)
+                properties.append(
+                    {
+                        "label": label_text,
+                        "value": clean(value.get_text()),
+                        "source": f"dom.specification-item[{index}]",
+                    }
+                )
         model_node = soup.select_one("span.category > p")
         model = clean(model_node.get_text()) if model_node else ""
         variants = [
@@ -565,12 +598,18 @@ class FarnaaCrawler(RetailerCrawler):
                 "external_id": str(offer["VariantId"]),
                 "price": offer.get("SellerPrice"),
                 "currency": "IRT",
-                "price_kind": "cash",
-                "availability": "in_stock" if offer.get("Count", 0) > 0 else "out_of_stock",
-                "condition": "new",
+                "price_kind": "unknown",
+                "availability": stock_claim(offer.get("Count")),
+                "condition": offer.get("itemCondition"),
                 "color": offer.get("ProductOption") or "",
                 "warranty": clean(offer.get("Guarantee"))[:150],
                 "registration": defaults.get("registration"),
+                "_stock_evidence": {"source": "variants.Count", "raw": offer.get("Count")},
+                "_price_evidence": {
+                    "source": "variants.SellerPrice",
+                    "status": "payment_mode_unverified",
+                    "raw": offer.get("SellerPrice"),
+                },
             }
             for offer in raw_offers
         ]
@@ -581,9 +620,10 @@ class FarnaaCrawler(RetailerCrawler):
                     "price": None,
                     "currency": "IRT",
                     "availability": "out_of_stock",
-                    "condition": "new",
+                    "condition": None,
                 }
             ]
+        offer_conditions(variants, product, product["name"])
         identifier = re.search(r"/product/(\d+)/", url)
         if identifier is None:
             raise CrawlError("Farnaa product URL lacks an identifier")
@@ -601,5 +641,6 @@ class FarnaaCrawler(RetailerCrawler):
                 "model": model,
                 "properties": properties,
                 "currency_source": "public variants state / toman UI",
+                "payment_source": "SellerPrice does not establish paymentType or finalPrice; price kind unknown",
             },
         )
