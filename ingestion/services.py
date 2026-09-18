@@ -293,9 +293,9 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
                 current.is_current = False
                 current.save(update_fields=["is_current"])
                 current.offers.update(availability="discontinued")
-                ReviewTask.objects.filter(variant=current, status="pending").update(
-                    status="superseded", resolved_at=observed_at
-                )
+                ReviewTask.objects.filter(
+                    variant=current, status__in=["pending", "deferred"]
+                ).update(status="superseded", resolved_at=observed_at)
                 current = None
             if current is None:
                 last_revision = (
@@ -403,9 +403,9 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
                     )
                 previous.is_current = False
                 previous.save(update_fields=["is_current"])
-                ReviewTask.objects.filter(variant=previous, status="pending").update(
-                    status="superseded", resolved_at=observed_at
-                )
+                ReviewTask.objects.filter(
+                    variant=previous, status__in=["pending", "deferred"]
+                ).update(status="superseded", resolved_at=observed_at)
         return result
 
 
@@ -508,9 +508,8 @@ def crawl_source(source, *, dry_run=False):
         coverage.get("bounded_refresh") is True
         and coverage.get("scope") == "configured_catalog_discovery"
         and bool(expected_limits)
-        and expected_limits <= {
-            "max_pages", "max_products", "combined_max_products", "robots_pagination"
-        }
+        and expected_limits
+        <= {"max_pages", "max_products", "combined_max_products", "robots_pagination"}
         and summary["processed"] > 0
         and not summary["failed"]
         and coverage.get("fetched_product_pages") == coverage.get("product_urls")

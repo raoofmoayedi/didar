@@ -1,6 +1,6 @@
 # بازار دیجیتال
 
-[دامنه و قرارداد محصول](docs/PRODUCT_SCOPE.fa.md) · [ممیزی تازه و راه‌اندازی](docs/BASELINE_AUDIT.fa.md) · [برنامهٔ اجرایی و اولویت‌ها](docs/EXECUTION_PLAN.fa.md) · [گزارش مرحلهٔ ۳: کیفیت استخراج](docs/EXTRACTION_QUALITY.fa.md)
+[دامنه و قرارداد محصول](docs/PRODUCT_SCOPE.fa.md) · [ممیزی تازه و راه‌اندازی](docs/BASELINE_AUDIT.fa.md) · [برنامهٔ اجرایی و اولویت‌ها](docs/EXECUTION_PLAN.fa.md) · [گزارش مرحلهٔ ۳: کیفیت استخراج](docs/EXTRACTION_QUALITY.fa.md) · [بخش ۴: میز بررسی اپراتور](docs/OPERATOR_REVIEW.fa.md)
 
 [پایش کرالر و پشتیبان‌گیری با آزمون بازیابی](OPERATIONS.fa.md)
 
@@ -56,6 +56,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev.ps1
 | `/compare/?ids=1,2` | مقایسهٔ کالاهای انتخاب‌شده؛ شناسه‌ها را با کالاهای موجود جایگزین کنید |
 | `/store/<slug>/` | اطلاعات و پیشنهادهای فروشگاه |
 | `/operations/` | بررسی تطبیق، تأیید، رد، بازگردانی تصمیم و رسیدگی به گزارش؛ ویژهٔ کارکنان |
+| `/operations/review/<id>/` | شاهد نسخه، جست‌وجوی همهٔ نامزدهای مجاز، اختلاف مشخصات و تصمیم با علت/ارجاع؛ کمبود شاهد جدا از رد تطبیق |
+| `/operations/decisions/<id>/` | جزئیات تصمیم ثبت‌شده و بازگردانی مستند آخرین تصمیم مجاز |
 | `/admin/` | مدیریت منابع و مشاهدهٔ داده‌های داخلی |
 | `/api/search/?q=Samsung` | خروجی JSON جست‌وجوی کالاهای واقعی |
 | `/api/products/<id>/` و `/api/products/<id>/history/` | جزئیات و تاریخچهٔ JSON |

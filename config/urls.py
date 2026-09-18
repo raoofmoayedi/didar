@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from web import views
+from web import review_views, views
 
 urlpatterns = [
     path("", views.home, name="home"),
@@ -15,8 +15,10 @@ urlpatterns = [
     path("offers/<int:pk>/visit/", views.visit_offer, name="visit_offer"),
     path("offer/<int:pk>/", views.offer_detail, name="offer"),
     path("operations/", views.operations, name="operations"),
-    path("operations/reviews/<int:pk>/", views.review_action, name="review_action"),
-    path("operations/decisions/<int:pk>/undo/", views.undo_match, name="undo_match"),
+    path("operations/review/<int:pk>/", review_views.review_detail, name="review_detail"),
+    path("operations/reviews/<int:pk>/", review_views.review_action, name="review_action"),
+    path("operations/decisions/<int:pk>/", review_views.decision_detail, name="decision_detail"),
+    path("operations/decisions/<int:pk>/undo/", review_views.undo_match, name="undo_match"),
     path("operations/merge/", views.merge, name="merge"),
     path("operations/reports/<int:pk>/resolve/", views.resolve_report, name="resolve_report"),
     path(

@@ -1,6 +1,6 @@
 from django import forms
 
-from catalog.models import BaseProduct, Category, Store
+from catalog.models import BaseProduct, Category, Source, Store
 from catalog.profiles import normalize_text
 from catalog.services.visibility import live_data
 
@@ -120,3 +120,74 @@ class ReportForm(forms.Form):
         if not data.get("product") and not data.get("store"):
             raise forms.ValidationError("محصول یا فروشگاه مورد گزارش مشخص نیست.")
         return data
+
+
+class ReviewQueueForm(forms.Form):
+    q = forms.CharField(required=False, max_length=200, label="عنوان، مدل یا علت بررسی")
+    status = forms.ChoiceField(
+        required=False,
+        label="وضعیت",
+        choices=[
+            ("pending", "در انتظار بررسی"),
+            ("deferred", "در انتظار شاهد"),
+            ("all", "هر دو وضعیت"),
+        ],
+    )
+    category = forms.ModelChoiceField(queryset=Category.objects.all(), required=False, label="دسته")
+    source = forms.ModelChoiceField(queryset=Source.objects.none(), required=False, label="منبع")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["source"].queryset = (
+            Source.objects.filter(live_data("store__"), enabled=True, store__is_active=True)
+            .select_related("store")
+            .order_by("store__name", "key")
+        )
+
+    def clean_status(self):
+        return self.cleaned_data.get("status") or "pending"
+
+
+class ReviewSearchForm(forms.Form):
+    q = forms.CharField(required=False, max_length=200, label="جست‌وجوی همهٔ محصولات این دسته")
+    candidate = forms.IntegerField(required=False, min_value=1, max_value=9223372036854775807)
+
+
+class ReviewDecisionForm(forms.Form):
+    action = forms.ChoiceField(
+        choices=[
+            (value, value)
+            for value in ("approve", "reject", "create", "insufficient_evidence", "reopen")
+        ],
+        widget=forms.HiddenInput,
+    )
+    token = forms.CharField(max_length=128, widget=forms.HiddenInput)
+    candidate_token = forms.CharField(required=False, max_length=128, widget=forms.HiddenInput)
+    product = forms.IntegerField(
+        required=False, min_value=1, max_value=9223372036854775807, widget=forms.HiddenInput
+    )
+    reason = forms.CharField(
+        label="دلیل تصمیم", min_length=5, max_length=2000, widget=forms.Textarea(attrs={"rows": 3})
+    )
+    evidence_reference = forms.CharField(
+        label="ارجاع به شاهد یا توضیح محل بررسی",
+        min_length=5,
+        max_length=2000,
+        widget=forms.Textarea(attrs={"rows": 2}),
+    )
+
+    def clean(self):
+        data = super().clean()
+        if data.get("action") in {"approve", "reject"} and not data.get("product"):
+            self.add_error("product", "برای تأیید یا رد، یک محصول پایه را صریحاً انتخاب کنید.")
+        return data
+
+
+class UndoDecisionForm(forms.Form):
+    token = forms.CharField(max_length=128, widget=forms.HiddenInput)
+    reason = forms.CharField(
+        label="دلیل بازگردانی",
+        min_length=5,
+        max_length=2000,
+        widget=forms.Textarea(attrs={"rows": 2}),
+    )

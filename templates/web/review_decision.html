@@ -1,0 +1,8 @@
+{% load market %}
+<article class="decision-entry">
+  <div class="section-heading"><strong>{{ decision.decision|display }} · {{ decision.method|display }}</strong><span class="muted">{{ decision.created_at|date:'Y/m/d H:i'|fa }} · {% include 'web/decision_actor.html' %}</span></div>
+  <p dir="auto">{{ decision.reason|default:'علت جداگانه‌ای ثبت نشده است.' }}</p>
+  {% if decision.product %}<p class="help-text">محصول پایه: {{ decision.product.title }} · #{{ decision.product_id|fa }}</p>{% endif %}
+  {% if decision.reference %}<p class="help-text break-anywhere">ارجاع شاهد: {{ decision.reference }}</p>{% endif %}
+  <div class="inline-actions"><a href="{% url 'decision_detail' decision.pk %}">جزئیات و شاهد تصمیم #{{ decision.pk|fa }}{% if decision.can_undo %} · بازگردانی{% endif %} ←</a>{% if decision.reverted_at %}<span class="status-chip">بازگردانده شده در {{ decision.reverted_at|date:'Y/m/d H:i'|fa }}</span>{% endif %}</div>
+</article>

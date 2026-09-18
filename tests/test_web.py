@@ -398,9 +398,17 @@ def test_staff_operations_and_review_decision_use_real_service(client, staff, ma
     assert client.get(reverse("operations")).status_code == 200
     endpoint = reverse("review_action", args=[task.pk])
     assert client.get(endpoint).status_code == 405
+    detail = client.get(
+        reverse("review_detail", args=[task.pk]), {"candidate": market["product"].pk}
+    )
     response = client.post(
         endpoint,
-        {"action": "approve", "product": market["product"].pk, "reason": "مشخصات و مدل یکسان است."},
+        {
+            **detail.context["decision_form"].initial,
+            "action": "approve",
+            "reason": "مشخصات و مدل یکسان است.",
+            "evidence_reference": "شاهد مصنوعی آزمون مرور رابط",
+        },
     )
     assert response.status_code == 302
     variant.refresh_from_db()
@@ -410,7 +418,17 @@ def test_staff_operations_and_review_decision_use_real_service(client, staff, ma
     assert task.status != "pending"
     decision = variant.decisions.latest("pk")
     assert decision.actor == staff
-    assert client.post(reverse("undo_match", args=[decision.pk])).status_code == 302
+    undo = client.get(reverse("decision_detail", args=[decision.pk]))
+    assert (
+        client.post(
+            reverse("undo_match", args=[decision.pk]),
+            {
+                "token": undo.context["undo_form"].initial["token"],
+                "reason": "بازگردانی تصمیم برای بررسی دوباره",
+            },
+        ).status_code
+        == 302
+    )
     variant.refresh_from_db()
     assert variant.product_id is None
 
@@ -420,12 +438,18 @@ def test_staff_rejects_conflicting_product_without_overriding_identity(client, s
     task = ReviewTask.objects.create(
         variant=market["variant"], reason="review", suggested_product=wrong_product
     )
+    detail = client.get(reverse("review_detail", args=[task.pk]), {"candidate": wrong_product.pk})
     response = client.post(
         reverse("review_action", args=[task.pk]),
-        {"action": "approve", "product": wrong_product.pk},
+        {
+            **detail.context["decision_form"].initial,
+            "action": "approve",
+            "reason": "بررسی تطبیق با محصول پیشنهادی",
+            "evidence_reference": "دادهٔ مصنوعی مشخصات آزمون",
+        },
         follow=True,
     )
-    assert response.status_code == 200
+    assert response.status_code == 400
     market["variant"].refresh_from_db()
     task.refresh_from_db()
     assert market["variant"].product_id == market["product"].pk
@@ -733,11 +757,20 @@ def test_review_requires_explicit_product_even_when_suggestion_exists(client, st
     task = ReviewTask.objects.create(
         variant=market["variant"], suggested_product=market["product"], reason="needs_confirmation"
     )
+    detail = client.get(reverse("review_detail", args=[task.pk]))
     for action in ("approve", "reject"):
         response = client.post(
-            reverse("review_action", args=[task.pk]), {"action": action, "product": ""}, follow=True
+            reverse("review_action", args=[task.pk]),
+            {
+                **detail.context["decision_form"].initial,
+                "action": action,
+                "product": "",
+                "reason": "بررسی بدون انتخاب محصول پایه",
+                "evidence_reference": "نمونهٔ مصنوعی آزمون انتخاب",
+            },
+            follow=True,
         )
-        assert response.status_code == 200
+        assert response.status_code == 400
     assert not MatchDecision.objects.exists()
     task.refresh_from_db()
     assert task.status == "pending"

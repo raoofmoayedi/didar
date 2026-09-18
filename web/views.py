@@ -40,7 +40,7 @@ from catalog.services.pricing import (
 from catalog.services.search import record_interaction, search_products
 from catalog.services.visibility import compatible_authenticity, live_data, live_offers
 from ingestion.monitoring import crawl_health
-from web.forms import OfferFilterForm, ReportForm, SearchForm
+from web.forms import OfferFilterForm, ReportForm, ReviewQueueForm, SearchForm
 from web.url_safety import safe_http_url, source_product_url
 
 
@@ -481,20 +481,39 @@ def offer_detail(request, pk):
 @staff_required
 def operations(request):
     reviews = (
-        ReviewTask.objects.filter(status="pending")
+        ReviewTask.objects.filter(
+            live_data("variant__page__source__store__"),
+            status__in=["pending", "deferred"],
+            variant__is_current=True,
+            variant__page__source__enabled=True,
+            variant__page__source__store__is_active=True,
+        )
         .select_related("variant__category", "variant__page__source__store", "suggested_product")
-        .order_by("created_at")
+        .order_by("created_at", "pk")
     )
-    review_page = Paginator(reviews, 8).get_page(request.GET.get("page"))
-    for task in review_page.object_list:
-        task.candidates = BaseProduct.objects.filter(
-            category_id=task.variant.category_id, is_active=True
-        ).order_by("title")[:100]
-    products = BaseProduct.objects.filter(is_active=True).order_by("title")
+    queue_form = ReviewQueueForm(request.GET)
+    valid = queue_form.is_valid()
+    data = queue_form.cleaned_data if valid else {}
+    filtered = reviews if valid else reviews.none()
+    if data.get("status") != "all":
+        filtered = filtered.filter(status=data.get("status", "pending"))
+    if data.get("category"):
+        filtered = filtered.filter(variant__category=data["category"])
+    if data.get("source"):
+        filtered = filtered.filter(variant__page__source=data["source"])
+    if data.get("q"):
+        filtered = filtered.filter(
+            Q(variant__title__icontains=data["q"])
+            | Q(variant__model__icontains=data["q"])
+            | Q(reason__icontains=data["q"])
+        )
+    review_page = Paginator(filtered, 12).get_page(request.GET.get("page"))
+    products = BaseProduct.objects.filter(live_data(), is_active=True).order_by("title", "pk")
     stats = {
         "products": products.count(),
         "variants": SourceVariant.objects.filter(is_current=True).count(),
-        "reviews": reviews.count(),
+        "reviews": reviews.filter(status="pending").count(),
+        "deferred": reviews.filter(status="deferred").count(),
         "reports": Report.objects.filter(status="new").count(),
         "sources": Source.objects.filter(enabled=True).count(),
         "views": InteractionEvent.objects.filter(kind="view").count(),
@@ -506,81 +525,22 @@ def operations(request):
         {
             "stats": stats,
             "review_page": review_page,
+            "queue_form": queue_form,
             "reports": Report.objects.filter(status="new")
             .select_related("product", "store")
             .order_by("created_at")[:30],
             "runs": CrawlRun.objects.select_related("source__store").order_by("-started_at")[:10],
             "discovery_runs": MerchantDiscoveryRun.objects.order_by("-pk")[:5],
-            "decisions": MatchDecision.objects.select_related(
-                "variant", "product", "actor"
-            ).order_by("-created_at")[:15],
+            "decisions": MatchDecision.objects.filter(live_data("variant__page__source__store__"))
+            .select_related("variant", "product", "actor")
+            .order_by("-created_at")[:15],
             "model_runs": ModelRun.objects.order_by("-created_at")[:3],
-            "all_products": products[:300],
+            "all_products": products.only("pk", "title", "is_demo"),
             "category_stats": Category.objects.annotate(product_count=Count("products")),
             "crawl_health": crawl_health(),
         },
+        status=200 if valid else 400,
     )
-
-
-@require_POST
-@staff_required
-def review_action(request, pk):
-    from matching.services import approve_match, create_product_from_variant, reject_match
-
-    action = request.POST.get("action")
-    if action not in {"approve", "reject", "create"}:
-        return render(
-            request, "web/action_error.html", {"error": "عملیات بررسی معتبر نیست."}, status=400
-        )
-    try:
-        with transaction.atomic():
-            task = get_object_or_404(
-                ReviewTask.objects.select_for_update().select_related("variant"), pk=pk
-            )
-            if task.status != "pending" or not task.variant.is_current:
-                raise ValueError("این مورد قبلاً رسیدگی شده یا نسخهٔ آن قدیمی است.")
-            reason = request.POST.get("reason", "").strip()[:2000]
-            if action == "create":
-                product = create_product_from_variant(task.variant, actor=request.user)
-                task.variant.refresh_from_db()
-                if task.variant.product_id != product.pk:
-                    approve_match(task.variant, product, actor=request.user, reason=reason)
-            else:
-                product_id = request.POST.get("product", "").strip()
-                if not product_id:
-                    raise ValueError("برای تأیید یا رد، محصول پایه را انتخاب کنید.")
-                product = get_object_or_404(
-                    BaseProduct,
-                    pk=product_id,
-                    is_active=True,
-                )
-                if action == "approve":
-                    approve_match(task.variant, product, actor=request.user, reason=reason)
-                else:
-                    reject_match(task.variant, product, actor=request.user, reason=reason)
-            task.refresh_from_db()
-            if task.status == "pending":
-                task.status = "approved" if action != "reject" else "rejected"
-                task.resolved_at = timezone.now()
-                task.save(update_fields=["status", "resolved_at"])
-        messages.success(request, "تصمیم بررسی ثبت شد.")
-    except (ValidationError, ValueError, TypeError) as exc:
-        messages.error(request, "ثبت تصمیم انجام نشد: " + str(exc))
-    return redirect("operations")
-
-
-@require_POST
-@staff_required
-def undo_match(request, pk):
-    from matching.services import undo_decision
-
-    decision = get_object_or_404(MatchDecision, pk=pk)
-    try:
-        undo_decision(decision, actor=request.user)
-        messages.success(request, "تصمیم بازگردانده شد؛ سوابق آن حفظ شده است.")
-    except (ValidationError, ValueError) as exc:
-        messages.error(request, "بازگردانی انجام نشد: " + str(exc))
-    return redirect("operations")
 
 
 @require_POST
@@ -589,8 +549,9 @@ def merge(request):
     from matching.services import merge_products
 
     try:
-        source = get_object_or_404(BaseProduct, pk=request.POST.get("source"), is_active=True)
-        target = get_object_or_404(BaseProduct, pk=request.POST.get("target"), is_active=True)
+        visible_products = BaseProduct.objects.filter(live_data(), is_active=True)
+        source = get_object_or_404(visible_products, pk=request.POST.get("source"))
+        target = get_object_or_404(visible_products, pk=request.POST.get("target"))
         if source.pk == target.pk:
             raise ValueError("مبدأ و مقصد ادغام باید متفاوت باشند.")
         merge_products(source, target, actor=request.user)

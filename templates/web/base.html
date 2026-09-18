@@ -9,6 +9,7 @@
   <link rel="preload" href="{% static 'fonts/Vazirmatn.woff2' %}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{% static 'css/redesign.css' %}">
   <script src="{% static 'js/main.js' %}" defer></script>
+  {% block extra_head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
 <a class="skip-link" href="#main">رفتن به محتوای اصلی</a>

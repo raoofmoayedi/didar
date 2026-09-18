@@ -83,6 +83,11 @@ def _locked(variant):
 def _validate_pair(variant, product, *, cluster=True):
     if not product.is_active:
         raise ValidationError("کالای مقصد غیرفعال است.")
+    source_is_demo = (
+        variant.page.source.store.is_demo if isinstance(variant, SourceVariant) else variant.is_demo
+    )
+    if product.is_demo != source_is_demo:
+        raise ValidationError("دادهٔ نمایشی و واقعی را نمی‌توان به یکدیگر مرتبط کرد.")
     absent = missing(variant) + ["product." + key for key in missing(product)]
     if absent:
         raise ValidationError("مشخصات هویتی ناقص است: " + ", ".join(absent))
@@ -101,7 +106,9 @@ def _validate_pair(variant, product, *, cluster=True):
 
 
 def _resolve_reviews(variant):
-    variant.reviews.filter(status="pending").update(status="resolved", resolved_at=timezone.now())
+    variant.reviews.filter(status__in=["pending", "deferred"]).update(
+        status="resolved", resolved_at=timezone.now()
+    )
 
 
 def _record(
@@ -175,6 +182,9 @@ def _review(variant, reason, evidence=None, suggested=None, expected=None):
             return _latest_human_record(locked)
         if expected is not None and _signature(locked) != expected:
             raise ValidationError("وضعیت تطبیق هم‌زمان تغییر کرده است؛ دوباره بررسی کنید.")
+        deferred = locked.reviews.filter(status="deferred").order_by("pk").first()
+        if deferred:
+            return deferred
         task = locked.reviews.filter(status="pending").order_by("pk").first()
         if task:
             task.reason, task.evidence, task.suggested_product = reason, evidence or {}, suggested
@@ -225,6 +235,9 @@ def match_variant(variant, *, use_llm=True):
         raise ValidationError("نسخه قدیمی قابل تطبیق نیست.")
     if variant.human_verified:
         return _latest_human_record(variant)
+    deferred = variant.reviews.filter(status="deferred").order_by("pk").first()
+    if deferred:
+        return deferred
     if variant.product_id:
         record = variant.decisions.order_by("-pk").first()
         if record and record.evidence.get("state_after") == _state(variant):
@@ -401,7 +414,7 @@ def match_variant(variant, *, use_llm=True):
     return _review(variant, reason, evidence, suggested=eligible[0], expected=expected)
 
 
-def approve_match(variant, product, *, actor=None, reason=""):
+def approve_match(variant, product, *, actor=None, reason="", evidence=None):
     with transaction.atomic():
         variant = _locked(variant)
         product = (
@@ -411,13 +424,19 @@ def approve_match(variant, product, *, actor=None, reason=""):
         )
         _validate_pair(variant, product)
         record = _record(
-            variant, product, method="human", actor=actor, reason=reason, score=1.0, human=True
+            variant,
+            product,
+            method="human",
+            actor=actor,
+            reason=reason,
+            evidence=evidence,
+            human=True,
         )
         _label(record, "same", actor)
         return record
 
 
-def create_product_from_variant(variant, *, actor=None):
+def create_product_from_variant(variant, *, actor=None, reason="", evidence=None):
     with transaction.atomic():
         variant = _locked(variant)
         if variant.human_verified and actor is None:
@@ -481,16 +500,16 @@ def create_product_from_variant(variant, *, actor=None):
             method="human" if actor else "catalog",
             decision="create" if created else "match",
             actor=actor,
-            reason="canonical_identity",
+            reason=reason or "canonical_identity",
             human=bool(actor),
-            evidence={"identity_key": key},
+            evidence={**(evidence or {}), "identity_key": key},
         )
         if actor:
             _label(record, "same", actor)
         return product
 
 
-def reject_match(variant, product, *, actor=None, reason=""):
+def reject_match(variant, product, *, actor=None, reason="", evidence=None):
     with transaction.atomic():
         variant = _locked(variant)
         record = _record(
@@ -500,13 +519,14 @@ def reject_match(variant, product, *, actor=None, reason=""):
             decision="reject",
             actor=actor,
             reason=reason,
+            evidence=evidence,
             human=True,
         )
         _label(record, "different", actor)
         return record
 
 
-def undo_decision(decision, *, actor=None):
+def undo_decision(decision, *, actor=None, reason="", evidence=None):
     with transaction.atomic():
         # Follow the same variant-first lock order as every mutation.
         actual_variant_id = MatchDecision.objects.values_list("variant_id", flat=True).get(
@@ -555,7 +575,11 @@ def undo_decision(decision, *, actor=None):
             ):
                 previous.is_active = True
                 previous.save(update_fields=["is_active"])
-            _validate_pair(variant, previous)
+            # Workflow-only decisions never changed cluster membership. Their undo
+            # must preserve existing unknowns rather than demand fabricated identity.
+            workflow_only = decision.decision in {"insufficient_evidence", "reopen"}
+            if not (workflow_only and before == after):
+                _validate_pair(variant, previous)
         variant.product = previous
         variant.status, variant.human_verified = before["status"], before["human_verified"]
         variant.save(update_fields=["product", "status", "human_verified"])
@@ -578,14 +602,31 @@ def undo_decision(decision, *, actor=None):
             method="human",
             decision="undo",
             actor=actor,
-            reason="undo:" + str(decision.pk),
+            reason=reason or "undo:" + str(decision.pk),
             evidence={
+                **(evidence or {}),
                 "undone_decision": decision.pk,
                 "state_before": after,
                 "state_after": _state(variant),
             },
         )
-        if not variant.product_id and not variant.human_verified:
+        review_state = decision.evidence.get("operator_review", {})
+        review_task = None
+        if review_state.get("task_id"):
+            review_task = (
+                ReviewTask.objects.select_for_update()
+                .filter(pk=review_state["task_id"], variant=variant)
+                .first()
+            )
+        if review_task:
+            review_task.status = review_state.get("status_before", "pending")
+            review_task.resolved_at = None
+            review_task.save(update_fields=["status", "resolved_at"])
+        elif (
+            not variant.product_id
+            and not variant.human_verified
+            and not variant.reviews.filter(status__in=["pending", "deferred"]).exists()
+        ):
             ReviewTask.objects.create(
                 variant=variant, reason="decision_undone", evidence={"decision_id": decision.pk}
             )

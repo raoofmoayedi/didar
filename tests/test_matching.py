@@ -269,7 +269,9 @@ def test_high_confidence_ml_matches_complete_identity(factory, monkeypatch):
 @pytest.mark.django_db
 def test_synthetic_model_cannot_approve_live_data(factory, monkeypatch, settings):
     variant = factory()
-    factory(product=True)
+    product = factory(product=True)
+    product.is_demo = False
+    product.save(update_fields=["is_demo"])
     variant.page.source.store.is_demo = False
     variant.page.source.store.save(update_fields=["is_demo"])
     settings.LLM_API_KEY = ""
