@@ -659,6 +659,28 @@ def test_malformed_persisted_artifacts_are_rejected(tmp_path, artifact):
         load_model(path)
 
 
+@pytest.mark.django_db
+def test_corrupt_pickle_stack_routes_to_review_and_controlled_evaluation_error(
+    factory, settings, tmp_path
+):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    settings.MODEL_PATH = tmp_path / "broken.joblib"
+    settings.MODEL_PATH.write_bytes(b"0.")
+    variant = factory()
+    factory(product=True)
+    result = match_variant(variant, use_llm=False)
+    assert isinstance(result, ReviewTask)
+    assert result.evidence["model_error"] == "artifact_unavailable"
+    variant.refresh_from_db()
+    assert variant.product_id is None
+    assert not MatchDecision.objects.exists()
+    with pytest.raises(CommandError):
+        call_command("evaluate_matcher", model=str(settings.MODEL_PATH))
+    assert settings.MODEL_PATH.read_bytes() == b"0."
+
+
 def test_model_must_be_retrained_after_normalization_policy_changes(tmp_path, monkeypatch):
     path = tmp_path / "model.joblib"
     train_model(synthetic_dataset(families=20), path)

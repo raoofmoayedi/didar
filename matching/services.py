@@ -317,6 +317,7 @@ def match_variant(variant, *, use_llm=True):
         pickle.UnpicklingError,
         TypeError,
         KeyError,
+        IndexError,
         AttributeError,
         OverflowError,
         RuntimeError,

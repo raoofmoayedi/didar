@@ -32,6 +32,7 @@ class Command(BaseCommand):
             TypeError,
             AttributeError,
             KeyError,
+            IndexError,
         ) as error:
             raise CommandError(str(error)) from error
         self.stdout.write(json.dumps(metrics, ensure_ascii=False, indent=2))

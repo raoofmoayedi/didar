@@ -1,5 +1,7 @@
 # Implementation contracts
 
+Product scope, current-versus-target identity/price rules and acceptance scenarios are in [PRODUCT_SCOPE.fa.md](docs/PRODUCT_SCOPE.fa.md). See [BASELINE_AUDIT.fa.md](docs/BASELINE_AUDIT.fa.md) for measured status and [EXECUTION_PLAN.fa.md](docs/EXECUTION_PLAN.fa.md) for remaining work. The package interfaces below describe implementation; proposed product gates are not claims that every path already enforces them.
+
 All domain models are in `catalog.models` (read this file before coding). Root owns models, migrations, settings, category profiles, catalog services, seed data and deployment. Each agent owns only assigned packages and its tests. Do not edit shared models; ask root for changes.
 
 Categories: phone, television, laptop, tablet, monitor, audio, watch, console, camera, network.

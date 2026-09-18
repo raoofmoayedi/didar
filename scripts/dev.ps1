@@ -43,14 +43,28 @@ try {
     }
     $modelPath = Join-Path $projectRoot 'data\matching_model.joblib'
     if (-not $SkipTraining) {
-        if ($Demo -and ($ForceDemoTraining -or -not (Test-Path -LiteralPath $modelPath))) {
-            & $pythonPath manage.py train_matcher --synthetic
-            if ($LASTEXITCODE -ne 0) { throw 'Synthetic demonstration model training failed.' }
+        if ($Demo) {
+            if ($ForceDemoTraining -or -not (Test-Path -LiteralPath $modelPath)) {
+                & $pythonPath manage.py train_matcher --synthetic
+                if ($LASTEXITCODE -ne 0) { throw 'Synthetic demonstration model training failed.' }
+            }
+            if (Test-Path -LiteralPath $modelPath) {
+                & $pythonPath manage.py evaluate_matcher
+                if ($LASTEXITCODE -ne 0) {
+                    throw 'Existing model is incompatible or invalid. Retrain using your labeled data, or use -SkipTraining to run with human review fallback.'
+                }
+            }
         }
-        if (Test-Path -LiteralPath $modelPath) {
-            & $pythonPath manage.py evaluate_matcher
-            if ($LASTEXITCODE -ne 0) {
-                throw 'Existing model is incompatible or invalid. Retrain using your labeled data, or use -SkipTraining to run with human review fallback.'
+        else {
+            $matcherJson = & $pythonPath manage.py matcher_status
+            if ($LASTEXITCODE -ne 0) { throw 'Matcher status inspection failed.' }
+            $matcherStatus = ($matcherJson -join "`n") | ConvertFrom-Json
+            if ($matcherStatus.live_ml_eligible) {
+                Write-Host $matcherStatus.message
+            }
+            else {
+                Write-Warning "Matcher status: $($matcherStatus.status). $($matcherStatus.message)"
+                Write-Warning 'Continuing with identity rules, human review, and optional configured LLM adjudication.'
             }
         }
     }
