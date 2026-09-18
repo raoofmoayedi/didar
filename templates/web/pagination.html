@@ -1,0 +1,2 @@
+{% load market %}
+{% if page_obj.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی">{% if page_obj.has_previous %}<a href="?{% querystring page=page_obj.previous_page_number %}">→ قبلی</a>{% endif %}<span>صفحهٔ {{ page_obj.number|fa }} از {{ page_obj.paginator.num_pages|fa }}</span>{% if page_obj.has_next %}<a href="?{% querystring page=page_obj.next_page_number %}">بعدی ←</a>{% endif %}</nav>{% endif %}

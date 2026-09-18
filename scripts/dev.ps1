@@ -1,0 +1,69 @@
+param(
+    [int]$Port = 8000,
+    [switch]$Demo,
+    [switch]$SkipSeed,
+    [switch]$NoDemoUser,
+    [switch]$SkipTraining,
+    [switch]$ForceDemoTraining,
+    [switch]$SkipAutoCrawl
+)
+
+$ErrorActionPreference = 'Stop'
+if ($ForceDemoTraining -and -not $Demo) {
+    throw '-ForceDemoTraining requires explicit -Demo mode in an isolated demo database.'
+}
+$env:CATALOG_DEMO_ENABLED = if ($Demo) { '1' } else { '0' }
+$projectRoot = Split-Path -Parent $PSScriptRoot
+Push-Location -LiteralPath $projectRoot
+try {
+    $pythonPath = Join-Path $projectRoot '.venv\Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $pythonPath)) {
+        $uvPath = Join-Path (Split-Path -Parent $projectRoot) '.tools\uv\uv.exe'
+        if (-not (Test-Path -LiteralPath $uvPath)) {
+            $uvCommand = Get-Command uv -ErrorAction SilentlyContinue
+            if (-not $uvCommand) {
+                throw 'Install uv, or restore ../.tools/uv/uv.exe, then run uv sync --frozen.'
+            }
+            $uvPath = $uvCommand.Source
+        }
+        & $uvPath sync --frozen
+        if ($LASTEXITCODE -ne 0) { throw 'Dependency synchronization failed.' }
+    }
+    & $pythonPath manage.py migrate --noinput
+    if ($LASTEXITCODE -ne 0) { throw 'Database migration failed.' }
+    if (-not $Demo) {
+        & $pythonPath manage.py activate_live
+        if ($LASTEXITCODE -ne 0) { throw 'Live catalog initialization failed.' }
+    }
+    if ($Demo -and -not $SkipSeed) {
+        $seedArguments = @('manage.py', 'seed_demo')
+        if (-not $NoDemoUser) { $seedArguments += '--demo-user' }
+        & $pythonPath @seedArguments
+        if ($LASTEXITCODE -ne 0) { throw 'Demo seeding failed.' }
+    }
+    $modelPath = Join-Path $projectRoot 'data\matching_model.joblib'
+    if (-not $SkipTraining) {
+        if ($Demo -and ($ForceDemoTraining -or -not (Test-Path -LiteralPath $modelPath))) {
+            & $pythonPath manage.py train_matcher --synthetic
+            if ($LASTEXITCODE -ne 0) { throw 'Synthetic demonstration model training failed.' }
+        }
+        if (Test-Path -LiteralPath $modelPath) {
+            & $pythonPath manage.py evaluate_matcher
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Existing model is incompatible or invalid. Retrain using your labeled data, or use -SkipTraining to run with human review fallback.'
+            }
+        }
+    }
+    Write-Host "Local site: http://127.0.0.1:$Port/"
+    if (-not $SkipAutoCrawl) {
+        $crawlProcess = Start-Process -FilePath $pythonPath -ArgumentList @('-u', 'manage.py', 'auto_crawl') -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $projectRoot 'data\auto-crawl.log') -RedirectStandardError (Join-Path $projectRoot 'data\auto-crawl-errors.log')
+    }
+    & $pythonPath manage.py runserver "127.0.0.1:$Port"
+    if ($LASTEXITCODE -ne 0) { throw 'Development server exited with an error.' }
+}
+finally {
+    if ($crawlProcess -and -not $crawlProcess.HasExited) {
+        Stop-Process -Id $crawlProcess.Id -ErrorAction SilentlyContinue
+    }
+    Pop-Location
+}

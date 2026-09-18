@@ -1,0 +1,532 @@
+"""Public retailer state contracts and exact cross-store identity integration."""
+
+import gzip
+import json
+from copy import deepcopy
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from bs4 import BeautifulSoup
+
+from catalog.models import BaseProduct, Category, Offer, Source, Store
+from catalog.profiles import missing_identity
+from catalog.services.pricing import price_summary
+from ingestion.http import CrawlError, bounded_gzip
+from ingestion.retailers import FarnaaCrawler, TechnolifeCrawler, technical_attributes
+from ingestion.services import ingest_record
+from matching.services import match_variant
+
+
+def page(adapter, *, capacity=256, ram=8, available=True):
+    properties = {"حافظه داخلی": f"{capacity} گیگابایت", "حافظه RAM": f"{ram} گیگابایت"}
+    title = f"Samsung Galaxy A56 5G {capacity}GB"
+    if adapter == "technolife":
+        data = {
+            "product_info": {
+                "code": "TLP-99485",
+                "title": title,
+                "model": f"Samsung Galaxy A56 5G {capacity}/{ram}GB - Vietnam",
+                "brand": {"enName": "Samsung"},
+                "category": {"name": "گوشی موبایل"},
+                "sub_images": [{"image": "https://www.technolife.com/image/a56.png"}],
+            },
+            "configurations_component": [
+                {"info": [{"item": k, "value": v} for k, v in properties.items()]}
+            ],
+            "seller_items_component": [
+                {
+                    "color": {"value": "black"},
+                    "seller_items": [
+                        {
+                            "_id": "seller-a",
+                            "price": 107000000,
+                            "discounted_price": 106663000,
+                            "available": 5 if available else 0,
+                            "guarantee": "18 months",
+                        }
+                    ],
+                }
+            ],
+        }
+        state = {
+            "props": {"pageProps": {"dehydratedState": {"queries": [{"state": {"data": data}}]}}}
+        }
+        return (
+            '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(state) + "</script>"
+        )
+    schema = {
+        "type": "Product",
+        "name": title,
+        "brand": {"name": "سامسونگ"},
+        "image": "https://media.farnaa.com/media/a56.webp",
+        "additionalProperty": [{"name": k, "value": v} for k, v in properties.items()],
+        # This misleading currency tag must not scale the explicit UI price.
+        "offers": {"price": 105999000, "priceCurrency": "IRR"},
+    }
+    offers = [
+        {
+            "VariantId": 91350,
+            "SellerPrice": 105999000,
+            "Count": 3 if available else 0,
+            "ProductOption": "gray",
+            "Guarantee": "18 months",
+        }
+    ]
+    return (
+        '<script type="application/ld+json">' + json.dumps(schema) + "</script>"
+        f'<span class="category"><p>samsung galaxy a56 5g {capacity}gb and {ram}gb ram mobile phone</p></span>'
+        "<script>var variants = " + json.dumps(offers) + "; doNotExecute();</script>"
+    )
+
+
+def parsed(adapter, **kwargs):
+    origin = "https://www.technolife.com" if adapter == "technolife" else "https://farnaa.com"
+    source = SimpleNamespace(adapter=adapter, base_url=origin, config={})
+    cls = TechnolifeCrawler if adapter == "technolife" else FarnaaCrawler
+    path = "/product-99485/long-title" if adapter == "technolife" else "/product/43540/mobile/a56"
+    return next(
+        cls(source).parse_html(page(adapter, **kwargs), origin + path, {"category": "phone"})
+    )
+
+
+@pytest.mark.parametrize(
+    "markup,expected,selection",
+    [
+        (
+            '<img loading="eager" width="463" height="463" src="/image/watch.png">',
+            "watch.png",
+            "displayed_product_hero",
+        ),
+        ('<meta property="og:image" content="/image/watch.png">', "watch.png", "product_og_image"),
+        (
+            '<img loading="eager" width="600" height="600" src="/image/banner.png">'
+            '<img loading="eager" width="70" height="70" src="/image/strap.png">'
+            '<meta property="og:image" content="/image/logo.png">',
+            "watch.png",
+            "product_state",
+        ),
+        ("", "watch.png", "product_state"),
+    ],
+)
+def test_technolife_uses_product_hero_instead_of_strap_thumbnail(markup, expected, selection):
+    info = {
+        "main_image": None,
+        "sub_images": [{"image": "/image/strap.png"}],
+        "color_items": [{"image": {"image": "/image/watch.png"}}],
+    }
+    result = TechnolifeCrawler.product_image(
+        BeautifulSoup(markup, "html.parser"), info, "https://www.technolife.com/product-1/"
+    )
+    assert result == ("https://www.technolife.com/image/" + expected, selection)
+
+
+def test_technolife_gallery_fallback_skips_videos_and_handles_missing_images():
+    soup = BeautifulSoup("", "html.parser")
+    info = {
+        "sub_images": [
+            {"image": "/image/video.jpg", "video_src": "/video.mp4"},
+            {"image": "/image/product.png"},
+        ]
+    }
+    assert TechnolifeCrawler.product_image(soup, info, "https://www.technolife.com")[0] == (
+        "https://www.technolife.com/image/product.png"
+    )
+    assert TechnolifeCrawler.product_image(soup, {}, "https://www.technolife.com")[0] == ""
+
+
+@pytest.mark.parametrize("adapter,amount", [("technolife", 106663000), ("farnaa", 105999000)])
+def test_real_state_shape_extracts_specs_photos_and_toman(adapter, amount):
+    record = parsed(adapter)
+    assert record["model"] == "galaxy a56 5g"
+    assert record["brand"] == "samsung"
+    assert record["attributes"]["storage_gb"] == 256
+    assert record["attributes"]["ram_gb"] == 8
+    assert record["attributes"]["network"] == "5g"
+    assert record["image_url"].startswith("https://")
+    assert record["variants"][0]["price"] == amount
+    assert record["variants"][0]["currency"] == "IRT"
+    assert record["variants"][0]["registration"] is None
+    assert parsed(adapter, available=False)["variants"][0]["availability"] == "out_of_stock"
+
+
+@pytest.mark.django_db
+def test_live_cross_store_match_capacity_split_images_and_registration():
+    Category.objects.create(slug="phone", name="موبایل")
+    variants = []
+    for adapter, capacity in [("technolife", 256), ("farnaa", 256), ("farnaa", 128)]:
+        store, _ = Store.objects.get_or_create(
+            slug=adapter, defaults={"name": adapter, "is_demo": False}
+        )
+        source, _ = Source.objects.get_or_create(
+            key=adapter,
+            defaults={
+                "store": store,
+                "adapter": adapter,
+                "base_url": "https://www.technolife.com"
+                if adapter == "technolife"
+                else "https://farnaa.com",
+                "config": {"allow_structured_identity": True},
+            },
+        )
+        record = parsed(adapter, capacity=capacity)
+        record["external_id"] += str(capacity)
+        variant = ingest_record(source, record)[0]
+        decision = match_variant(variant, use_llm=False)
+        assert decision.method == "catalog"
+        variant.refresh_from_db()
+        variants.append(variant)
+    assert variants[0].product_id == variants[1].product_id
+    assert variants[2].product_id != variants[0].product_id
+    assert BaseProduct.objects.count() == 2
+    product = variants[0].product
+    assert product.image_url and not product.is_demo
+    assert "source_identity" not in product.attributes
+    assert price_summary(product)["store_count"] == 0  # No invented registration claim.
+    summary = price_summary(product, registration="any")
+    assert summary["store_count"] == 2 and summary["min_price"] == 105999000
+    assert Offer.objects.filter(registration="unknown").count() == 3
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("enabled,package", [(False, "standard"), (True, "bundle-test")])
+def test_structured_catalog_requires_explicit_opt_in_and_unambiguous_package(enabled, package):
+    Category.objects.create(slug="phone", name="موبایل")
+    store = Store.objects.create(slug="farnaa", name="فرنا")
+    source = Source.objects.create(
+        key="farnaa",
+        store=store,
+        adapter="farnaa",
+        base_url="https://farnaa.com",
+        config={"allow_structured_identity": enabled},
+    )
+    record = parsed("farnaa")
+    record["attributes"]["package"] = package
+    variant = ingest_record(source, record)[0]
+    match_variant(variant, use_llm=False)
+    variant.refresh_from_db()
+    assert variant.product_id is None
+    assert variant.reviews.filter(status="pending").exists()
+
+
+def test_unknown_numeric_specs_are_not_guessed_and_bundle_is_separate():
+    attrs = technical_attributes("phone", {"حافظه داخلی": "نامشخص"}, "Galaxy A56 bundle", "")
+    assert "storage_gb" not in attrs and attrs["package"].startswith("bundle-")
+
+
+def test_retailer_specs_recognize_explicit_network_gpu_and_sim_labels():
+    phone = technical_attributes("phone", {"شبکه اینترنت": "5G", "شبکه Wi-Fi": "6e"}, "", "")
+    assert phone["network"] == "5g"
+    assert "network" not in technical_attributes("phone", {"شبکه Wi-Fi": "5GHz"}, "", "")
+    assert (
+        technical_attributes("laptop", {"مدل کارت گرافیک": "GeForce MX330"}, "", "")["gpu"]
+        == "geforce mx330"
+    )
+    assert (
+        technical_attributes(
+            "tablet", {"قابلیت پشتیبانی از سیم کارت": "دارد - یک سیم کارت"}, "", ""
+        )["connectivity"]
+        == "cellular"
+    )
+    assert (
+        technical_attributes("tablet", {"پشتیبانی از سیم‌ کارت": "ندارد"}, "", "")["connectivity"]
+        == "wifi"
+    )
+    assert "connectivity" not in technical_attributes("tablet", {"شبکه Wi-Fi": "دارد"}, "", "")
+    assert technical_attributes("watch", {}, "", "ساعت ۴۶ میلی‌متری")["case_mm"] == 46
+
+
+def test_retailer_phone_uses_corroborated_title_and_refuses_conflicting_storage():
+    crawler = TechnolifeCrawler(SimpleNamespace(adapter="technolife", config={}))
+    values = dict(
+        url="https://www.technolife.com/product-1/",
+        external_id="1",
+        title="گوشی موبایل شیائومی Redmi 15C 4G دو سیم کارت ظرفیت 256 گیگابایت رم 8 گیگابایت",
+        brand="Xiaomi",
+        model="",
+        category="phone",
+        properties={},
+        image="",
+        variants=[],
+        evidence={},
+    )
+    record = crawler.record(**values)
+    assert record["model"] == "redmi 15c 4g"
+    assert record["attributes"]["storage_gb"] == 256
+    assert record["attributes"]["ram_gb"] == 8
+    assert record["attributes"]["network"] == "4g"
+    values["properties"] = {"حافظه داخلی": "128 گیگابایت"}
+    conflicted = crawler.record(**values)
+    assert "storage_gb" not in conflicted["attributes"]
+    assert conflicted["attributes"]["identity_conflicts"] == ["storage_gb"]
+
+
+def test_cellular_conflict_is_quarantined_and_decimal_network_is_not_5g():
+    attrs = technical_attributes("phone", {"شبکه اینترنت": "4.5G"}, "Galaxy A16 4G", "")
+    assert attrs["network"] == "4g"
+    attrs = technical_attributes(
+        "tablet",
+        {"قابلیت پشتیبانی از سیم کارت": "ندارد", "شبکه های ارتباطی": "LTE"},
+        "Tab A Wi-Fi",
+        "",
+    )
+    assert "connectivity" not in attrs
+    assert attrs["identity_conflicts"] == ["connectivity"]
+
+
+@pytest.mark.parametrize(("title_network", "spec_network"), [("5G", "4G"), ("4G", "5G")])
+def test_phone_network_conflict_is_quarantined_in_both_directions(title_network, spec_network):
+    crawler = TechnolifeCrawler(SimpleNamespace(config={}, adapter="technolife"))
+    record = crawler.record(
+        url="https://www.technolife.com/product-1/",
+        external_id="one",
+        title=f"گوشی موبایل مدل Galaxy A17 {title_network} ظرفیت 128 گیگابایت و رم 8 گیگابایت",
+        brand="Samsung",
+        model=f"Galaxy A17 {title_network}",
+        category="phone",
+        properties={"شبکه اینترنت": spec_network},
+        image="",
+        variants=[],
+        evidence={},
+    )
+    assert "network" not in record["attributes"]
+    assert record["attributes"]["identity_conflicts"] == ["network"]
+    assert "source_identity_conflict" in missing_identity(
+        "phone", record["brand"], record["model"], record["attributes"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "network_spec", "expected"),
+    [("Alpha", "2G/3G/4G", "4g"), ("Alpha 5G", "", "5g"), ("Alpha 4G", "4.5G", "4g")],
+)
+def test_phone_network_requires_no_conflict_when_evidence_is_missing_or_equivalent(
+    model,
+    network_spec,
+    expected,
+):
+    attrs = technical_attributes("phone", {"شبکه اینترنت": network_spec}, model, "")
+    assert attrs["network"] == expected
+    assert "identity_conflicts" not in attrs
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("previously_known", [True, False])
+def test_new_conflicting_source_specs_withdraw_old_price_without_rewriting_history(
+    previously_known,
+):
+    from django.utils import timezone
+
+    from catalog.models import ReviewTask
+
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(slug="conflict", name="Store", is_demo=False)
+    source = Source.objects.create(
+        key="conflict",
+        store=store,
+        adapter="technolife",
+        base_url="https://www.technolife.com",
+        config={"allow_structured_identity": True},
+    )
+    record = parsed("technolife")
+    if not previously_known:
+        record["attributes"].pop("network")
+    variant = ingest_record(source, record, observed_at=timezone.now() - timedelta(hours=1))[0]
+    from matching.services import create_product_from_variant
+
+    create_product_from_variant(variant)
+    variant.refresh_from_db()
+    product = variant.product
+    observation = variant.offers.get().observations.first()
+    record["attributes"].pop("network", None)
+    record["attributes"]["identity_conflicts"] = ["network"]
+    replacement = ingest_record(source, record)[0]
+    assert isinstance(match_variant(replacement, use_llm=False), ReviewTask)
+    variant.refresh_from_db()
+    assert not variant.is_current
+    assert price_summary(product, registration="any")["min_price"] is None
+    observation.refresh_from_db()
+    assert observation.price_toman == 106663000
+    assert replacement.pk != variant.pk
+
+
+def test_numeric_units_do_not_turn_megabytes_or_millimeters_into_gigabytes_or_inches():
+    attrs = technical_attributes(
+        "watch",
+        {
+            "حافظه داخلی": "16 مگابایت",
+            "حافظه RAM": "256 مگابایت",
+            "اندازه صفحه نمایش": "46 میلی متر",
+        },
+        "",
+        "",
+    )
+    assert attrs["storage_gb"] == 16 / 1024
+    assert attrs["ram_gb"] == 256 / 1024
+    assert "screen_inches" not in attrs
+    assert "ram_gb" not in technical_attributes("phone", {"حافظه RAM": "8 واحد نامعلوم"}, "", "")
+
+
+def test_farnaa_dom_specs_are_used_when_schema_has_no_additional_properties():
+    html = page("farnaa")
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    node = soup.select_one('script[type="application/ld+json"]')
+    data = json.loads(node.string)
+    properties = data.pop("additionalProperty")
+    node.string = json.dumps(data)
+    dom = "".join(
+        f'<li class="specification-item"><p class="specification-label">{p["name"]}</p><div class="specification-value">{p["value"]}</div></li>'
+        for p in properties
+    )
+    source = SimpleNamespace(adapter="farnaa", config={})
+    record = next(
+        FarnaaCrawler(source).parse_html(
+            str(soup) + dom, "https://farnaa.com/product/43540/mobile/a56", {"category": "phone"}
+        )
+    )
+    assert record["attributes"]["storage_gb"] == 256
+    assert record["variants"][0]["price"] == 105999000
+
+
+@pytest.mark.parametrize(
+    ("schema_label", "dom_label"),
+    [
+        ("پردازنده گرافیکی", "پردازنده   گرافیکی"),
+        ("پردازنده گرافیکی", "پردازنده‌ گرافیکی"),
+        ("پردازنده گرافیکی - GPU", " پردازنده گرافیکی - gpu "),
+    ],
+)
+def test_farnaa_dom_normalized_label_collision_preserves_structured_gpu(schema_label, dom_label):
+    soup = BeautifulSoup(page("farnaa"), "html.parser")
+    node = soup.select_one('script[type="application/ld+json"]')
+    data = json.loads(node.string)
+    data["additionalProperty"].append(
+        {"name": schema_label, "value": "Apple GPU (6-core graphics)"}
+    )
+    node.string = json.dumps(data)
+    dom = (
+        f'<div class="specification-item"><div class="specification-label">{dom_label}</div>'
+        '<div class="specification-value">Ceramic Shield glass (2024 gen)</div></div>'
+        '<div class="specification-item"><div class="specification-label">حافظه ram</div>'
+        '<div class="specification-value">12 گیگابایت</div></div>'
+    )
+    source = SimpleNamespace(adapter="farnaa", config={})
+    record = next(
+        FarnaaCrawler(source).parse_html(
+            str(soup) + dom,
+            "https://farnaa.com/product/43540/mobile/a56",
+            {"category": "phone"},
+        )
+    )
+    assert record["attributes"]["gpu"] == "apple gpu (6-core graphics)"
+    assert record["attributes"]["ram_gb"] == 8
+    assert "identity_conflicts" not in record["attributes"]
+    assert record["_retailer_evidence"]["properties"] == {
+        "حافظه داخلی": "256 گیگابایت",
+        "حافظه RAM": "8 گیگابایت",
+        schema_label: "Apple GPU (6-core graphics)",
+    }
+
+
+def test_bounded_gzip_valid_and_size_limit():
+    payload = gzip.compress(b"<xml>" + b"a" * 1000 + b"</xml>")
+    assert bounded_gzip(payload, 1011) == b"<xml>" + b"a" * 1000 + b"</xml>"
+    with pytest.raises(CrawlError, match="size limit"):
+        bounded_gzip(payload, 100)
+
+
+def test_source_image_paths_with_persian_spaces_are_encoded_without_weakening_url_validation():
+    from ingestion.retailers import image_url
+    from web.url_safety import safe_http_url
+
+    url = image_url("https://www.technolife.com/", "/image/گوشی با لوگو.png")
+    assert " " not in url and "%20" in url
+    assert safe_http_url(url) == url
+    assert image_url("https://www.technolife.com/", "") == ""
+
+
+@pytest.mark.parametrize(
+    "payload", [b"invalid", gzip.compress(b"xml")[:-3], gzip.compress(b"a") + gzip.compress(b"b")]
+)
+def test_invalid_truncated_and_concatenated_gzip_fail_closed(payload):
+    with pytest.raises(CrawlError):
+        bounded_gzip(payload, 1000)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("complete", [True, False])
+def test_complete_page_withdraws_missing_offer_but_partial_import_preserves_it(complete):
+    from django.utils import timezone
+
+    from catalog.models import ReviewTask
+
+    Category.objects.create(slug="phone", name="phone")
+    store = Store.objects.create(slug="farnaa", name="Farnaa")
+    source = Source.objects.create(
+        key="farnaa", store=store, adapter="farnaa", base_url="https://farnaa.com"
+    )
+    original = parsed("farnaa")
+    before = timezone.now() - timedelta(hours=1)
+    variant = ingest_record(source, original, observed_at=before)[0]
+    offer = variant.offers.get()
+    first = offer.observations.get()
+    ReviewTask.objects.create(variant=variant, reason="missing identity")
+    changed = deepcopy(original)
+    changed["_variants_complete"] = complete
+    changed["variants"][0]["external_id"] = "replacement-seller"
+    changed["variants"][0]["price"] = 110000000
+    ingest_record(source, changed)
+    variant.refresh_from_db()
+    offer.refresh_from_db()
+    assert variant.is_current is (not complete)
+    assert (offer.availability == "discontinued") is complete
+    assert variant.reviews.filter(status="pending").exists() is (not complete)
+    first.refresh_from_db()
+    assert first.price_toman == 105999000 and first.availability == "in_stock"
+    if complete:
+        assert offer.observations.count() == 2
+        # A returning merchant SKU receives a new revision; old evidence survives.
+        returned = ingest_record(source, original)[0]
+        assert returned.pk != variant.pk and returned.revision == 2
+
+
+def test_missing_seller_state_is_not_reported_as_known_unavailability():
+    source = SimpleNamespace(adapter="farnaa", config={})
+    html = page("farnaa").replace("var variants", "var renamed_state")
+    with pytest.raises(CrawlError, match="variant state"):
+        list(
+            FarnaaCrawler(source).parse_html(
+                html, "https://farnaa.com/product/43540/mobile/a56", {"category": "phone"}
+            )
+        )
+
+
+def test_verified_manufacturer_facts_are_model_specific_and_do_not_apply_to_bundles():
+    crawler = TechnolifeCrawler(SimpleNamespace(adapter="technolife", config={}))
+
+    def record(title, model):
+        return crawler.record(
+            url="https://www.technolife.com/product-1/",
+            external_id="1",
+            title=title,
+            brand="Xiaomi",
+            model=model,
+            category="network",
+            properties={},
+            image="",
+            variants=[],
+            evidence={},
+        )
+
+    exact = record("روتر شیائومی مدل AX1500", "AX1500")
+    assert exact["attributes"]["pack_count"] == 1
+    assert exact["attributes"]["network_standard"] == "802.11ax"
+    assert exact["_retailer_evidence"]["manufacturer_reference"].startswith("https://www.mi.com/")
+    for title, model in [
+        ("روتر AX1500 بسته دو عددی", "AX1500"),
+        ("Router AX1500 bundle", "AX1500"),
+        ("Router AX3000", "AX3000"),
+    ]:
+        assert "pack_count" not in record(title, model)["attributes"]

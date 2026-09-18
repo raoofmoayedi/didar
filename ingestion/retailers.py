@@ -1,0 +1,605 @@
+"""Retailer-specific public-page adapters. Never execute embedded JavaScript.
+
+Both retailers currently label toman amounts IRR in some JSON-LD. These adapters
+use the same explicit product/offer state that renders the public toman UI.
+"""
+
+import hashlib
+import json
+import re
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+
+from bs4 import BeautifulSoup
+
+from catalog.profiles import normalize_attributes, normalize_brand, normalize_text
+
+from .crawlers import JSONLDCrawler
+from .discovery import RobotsPolicy
+from .http import CrawlError, SafeHTTPClient
+
+BRANDS = {
+    "انکر": "anker",
+    "اچ پی": "hp",
+    "ام اس آی": "msi",
+    "ایسر": "acer",
+    "دل": "dell",
+    "نینتندو": "nintendo",
+    "مایکروسافت": "microsoft",
+    "هایلو": "haylou",
+    "کیو سی وای": "qcy",
+    "تی پی لینک": "tp-link",
+    "دی لینک": "d-link",
+    "هواوی": "huawei",
+    "آنر": "honor",
+    "ناتینگ": "nothing",
+    "جی بی ال": "jbl",
+    "ایمیکی": "imiki",
+}
+ATTRIBUTE_LABELS = {
+    "storage_gb": ["حافظه داخلی", "ظرفیت حافظه داخلی", "ظرفیت حافظه", "ظرفیت ssd"],
+    "ram_gb": ["حافظه ram", "حافظه رم", "ظرفیت رم", "ظرفیت حافظه رم", "ظرفیت حافظه ram"],
+    "screen_inches": [
+        "سایز صفحه نمایش",
+        "اندازه صفحه نمایش",
+        "سایز نمایشگر",
+        "سایز صفحه",
+        "اندازه نمایشگر",
+        "ابعاد نمایشگر",
+    ],
+    "refresh_hz": [
+        "نرخ تازه سازی",
+        "نرخ بروزرسانی",
+        "نرخ به روز رسانی",
+        "نرخ به روزرسانی",
+        "نرخ تازه سازی تصویر",
+        "نرخ نوسازی",
+    ],
+    "cpu": ["نوع پردازنده - cpu", "مدل پردازنده", "مدل پردازنده مرکزی"],
+    "gpu": [
+        "پردازنده گرافیکی - gpu",
+        "مدل پردازنده گرافیکی",
+        "پردازنده گرافیکی",
+        "مدل کارت گرافیک",
+    ],
+    "resolution": ["رزولوشن", "رزولوشن صفحه نمایش", "وضوح تصویر"],
+    "panel": ["نوع پنل", "پنل", "تکنولوژی پنل"],
+    "case_mm": ["اندازه قاب", "قطر قاب", "سایز ساعت"],
+    "network_standard": ["استاندارد بی سیم", "استاندارد شبکه بی سیم", "استانداردهای بی سیم"],
+}
+
+# Audited manufacturer facts for the standard, single-device retail package.
+# These never supply prices or availability, and never apply to bundles.
+MANUFACTURER_FACTS = {
+    ("network", "xiaomi", "ax1500"): {
+        "attributes": {"network_standard": "802.11ax", "pack_count": 1},
+        "url": "https://www.mi.com/tr/product/xiaomi-router-ax1500/specs/",
+    },
+    ("network", "huawei", "be3"): {
+        "attributes": {"network_standard": "802.11be", "pack_count": 1},
+        "url": "https://consumer.huawei.com/uk/routers/wifi-be3/specs/",
+    },
+}
+
+
+def clean(value):
+    return (
+        BeautifulSoup(str(value or ""), "html.parser")
+        .get_text(" ", strip=True)
+        .replace("\\n", " ")
+        .strip()
+    )
+
+
+def image_url(base, value):
+    if not value:
+        return ""
+    parts = urlsplit(urljoin(base, value))
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            quote(parts.path, safe="/%:@-._~!$&'()*+,;="),
+            quote(parts.query, safe="=&%:@/?-._~!$'()*+,;"),
+            "",
+        )
+    )
+
+
+def canonical_model(raw, brand, category):
+    value = normalize_text(clean(raw))
+    brand = normalize_brand(brand)
+    if value.startswith(brand + " "):
+        value = value[len(brand) :].strip()
+    # Preserve model/edition/network identifiers; capacities live in attributes.
+    value = re.sub(r"\b\d+\s*/\s*\d+\s*(?:gb|tb)\b", " ", value)
+    value = re.sub(r"\b\d+\s*(?:gb|tb)\b", " ", value)
+    value = re.sub(
+        r"\b(?:and|ram|storage|capacity|mobile phone|smartphone|dual sim|dual-sim)\b", " ", value
+    )
+    value = re.sub(r"\s*[-–]\s*(?:vietnam|india|china)\s*$", "", value)
+    value = re.sub(r"\b(?:vietnam|india|china)\s*$", "", value)
+    if category != "phone":
+        value = re.sub(
+            r"\b(?:(?:true )?(?:wireless |bluetooth )?earbuds?|headphones?|earphones?|smart ?watch|laptop|tablet|monitor|television)\s*$",
+            "",
+            value,
+        )
+    return normalize_text(value).strip(" ,-/")[:150]
+
+
+def explicit_title_model(title):
+    """Only a model explicitly introduced by the retailer's 'model' label."""
+    match = re.search(r"مدل\s+(.+)", clean(title))
+    if not match:
+        return ""
+    return re.split(r"\s+(?:ظرفیت|حافظه|رم|سایز|اندازه)\s+", match[1])[0].strip()
+
+
+def technical_attributes(category, properties, raw_model, title):
+    props = {normalize_text(clean(key)): clean(value) for key, value in properties.items()}
+    attrs = {}
+    for key, labels in ATTRIBUTE_LABELS.items():
+        values = [
+            value
+            for label, value in props.items()
+            if any(label == expected or label.startswith(expected + " (") for expected in labels)
+        ]
+        if not values:
+            continue
+        value = normalize_text(values[0])
+        if key in {"storage_gb", "ram_gb", "screen_inches", "refresh_hz", "case_mm"}:
+            pattern = r"(\d+(?:\.\d+)?)\s*(gb|tb|mb|گیگابایت|گیگ|ترابایت|مگابایت|اینچ|inch|hz|هرتز|mm|میلی متر)?"
+            match = re.match(pattern, value)
+            if not match:
+                continue
+            if not match[2] and value[match.end() :].strip():
+                continue
+            unit = "mb" if match[2] == "مگابایت" else match[2] or ""
+            value = match[1] + " " + unit
+        try:
+            attrs.update(normalize_attributes(category, {key: value}))
+        except ValueError:
+            continue  # Missing identity is reviewed, never filled with a guessed value.
+    text = normalize_text(raw_model + " " + title)
+    if category == "television" and "screen_inches" not in attrs:
+        size = re.search(r"\b(\d{2,3})\s*(?:inch|اینچ)\b", text)
+        if size:
+            attrs["screen_inches"] = int(size[1])
+    if category == "phone":
+        networks = " ".join(
+            normalize_text(v)
+            for k, v in props.items()
+            if k
+            in {
+                "شبکه اینترنت",
+                "شبکه های ارتباطی",
+                "شبکه ارتباطی",
+                "شبکه های مخابراتی قابل پشتیبانی",
+            }
+        )
+
+        def network_claim(value):
+            value = re.sub(r"(?<![\w.])4\.5g\b", "4g", value)
+            return next(
+                (
+                    standard
+                    for standard in ("5g", "4g", "3g", "2g")
+                    if re.search(r"(?<![\w.])" + standard + r"\b", value)
+                ),
+                "",
+            )
+
+        declared_network, spec_network = network_claim(text), network_claim(networks)
+        if declared_network and spec_network and declared_network != spec_network:
+            attrs.setdefault("identity_conflicts", []).append("network")
+        elif declared_network or spec_network:
+            attrs["network"] = declared_network or spec_network
+    if category in {"tablet", "watch"}:
+        sim = next(
+            (
+                normalize_text(v)
+                for k, v in props.items()
+                if k
+                in {
+                    "پشتیبانی از سیم کارت",
+                    "قابلیت نصب سیم کارت",
+                    "سیم کارت",
+                    "قابلیت پشتیبانی از سیم کارت",
+                }
+            ),
+            "",
+        )
+        mobile_network = " ".join(
+            normalize_text(v)
+            for k, v in props.items()
+            if k
+            in {
+                "شبکه اینترنت",
+                "شبکه های ارتباطی",
+                "شبکه ارتباطی",
+                "شبکه های مخابراتی قابل پشتیبانی",
+            }
+        )
+        cellular_spec = bool(re.search(r"\b(?:cellular|lte|4g|5g)\b", mobile_network))
+        no_sim = bool(re.match(r"^ندارد(?:$|[\s،,/-])", sim))
+        wifi_model = category == "tablet" and bool(re.search(r"wi.?fi|وای.?فای", text))
+        yes_sim = bool(re.match(r"^دارد(?:$|[\s،,/-])", sim))
+        if re.search(r"\b(?:cellular|lte|4g|5g)\b", text + " " + mobile_network) or re.match(
+            r"^دارد(?:$|[\s،,/-])", sim
+        ):
+            attrs["connectivity"] = "cellular"
+        elif re.search(r"wi.?fi|وای.?فای", text):
+            attrs["connectivity"] = "wifi"
+        elif category == "watch" and "gps" in text:
+            attrs["connectivity"] = "gps"
+        elif category == "tablet" and re.match(r"^ندارد(?:$|[\s،,/-])", sim):
+            attrs["connectivity"] = "wifi"
+        if category == "watch":
+            size = re.search(r"\b(\d{2}(?:\.\d+)?)\s*(?:mm|میلی\s*متری?)\b", text)
+            if size:
+                attrs.setdefault("case_mm", float(size[1]))
+        if (no_sim and cellular_spec) or (wifi_model and (yes_sim or cellular_spec)):
+            attrs.pop("connectivity", None)
+            attrs.setdefault("identity_conflicts", []).append("connectivity")
+    if category == "audio":
+        connection = (
+            " ".join(
+                v for k, v in props.items() if any(x in k for x in ["نوع اتصال", "بلوتوث", "اتصال"])
+            )
+            + " "
+            + text
+        )
+        if re.search(r"bluetooth|wireless|بی سیم|بلوتوث", connection, re.I):
+            attrs["connection"] = "bluetooth"
+        elif re.search(r"wired|سیمی", connection, re.I):
+            attrs["connection"] = "wired"
+    if category == "console":
+        if re.search(r"digital|دیجیتال", text):
+            attrs["edition"] = "digital"
+        elif re.search(r"disc|دیسک", text):
+            attrs["edition"] = "disc"
+        storage = next(
+            (
+                normalize_text(v)
+                for k, v in props.items()
+                if k in {"ظرفیت هارد دیسک", "حافظه ذخیره سازی"}
+            ),
+            "",
+        )
+        found = re.search(r"(\d+(?:\.\d+)?)\s*(ترابایت|گیگابایت|tb|gb)\b", storage)
+        if found:
+            attrs.update(normalize_attributes(category, {"storage_gb": found[0]}))
+    # These catalog sections contain individual retail products, not seller bundles.
+    # Explicit bundles retain a distinct identity and are excluded from automation.
+    if re.search(r"bundle|باندل|به همراه|همراه با|\bkit\b", text):
+        attrs["package"] = "bundle-" + hashlib.sha256(text.encode()).hexdigest()[:16]
+    else:
+        attrs["package"] = "standard"
+    return attrs
+
+
+class RetailerCrawler(JSONLDCrawler):
+    host = ""
+
+    def records(self):
+        if urlsplit(self.source.base_url).hostname != self.host:
+            raise CrawlError("Retailer adapter does not match its configured merchant host")
+        client = SafeHTTPClient(self.source)
+        try:
+            policy = RobotsPolicy(
+                client.get(
+                    urljoin(self.source.base_url, "/robots.txt"), content_types=("text/plain",)
+                )
+            )
+        except CrawlError as error:
+            if getattr(error, "status_code", None) not in {404, 410}:
+                raise
+            policy = RobotsPolicy("")
+
+        def guard(url):
+            if not policy.allows(url):
+                raise CrawlError("robots.txt disallows this URL")
+
+        self.url_guard = guard
+        self.fetch_concurrency = 2
+        yield from super().records()
+
+    def record(
+        self,
+        *,
+        url,
+        external_id,
+        title,
+        brand,
+        model,
+        category,
+        properties,
+        image,
+        variants,
+        evidence,
+    ):
+        brand = BRANDS.get(normalize_text(brand), normalize_brand(brand))
+        attributes = technical_attributes(category, properties, model, title)
+        normalized_model = canonical_model(model, brand, category)
+        if category == "phone":
+            from .phone_crawler import phone_title_identity
+
+            title_identity = phone_title_identity(title, brand)
+            title_model = canonical_model(title_identity.pop("model", ""), brand, category)
+            for key in ("storage_gb", "ram_gb", "network"):
+                if key not in title_identity or key in attributes.get("identity_conflicts", []):
+                    continue
+                if key in attributes and attributes[key] != title_identity[key]:
+                    attributes.pop(key)
+                    attributes.setdefault("identity_conflicts", []).append(key)
+                else:
+                    attributes[key] = title_identity[key]
+            if not normalized_model:
+                normalized_model = title_model
+            elif title_model and normalized_model == (
+                title_model + " " + str(attributes.get("storage_gb", ""))
+            ):
+                # Some subtitles omit GB after the storage value; the labelled
+                # title must independently corroborate that exact model prefix.
+                normalized_model = title_model
+            evidence["phone_title_identity"] = {"model": title_model, **title_identity}
+        if category == "laptop" and attributes.get("gpu"):
+            title_gpu = re.search(
+                r"\b(?:rtx\s*)?([2345]\d{3})\s*(ti|super)\b", normalize_text(title)
+            )
+            spec_gpu = re.search(r"\brtx\s*([2345]\d{3})\s*(ti|super)?\b", attributes["gpu"])
+            if title_gpu and spec_gpu and title_gpu.groups() != spec_gpu.groups():
+                attributes.pop("gpu")
+                attributes.setdefault("identity_conflicts", []).append("gpu")
+        facts = MANUFACTURER_FACTS.get((category, brand, normalized_model))
+        if (
+            facts
+            and attributes.get("package") == "standard"
+            and not re.search(r"\bpack\b|بسته|مجموعه", normalize_text(title + " " + model))
+        ):
+            for key, value in facts["attributes"].items():
+                attributes.setdefault(key, value)
+            evidence["manufacturer_reference"] = facts["url"]
+        attributes["source_identity"] = {
+            "adapter": self.source.adapter,
+            "model_raw": model,
+            "version": 1,
+        }
+        return {
+            "external_id": str(external_id),
+            "url": url,
+            "title": title,
+            "brand": brand,
+            "model": normalized_model,
+            "category": category,
+            "attributes": attributes,
+            "image_url": image_url(url, image),
+            "variants": variants,
+            "_parser_version": self.parser_version,
+            "_variants_complete": True,
+            "_retailer_evidence": evidence,
+        }
+
+
+class TechnolifeCrawler(RetailerCrawler):
+    host = "www.technolife.com"
+    parser_version = "technolife-3"
+
+    @staticmethod
+    def product_image(soup, info, url):
+        """Select the displayed product hero, not the first gallery detail shot."""
+        main = (info.get("main_image") or {}).get("image")
+        colors = [(item.get("image") or {}).get("image") for item in info.get("color_items") or []]
+        gallery = [
+            item.get("image") for item in info.get("sub_images") or [] if not item.get("video_src")
+        ]
+        candidates = [image_url(url, value) for value in [main, *colors, *gallery] if value]
+        # Membership prevents banners, recommendations and social logos being selected.
+        for img in soup.select('img[loading="eager"][src]'):
+            width = str(img.get("width", ""))
+            height = str(img.get("height", ""))
+            candidate = image_url(url, img["src"])
+            if (
+                width.isdigit()
+                and height.isdigit()
+                and min(int(width), int(height)) >= 250
+                and candidate in candidates
+            ):
+                return candidate, "displayed_product_hero"
+        meta = soup.select_one('meta[property="og:image"][content]')
+        if meta:
+            candidate = image_url(url, meta["content"])
+            if candidate in candidates:
+                return candidate, "product_og_image"
+        return next(iter(candidates), ""), "product_state"
+
+    def parse_html(self, html, url, defaults=None, mapping=None):
+        defaults = defaults or {}
+        soup = BeautifulSoup(html, "html.parser")
+        script = soup.select_one("script#__NEXT_DATA__")
+        if script is None:
+            raise CrawlError("Technolife product state is missing")
+        state = json.loads(script.string or script.get_text())
+        queries = state["props"]["pageProps"]["dehydratedState"]["queries"]
+        data = next(
+            (
+                item["state"]["data"]
+                for item in queries
+                if isinstance(item.get("state", {}).get("data"), dict)
+                and "product_info" in item["state"]["data"]
+            ),
+            None,
+        )
+        if data is None or not data.get("product_info"):
+            raise CrawlError("Technolife product info is missing")
+        info = data["product_info"]
+        if "seller_items_component" not in data:
+            raise CrawlError("Technolife seller state is missing; availability is unverified")
+        properties = {
+            row["item"]: row.get("value", "")
+            for group in data.get("configurations_component") or []
+            for row in group.get("info") or []
+            if row.get("item")
+        }
+        image, image_selection = self.product_image(soup, info, url)
+        variants = []
+        seen = set()
+        for group in data.get("seller_items_component") or []:
+            for offer in group.get("seller_items") or []:
+                identifier = str(offer.get("_id") or "")
+                if not identifier:
+                    raise CrawlError("Technolife seller item lacks a stable identifier")
+                if identifier in seen:
+                    continue
+                seen.add(identifier)
+                price = (
+                    offer.get("discounted_price")
+                    if offer.get("discounted_price") is not None
+                    else offer.get("price")
+                )
+                variants.append(
+                    {
+                        "external_id": identifier,
+                        "price": price,
+                        "currency": "IRT",
+                        "price_kind": "cash",
+                        "availability": "in_stock"
+                        if offer.get("available", 0) > 0
+                        else "out_of_stock",
+                        "condition": "new",
+                        "color": (group.get("color") or {}).get("value", ""),
+                        "warranty": clean(offer.get("guarantee"))[:150],
+                        "registration": defaults.get("registration"),
+                        "marketplace_seller": offer.get("seller"),
+                    }
+                )
+        if not variants:
+            variants = [
+                {
+                    "external_id": "unavailable",
+                    "price": None,
+                    "currency": "IRT",
+                    "availability": "out_of_stock",
+                    "condition": "new",
+                }
+            ]
+        yield self.record(
+            url=urljoin(url, "/product-" + str(info["code"]).removeprefix("TLP-") + "/"),
+            external_id=info["code"],
+            title=info["title"],
+            brand=info["brand"].get("enName") or info["brand"]["name"],
+            model=info.get("model") or explicit_title_model(info["title"]),
+            category=defaults["category"],
+            properties=properties,
+            image=image,
+            variants=variants,
+            evidence={
+                "model": info.get("model"),
+                "category": info.get("category"),
+                "properties": properties,
+                "currency_source": "public product state / toman UI",
+                "image_selection": image_selection,
+            },
+        )
+
+
+class FarnaaCrawler(RetailerCrawler):
+    host = "farnaa.com"
+    parser_version = "farnaa-2"
+
+    def parse_html(self, html, url, defaults=None, mapping=None):
+        defaults = defaults or {}
+        soup = BeautifulSoup(html, "html.parser")
+        product = None
+        for script in soup.select('script[type="application/ld+json"]'):
+            try:
+                value = json.loads(script.string or script.get_text())
+                if value.get("type") == "Product":
+                    product = value
+                    break
+            except (ValueError, AttributeError):
+                continue
+        if product is None:
+            for script in soup.select('script[type="application/ld+json"]'):
+                try:
+                    value = json.loads(script.string or script.get_text())
+                    if value.get("@type") == "Product":
+                        product = value
+                        break
+                except (ValueError, AttributeError):
+                    continue
+        if product is None:
+            raise CrawlError("Farnaa product schema is missing")
+        raw_offers = []
+        found_offers = False
+        for script in soup.find_all("script"):
+            text = script.string or script.get_text()
+            match = re.search(r"\bvar\s+variants\s*=\s*", text)
+            if match:
+                found_offers = True
+                raw_offers = json.JSONDecoder().raw_decode(text[match.end() :])[0]
+                break
+        if not found_offers or not isinstance(raw_offers, list):
+            raise CrawlError("Farnaa variant state is invalid")
+        properties = {
+            row["name"]: row.get("value", "")
+            for row in product.get("additionalProperty", [])
+            if row.get("name")
+        }
+        known_labels = {normalize_text(clean(label)) for label in properties}
+        for row in soup.select(".specification-item"):
+            label, value = (
+                row.select_one(".specification-label"),
+                row.select_one(".specification-value"),
+            )
+            if label and value:
+                label_text = clean(label.get_text())
+                normalized_label = normalize_text(label_text)
+                if normalized_label not in known_labels:
+                    properties[label_text] = clean(value.get_text())
+                    known_labels.add(normalized_label)
+        model_node = soup.select_one("span.category > p")
+        model = clean(model_node.get_text()) if model_node else ""
+        variants = [
+            {
+                "external_id": str(offer["VariantId"]),
+                "price": offer.get("SellerPrice"),
+                "currency": "IRT",
+                "price_kind": "cash",
+                "availability": "in_stock" if offer.get("Count", 0) > 0 else "out_of_stock",
+                "condition": "new",
+                "color": offer.get("ProductOption") or "",
+                "warranty": clean(offer.get("Guarantee"))[:150],
+                "registration": defaults.get("registration"),
+            }
+            for offer in raw_offers
+        ]
+        if not variants:
+            variants = [
+                {
+                    "external_id": "unavailable",
+                    "price": None,
+                    "currency": "IRT",
+                    "availability": "out_of_stock",
+                    "condition": "new",
+                }
+            ]
+        identifier = re.search(r"/product/(\d+)/", url)
+        if identifier is None:
+            raise CrawlError("Farnaa product URL lacks an identifier")
+        yield self.record(
+            url=url,
+            external_id=identifier[1],
+            title=product["name"],
+            brand=product.get("brand", {}).get("name", ""),
+            model=model,
+            category=defaults["category"],
+            properties=properties,
+            image=product.get("image", ""),
+            variants=variants,
+            evidence={
+                "model": model,
+                "properties": properties,
+                "currency_source": "public variants state / toman UI",
+            },
+        )

@@ -1,0 +1,122 @@
+from django import forms
+
+from catalog.models import BaseProduct, Category, Store
+from catalog.profiles import normalize_text
+from catalog.services.visibility import live_data
+
+
+class SearchForm(forms.Form):
+    q = forms.CharField(required=False, max_length=200, label="جست‌وجو")
+    category = forms.ChoiceField(required=False, label="دسته‌بندی")
+    brand = forms.CharField(required=False, max_length=100, label="برند")
+    min_price = forms.IntegerField(required=False, min_value=0, label="از قیمت (تومان)")
+    max_price = forms.IntegerField(required=False, min_value=0, label="تا قیمت (تومان)")
+    ram_gb = forms.IntegerField(required=False, min_value=1, max_value=2048, label="رم (گیگابایت)")
+    storage_gb = forms.IntegerField(
+        required=False, min_value=1, max_value=1000000, label="حافظه (گیگابایت)"
+    )
+    screen_inches = forms.FloatField(
+        required=False, min_value=1, max_value=300, label="اندازهٔ نمایشگر (اینچ)"
+    )
+    connectivity = forms.CharField(
+        required=False, max_length=50, label="نوع اتصال (wifi / cellular)"
+    )
+    edition = forms.CharField(required=False, max_length=100, label="نسخهٔ کنسول")
+    mode = forms.ChoiceField(
+        required=False, choices=[("hybrid", "ترکیبی"), ("lexical", "کلاسیک"), ("vector", "برداری")]
+    )
+    sort = forms.ChoiceField(
+        required=False,
+        choices=[
+            ("relevance", "مرتبط‌ترین"),
+            ("price_asc", "ارزان‌ترین"),
+            ("price_desc", "گران‌ترین"),
+            ("newest", "جدیدترین"),
+            ("popular", "محبوب‌ترین"),
+        ],
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["category"].choices = [
+            ("", "همه دسته‌ها"),
+            *Category.objects.values_list("slug", "name"),
+        ]
+
+    def clean(self):
+        data = super().clean()
+        if (
+            data.get("min_price") is not None
+            and data.get("max_price") is not None
+            and data["min_price"] > data["max_price"]
+        ):
+            raise forms.ValidationError("حداقل قیمت نمی‌تواند بیشتر از حداکثر قیمت باشد.")
+        data["mode"] = data.get("mode") or "hybrid"
+        data["sort"] = data.get("sort") or "relevance"
+        if data.get("screen_inches") is not None and data["screen_inches"].is_integer():
+            data["screen_inches"] = int(data["screen_inches"])
+        return data
+
+    def clean_connectivity(self):
+        return normalize_text(self.cleaned_data.get("connectivity", ""))
+
+    def clean_edition(self):
+        return normalize_text(self.cleaned_data.get("edition", ""))
+
+
+class OfferFilterForm(forms.Form):
+    color = forms.CharField(required=False, max_length=60, label="رنگ")
+    condition = forms.ChoiceField(
+        required=False, choices=[("new", "نو"), ("used", "کارکرده"), ("refurbished", "بازسازی‌شده")]
+    )
+    registration = forms.ChoiceField(
+        required=False,
+        choices=[
+            ("", "پیش‌فرض قابل‌مقایسه"),
+            ("any", "همهٔ وضعیت‌ها"),
+            ("unknown", "اعلام‌نشده"),
+            ("registered", "رجیسترشده"),
+            ("unregistered", "رجیسترنشده"),
+            ("not_applicable", "نامرتبط"),
+        ],
+    )
+
+    def clean_condition(self):
+        return self.cleaned_data.get("condition") or "new"
+
+
+class ReportForm(forms.Form):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["product"].queryset = BaseProduct.objects.filter(live_data(), is_active=True)
+        self.fields["store"].queryset = Store.objects.filter(live_data(), is_active=True)
+
+    product = forms.ModelChoiceField(
+        queryset=BaseProduct.objects.filter(is_active=True),
+        required=False,
+        widget=forms.HiddenInput,
+    )
+    store = forms.ModelChoiceField(
+        queryset=Store.objects.filter(is_active=True), required=False, widget=forms.HiddenInput
+    )
+    kind = forms.ChoiceField(
+        label="موضوع گزارش",
+        choices=[
+            ("wrong_price", "قیمت نادرست"),
+            ("wrong_product", "تطبیق اشتباه محصول"),
+            ("unavailable", "ناموجود بودن"),
+            ("other", "سایر موارد"),
+        ],
+    )
+    message = forms.CharField(
+        label="توضیحات",
+        min_length=5,
+        max_length=2000,
+        widget=forms.Textarea(attrs={"rows": 3, "placeholder": "مشکل را همراه با جزئیات بنویسید…"}),
+    )
+
+    def clean(self):
+        data = super().clean()
+        if not data.get("product") and not data.get("store"):
+            raise forms.ValidationError("محصول یا فروشگاه مورد گزارش مشخص نیست.")
+        return data

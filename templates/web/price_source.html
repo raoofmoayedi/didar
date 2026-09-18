@@ -1,0 +1,8 @@
+{% load market %}
+{% if source %}
+<div class="price-source">
+  <a class="source-product-link" href="{{ source.url }}" target="_blank" rel="noopener noreferrer">لینک اصلی محصول در {{ source.name }} ↗</a>
+  <small>این قیمت از {{ source.seller }}{% if source.color %}، رنگ {{ source.color }}{% endif %}</small>
+  <small>آخرین بررسی: <time datetime="{{ source.checked_at|date:'c' }}">{{ source.checked_at|date:'Y/m/d H:i'|fa }}</time></small>
+</div>
+{% endif %}

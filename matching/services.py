@@ -1,0 +1,650 @@
+"""Matching and reversible human decisions with immutable membership history."""
+
+import hashlib
+import json
+import logging
+import math
+import pickle
+import uuid
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from catalog.models import (
+    BaseProduct,
+    MatchDecision,
+    MatchLabel,
+    ProductFamily,
+    ReviewTask,
+    SourceVariant,
+)
+from catalog.profiles import identity_key, normalize_brand, normalize_text
+from matching.features import entity, hard_conflicts, missing, retrieve_candidates
+from matching.llm import AdjudicationUnavailable, adjudicate
+from matching.ml import load_model, score_pairs
+
+logger = logging.getLogger(__name__)
+
+
+def _state(variant):
+    return {
+        "product_id": variant.product_id,
+        "status": variant.status,
+        "human_verified": variant.human_verified,
+    }
+
+
+def _signature(variant):
+    return {
+        "identity_hash": variant.identity_hash,
+        "revision": variant.revision,
+        **_state(variant),
+        "last_decision_id": variant.decisions.order_by("-pk").values_list("pk", flat=True).first(),
+    }
+
+
+def _latest_human_record(variant):
+    record = variant.decisions.order_by("-pk").first()
+    if record is None:
+        raise ValidationError(
+            "Human-verified state has no audit decision; staff repair is required."
+        )
+    return record
+
+
+def _validate_cluster(values):
+    """Accumulate known fields so unknown values cannot mask member conflicts."""
+    aggregate = None
+    for value in values:
+        current = entity(value)
+        if missing(current):
+            raise ValidationError("A cluster member is missing required identity fields.")
+        if aggregate is None:
+            aggregate = current
+            continue
+        if hard_conflicts(aggregate, current):
+            raise ValidationError("Conflicting technical identities exist in this cluster.")
+        aggregate["attributes"] = {**aggregate["attributes"], **current["attributes"]}
+
+
+def _locked(variant):
+    value = (
+        SourceVariant.objects.select_for_update(of=("self",))
+        .select_related("category", "page__source__store")
+        .get(pk=variant.pk)
+    )
+    if not value.is_current:
+        raise ValidationError("این نسخه قدیمی است؛ نسخه جاری را بررسی کنید.")
+    return value
+
+
+def _validate_pair(variant, product, *, cluster=True):
+    if not product.is_active:
+        raise ValidationError("کالای مقصد غیرفعال است.")
+    absent = missing(variant) + ["product." + key for key in missing(product)]
+    if absent:
+        raise ValidationError("مشخصات هویتی ناقص است: " + ", ".join(absent))
+    conflicts = hard_conflicts(variant, product)
+    if conflicts:
+        raise ValidationError("تعارض مشخصات هویتی: " + ", ".join(conflicts))
+    if cluster:
+        # Compare against every current member too: an incomplete canonical must
+        # never act as an unknown bridge between incompatible known variants.
+        members = (
+            product.variants.filter(is_current=True)
+            .exclude(pk=variant.pk)
+            .select_related("category")
+        )
+        _validate_cluster([product, variant, *members])
+
+
+def _resolve_reviews(variant):
+    variant.reviews.filter(status="pending").update(status="resolved", resolved_at=timezone.now())
+
+
+def _record(
+    variant,
+    product,
+    *,
+    method,
+    decision="match",
+    actor=None,
+    reason="",
+    score=None,
+    evidence=None,
+    version="",
+    human=None,
+):
+    before = _state(variant)
+    previous_id = variant.product_id
+    if decision in ("match", "create", "merge"):
+        variant.product = product
+        variant.status = "matched"
+    elif decision == "reject":
+        if variant.product_id == product.pk:
+            variant.product = None
+        variant.status = "matched" if variant.product_id else "rejected"
+    if human is not None:
+        variant.human_verified = human
+    variant.save(update_fields=["product", "status", "human_verified"])
+    detail = dict(evidence or {})
+    detail.update(
+        state_before=before,
+        state_after=_state(variant),
+        superseded_label_ids=list(
+            MatchLabel.objects.filter(variant=variant, product=product, is_active=True).values_list(
+                "pk", flat=True
+            )
+        ),
+    )
+    record = MatchDecision.objects.create(
+        variant=variant,
+        product=product,
+        previous_product_id=previous_id,
+        method=method,
+        decision=decision,
+        actor=actor,
+        reason=reason,
+        score=score,
+        evidence=detail,
+        model_version=version,
+    )
+    _resolve_reviews(variant)
+    return record
+
+
+def _label(record, label, actor):
+    fields = {field.name for field in MatchLabel._meta.fields}
+    data = {"variant": record.variant, "product": record.product, "label": label, "actor": actor}
+    if "decision" in fields:
+        data["decision"] = record
+    # A fresh explicit decision supersedes older labels for this pair.
+    if "is_active" in fields:
+        MatchLabel.objects.filter(
+            variant=record.variant, product=record.product, is_active=True
+        ).update(is_active=False)
+    return MatchLabel.objects.create(**data)
+
+
+def _review(variant, reason, evidence=None, suggested=None, expected=None):
+    with transaction.atomic():
+        locked = _locked(variant)
+        if locked.human_verified:
+            return _latest_human_record(locked)
+        if expected is not None and _signature(locked) != expected:
+            raise ValidationError("وضعیت تطبیق هم‌زمان تغییر کرده است؛ دوباره بررسی کنید.")
+        task = locked.reviews.filter(status="pending").order_by("pk").first()
+        if task:
+            task.reason, task.evidence, task.suggested_product = reason, evidence or {}, suggested
+            task.save(update_fields=["reason", "evidence", "suggested_product"])
+        else:
+            task = ReviewTask.objects.create(
+                variant=locked, suggested_product=suggested, reason=reason, evidence=evidence or {}
+            )
+        if not locked.product_id:
+            locked.status = "review"
+            locked.save(update_fields=["status"])
+        return task
+
+
+def _automatic(variant, product, expected, *, method, score, evidence, version=""):
+    with transaction.atomic():
+        locked = _locked(variant)
+        if locked.human_verified:
+            return _latest_human_record(locked)
+        if _signature(locked) != expected:
+            raise ValidationError("وضعیت تطبیق هم‌زمان تغییر کرده است؛ دوباره بررسی کنید.")
+        # Lock the canonical before validating its cluster, serializing assignments.
+        product = (
+            BaseProduct.objects.select_for_update(of=("self",))
+            .select_related("category")
+            .get(pk=product.pk)
+        )
+        try:
+            _validate_pair(locked, product)
+        except ValidationError:
+            return _review(locked, "cluster_changed_during_matching", evidence, expected=expected)
+        return _record(
+            locked,
+            product,
+            method=method,
+            score=score,
+            evidence=evidence,
+            version=version,
+            human=False,
+        )
+
+
+def match_variant(variant, *, use_llm=True):
+    variant = SourceVariant.objects.select_related("category", "page__source__store").get(
+        pk=variant.pk
+    )
+    if not variant.is_current:
+        raise ValidationError("نسخه قدیمی قابل تطبیق نیست.")
+    if variant.human_verified:
+        return _latest_human_record(variant)
+    if variant.product_id:
+        record = variant.decisions.order_by("-pk").first()
+        if record and record.evidence.get("state_after") == _state(variant):
+            return record
+    expected = _signature(variant)
+    try:
+        absent = missing(variant)
+    except (ValueError, TypeError):
+        return _review(
+            variant,
+            "invalid_identity",
+            {"error": "Invalid category or technical attributes."},
+            expected=expected,
+        )
+    if absent:
+        return _review(variant, "missing_identity", {"missing": absent}, expected=expected)
+    if entity(variant)["attributes"].get("authenticity") == "replica":
+        return _review(
+            variant,
+            "replica_requires_review",
+            {"authenticity": "replica", "policy": "copies_are_not_original_product_offers"},
+            expected=expected,
+        )
+    provenance = variant.attributes.get("source_identity", {})
+    source = variant.page.source
+    if (
+        source.adapter in {"technolife", "farnaa", "phone-jsonld"}
+        and source.config.get("allow_structured_identity") is True
+        and isinstance(provenance, dict)
+        and provenance.get("adapter") == source.adapter
+        and provenance.get("version") == 1
+        and variant.attributes.get("package") == "standard"
+        and len(variant.model) < 150
+        and (
+            variant.category.slug != "phone"
+            or all(key in variant.attributes for key in ("ram_gb", "network"))
+        )
+    ):
+        # This is explicit structured-identity cataloging, not an ML prediction.
+        # Exact normalized keys reuse a canonical; hard conflicts still reject.
+        create_product_from_variant(variant)
+        return variant.decisions.order_by("-pk").first()
+    candidates = retrieve_candidates(variant)
+    blocked, eligible = [], []
+    for product in candidates:
+        try:
+            conflicts, absent_product = hard_conflicts(variant, product), missing(product)
+        except (ValueError, TypeError):
+            blocked.append(
+                {"product_id": product.pk, "conflicts": ["invalid_identity"], "missing": []}
+            )
+            continue
+        if conflicts or absent_product:
+            blocked.append(
+                {"product_id": product.pk, "conflicts": conflicts, "missing": absent_product}
+            )
+            continue
+        try:
+            _validate_pair(variant, product)
+        except (ValidationError, ValueError, TypeError):
+            blocked.append(
+                {"product_id": product.pk, "conflicts": ["cluster_identity"], "missing": []}
+            )
+        else:
+            eligible.append(product)
+    evidence = {
+        "blocked_candidates": blocked,
+        "candidate_count": len(candidates),
+        "policy": "strict-identity-v1",
+    }
+    if not eligible:
+        return _review(
+            variant, "hard_conflict" if blocked else "no_candidates", evidence, expected=expected
+        )
+    probabilities = []
+    try:
+        artifact = load_model()
+        if artifact:
+            probabilities = score_pairs(artifact, [(variant, product) for product in eligible])
+            if len(probabilities) != len(eligible) or any(
+                type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1
+                for value in probabilities
+            ):
+                raise ValueError("Malformed model probabilities")
+    except (
+        OSError,
+        ValueError,
+        EOFError,
+        ImportError,
+        pickle.UnpicklingError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OverflowError,
+        RuntimeError,
+    ):
+        logger.warning("Matcher artifact unavailable; routing to adjudication")
+        artifact = None
+        evidence["model_error"] = "artifact_unavailable"
+    if artifact:
+        ranked = sorted(zip(probabilities, eligible), key=lambda item: (-item[0], item[1].pk))
+        score, best = ranked[0]
+        margin = score - ranked[1][0] if len(ranked) > 1 else score
+        evidence.update(
+            scores=[{"product_id": product.pk, "score": value} for value, product in ranked],
+            dataset_kind=artifact["dataset_kind"],
+            margin=margin,
+        )
+        eligible = [item[1] for item in ranked]
+        synthetic_live = (
+            artifact["dataset_kind"] == "synthetic" and not variant.page.source.store.is_demo
+        )
+        if synthetic_live:
+            evidence["model_gate"] = "synthetic_model_cannot_auto_match_live_data"
+        if (
+            not synthetic_live
+            and score >= getattr(settings, "MATCH_AUTO_THRESHOLD", 0.96)
+            and margin >= getattr(settings, "MATCH_MIN_MARGIN", 0.08)
+        ):
+            return _automatic(
+                variant,
+                best,
+                expected,
+                method="ml",
+                score=score,
+                evidence=evidence,
+                version=artifact["version"],
+            )
+    else:
+        evidence["model_gate"] = "model_not_trained"
+    if use_llm:
+        try:
+            result, cache_key = adjudicate(variant, eligible[:8])
+            evidence.update(llm=result, llm_cache_key=cache_key)
+            if result["decision"] == "match":
+                product = next(item for item in eligible if item.pk == result["candidate_id"])
+                evidence["recommended_product_id"] = product.pk
+                # A provider's confidence is not calibrated evidence. Automation is
+                # disabled by default and, if enabled, requires an independent exact
+                # canonical identity policy, never a self-reported confidence cutoff.
+                variant_key = identity_key(
+                    variant.category.slug, variant.brand, variant.model, variant.attributes
+                )
+                exact_candidates = [
+                    item
+                    for item in eligible
+                    if identity_key(item.category.slug, item.brand, item.model, item.attributes)
+                    == variant_key
+                ]
+                exact_unique = len(exact_candidates) == 1 and exact_candidates[0].pk == product.pk
+                evidence["llm_policy"] = {
+                    "exact_unique_identity": exact_unique,
+                    "auto_enabled": getattr(settings, "LLM_AUTO_MATCH_ENABLED", False),
+                }
+                if getattr(settings, "LLM_AUTO_MATCH_ENABLED", False) and exact_unique:
+                    return _automatic(
+                        variant,
+                        product,
+                        expected,
+                        method="llm_identity_policy",
+                        score=None,
+                        evidence=evidence,
+                        version=getattr(settings, "LLM_MODEL", ""),
+                    )
+                eligible = [product] + [item for item in eligible if item.pk != product.pk]
+                reason = "llm_recommendation_requires_review"
+            else:
+                reason = "llm_uncertain_or_rejected"
+        except AdjudicationUnavailable as error:
+            reason = str(error)
+    else:
+        reason = "ml_uncertain_llm_disabled"
+    return _review(variant, reason, evidence, suggested=eligible[0], expected=expected)
+
+
+def approve_match(variant, product, *, actor=None, reason=""):
+    with transaction.atomic():
+        variant = _locked(variant)
+        product = (
+            BaseProduct.objects.select_for_update(of=("self",))
+            .select_related("category")
+            .get(pk=product.pk)
+        )
+        _validate_pair(variant, product)
+        record = _record(
+            variant, product, method="human", actor=actor, reason=reason, score=1.0, human=True
+        )
+        _label(record, "same", actor)
+        return record
+
+
+def create_product_from_variant(variant, *, actor=None):
+    with transaction.atomic():
+        variant = _locked(variant)
+        if variant.human_verified and actor is None:
+            if variant.product_id:
+                return variant.product
+            raise ValidationError("رد انسانی را تنها با تصمیم انسانی جدید می‌توان تغییر داد.")
+        absent = missing(variant)
+        if absent:
+            raise ValidationError("برای ساخت کالا مشخصات را کامل کنید: " + ", ".join(absent))
+        attrs = entity(variant)["attributes"]
+        # Offer conditions never enter canonical identity or its technical attributes.
+        attrs = {
+            key: value
+            for key, value in attrs.items()
+            if key not in ("color", "warranty", "condition", "registration", "source_identity")
+        }
+        brand, model = normalize_brand(variant.brand), normalize_text(variant.model)
+        key = identity_key(variant.category.slug, brand, model, attrs)
+        family_key = hashlib.sha256(
+            json.dumps(
+                [variant.category.slug, brand, model], ensure_ascii=False, separators=(",", ":")
+            ).encode()
+        ).hexdigest()
+        # Reuse existing canonical families created before the unambiguous key
+        # encoding, without reusing a colliding legacy key from another family.
+        family = ProductFamily.objects.filter(
+            category=variant.category, brand=brand, model=model
+        ).first()
+        if family is None:
+            family, _ = ProductFamily.objects.get_or_create(
+                key=family_key,
+                defaults={
+                    "category": variant.category,
+                    "brand": brand,
+                    "model": model,
+                    "title": (variant.brand + " " + variant.model).strip(),
+                },
+            )
+        product, created = BaseProduct.objects.get_or_create(
+            identity_key=key,
+            defaults={
+                "category": variant.category,
+                "family": family,
+                "title": variant.title[:255],
+                "brand": brand,
+                "model": model,
+                "attributes": attrs,
+                "image_url": variant.image_url,
+                "is_demo": variant.page.source.store.is_demo,
+            },
+        )
+        product = (
+            BaseProduct.objects.select_for_update(of=("self",))
+            .select_related("category")
+            .get(pk=product.pk)
+        )
+        _validate_pair(variant, product)
+        record = _record(
+            variant,
+            product,
+            method="human" if actor else "catalog",
+            decision="create" if created else "match",
+            actor=actor,
+            reason="canonical_identity",
+            human=bool(actor),
+            evidence={"identity_key": key},
+        )
+        if actor:
+            _label(record, "same", actor)
+        return product
+
+
+def reject_match(variant, product, *, actor=None, reason=""):
+    with transaction.atomic():
+        variant = _locked(variant)
+        record = _record(
+            variant,
+            product,
+            method="human",
+            decision="reject",
+            actor=actor,
+            reason=reason,
+            human=True,
+        )
+        _label(record, "different", actor)
+        return record
+
+
+def undo_decision(decision, *, actor=None):
+    with transaction.atomic():
+        # Follow the same variant-first lock order as every mutation.
+        actual_variant_id = MatchDecision.objects.values_list("variant_id", flat=True).get(
+            pk=decision.pk
+        )
+        variant = _locked(SourceVariant(pk=actual_variant_id))
+        decision = MatchDecision.objects.select_for_update().get(pk=decision.pk)
+        latest = variant.decisions.order_by("-pk").first()
+        if decision.reverted_at or latest.pk != decision.pk:
+            raise ValidationError("فقط آخرین تصمیمِ بازگردانده‌نشده قابل بازگردانی است.")
+        if decision.decision == "undo":
+            raise ValidationError("برای تغییر نتیجه بازگردانی، تصمیم جدید ثبت کنید.")
+        before = decision.evidence.get("state_before")
+        after = decision.evidence.get("state_after")
+        if not before or not after or _state(variant) != after:
+            raise ValidationError("وضعیت کالا پس از این تصمیم تغییر کرده است؛ بازگردانی امن نیست.")
+        previous = None
+        if before["product_id"]:
+            previous = (
+                BaseProduct.objects.select_for_update(of=("self",))
+                .select_related("category")
+                .get(pk=before["product_id"])
+            )
+            if decision.decision == "merge":
+                newest_merge = (
+                    MatchDecision.objects.filter(
+                        decision="merge", evidence__merge_source=previous.pk
+                    )
+                    .order_by("-pk")
+                    .first()
+                )
+                batch = decision.evidence.get("merge_batch")
+                same_operation = newest_merge is not None and (
+                    newest_merge.evidence.get("merge_batch") == batch
+                    if batch
+                    else newest_merge.pk == decision.pk
+                )
+                if not same_operation:
+                    raise ValidationError(
+                        "The source product has undergone a newer merge; this undo is stale."
+                    )
+            if (
+                not previous.is_active
+                and decision.decision == "merge"
+                and previous.pk == decision.evidence.get("merge_source")
+            ):
+                previous.is_active = True
+                previous.save(update_fields=["is_active"])
+            _validate_pair(variant, previous)
+        variant.product = previous
+        variant.status, variant.human_verified = before["status"], before["human_verified"]
+        variant.save(update_fields=["product", "status", "human_verified"])
+        decision.reverted_at = timezone.now()
+        decision.save(update_fields=["reverted_at"])
+        if "decision" in {field.name for field in MatchLabel._meta.fields} and "is_active" in {
+            field.name for field in MatchLabel._meta.fields
+        }:
+            MatchLabel.objects.filter(decision=decision).update(is_active=False)
+            MatchLabel.objects.filter(
+                pk__in=decision.evidence.get("superseded_label_ids", []),
+                variant=variant,
+                product=decision.product,
+                decision__reverted_at__isnull=True,
+            ).update(is_active=True)
+        record = MatchDecision.objects.create(
+            variant=variant,
+            product=previous,
+            previous_product_id=after["product_id"],
+            method="human",
+            decision="undo",
+            actor=actor,
+            reason="undo:" + str(decision.pk),
+            evidence={
+                "undone_decision": decision.pk,
+                "state_before": after,
+                "state_after": _state(variant),
+            },
+        )
+        if not variant.product_id and not variant.human_verified:
+            ReviewTask.objects.create(
+                variant=variant, reason="decision_undone", evidence={"decision_id": decision.pk}
+            )
+        return record
+
+
+def merge_products(source, target, *, actor=None):
+    if source.pk == target.pk:
+        raise ValidationError("مبدأ و مقصد باید متفاوت باشند.")
+    with transaction.atomic():
+        # Variant-first lock order matches approve/automatic/undo.
+        variants = list(
+            SourceVariant.objects.select_for_update(of=("self",))
+            .filter(product_id__in=[source.pk, target.pk], is_current=True)
+            .select_related("category", "page__source__store")
+            .order_by("pk")
+        )
+        products = {
+            product.pk: product
+            for product in BaseProduct.objects.select_for_update(of=("self",))
+            .filter(pk__in=[source.pk, target.pk])
+            .select_related("category")
+            .order_by("pk")
+        }
+        source, target = products[source.pk], products[target.pk]
+        current_ids = set(
+            SourceVariant.objects.filter(
+                product_id__in=[source.pk, target.pk], is_current=True
+            ).values_list("pk", flat=True)
+        )
+        if current_ids != {variant.pk for variant in variants}:
+            raise ValidationError("اعضای گروه هم‌زمان تغییر کرده‌اند؛ ادغام را دوباره بررسی کنید.")
+        if not source.is_active:
+            raise ValidationError("کالای مبدأ غیرفعال است.")
+        _validate_pair(source, target, cluster=False)
+        if not any(variant.product_id == source.pk for variant in variants):
+            raise ValidationError(
+                "A product without current members cannot be merged without an audit trail."
+            )
+        _validate_cluster([source, target, *variants])
+        batch = uuid.uuid4().hex
+        records = []
+        for variant in variants:
+            if variant.product_id != source.pk:
+                continue
+            record = _record(
+                variant,
+                target,
+                method="human",
+                decision="merge",
+                actor=actor,
+                human=True,
+                evidence={
+                    "merge_source": source.pk,
+                    "merge_target": target.pk,
+                    "merge_batch": batch,
+                },
+            )
+            _label(record, "same", actor)
+            records.append(record)
+        source.is_active = False
+        source.save(update_fields=["is_active"])
+        return records

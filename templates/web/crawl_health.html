@@ -1,0 +1,15 @@
+{% load market %}
+<section id="crawl-health" class="panel section-panel">
+  <div class="section-heading"><h2>پایش دریافت و تازگی قیمت‌ها</h2><span class="count-badge">{{ crawl_health.alert_count|fa }} هشدار</span></div>
+  <p class="help-text">قیمت نقدی کالای نو و موجود، پس از {{ crawl_health.price_max_age_hours|fa }} ساعت از نمایش خارج می‌شود. اعداد زیر تعداد پیشنهادها هستند؛ ناموجودی کالا هشدار کهنگی قیمت ایجاد نمی‌کند. تأخیر زمان‌بند با مهلت {{ crawl_health.scheduler_grace_minutes|fa }} دقیقه بررسی می‌شود.</p>
+  {% for issue in crawl_health.issues %}<p class="notice error">{{ issue.message }}</p>{% endfor %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>منبع</th><th>آخرین اجرا / دریافت بعدی</th><th>قیمت تازه / منقضی</th><th>نتیجهٔ پایش</th></tr></thead>
+    <tbody>{% for source in crawl_health.sources %}<tr>
+      <td>{{ source.store }}<small class="block muted" dir="ltr">{{ source.source }}</small></td>
+      <td>{% if source.last_run_at %}{{ source.last_run_at|date:'Y/m/d H:i'|fa }}{% else %}هنوز اجرا نشده{% endif %}<small class="block muted">دریافت بعدی: {{ source.next_crawl_at|date:'Y/m/d H:i'|fa }}</small>{% if source.running %}<small class="block">خزش در حال اجراست</small>{% endif %}</td>
+      <td>{{ source.prices.current|fa }} / {{ source.prices.stale|fa }}{% if source.prices.future %}<small class="block">{{ source.prices.future|fa }} زمان ثبت نامعتبر</small>{% endif %}</td>
+      <td>{% for issue in source.issues %}<p class="help-text">{{ issue.message }}</p>{% empty %}<span class="status-chip">بدون هشدار</span>{% endfor %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</section>

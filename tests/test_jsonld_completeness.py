@@ -1,0 +1,464 @@
+"""Catalog coverage and stable SKU identity across realistic JSON-LD shapes."""
+
+import copy
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from catalog.models import Category, Source, Store
+from ingestion.crawlers import JSONLDCrawler
+from ingestion.services import ingest_record
+
+URL = "https://shop.example/products/group"
+DEFAULTS = {
+    "category": "phone",
+    "attributes": {"package": "standard"},
+    "registration": "registered",
+}
+MAPPING = {"Capacity": "storage_gb", "RAM": "ram_gb"}
+
+
+def offer(price=10000000, **fields):
+    return {
+        "@type": "Offer",
+        "price": price,
+        "priceCurrency": "IRT",
+        "availability": "https://schema.org/InStock",
+        "itemCondition": "https://schema.org/NewCondition",
+        **fields,
+    }
+
+
+def sku(code, capacity=128, **fields):
+    return {
+        "@type": "Product",
+        "sku": code,
+        "name": f"Phone {code}",
+        "brand": "NOVA",
+        "model": "N1",
+        "additionalProperty": [{"name": "Capacity", "value": capacity}],
+        "offers": offer(),
+        **fields,
+    }
+
+
+def parse(data, *, defaults=None, suffix="", mime="application/ld+json"):
+    crawler = JSONLDCrawler(SimpleNamespace(config={}))
+    html = f'<script type="{mime}">{json.dumps(data)}</script>' + suffix
+    records = list(
+        crawler.parse_html(html, URL, DEFAULTS if defaults is None else defaults, MAPPING)
+    )
+    return records, crawler.errors
+
+
+def all_variants(records):
+    return [variant for record in records for variant in record["variants"]]
+
+
+def test_nested_group_and_reference_nodes_preserve_all_child_identities():
+    data = {
+        "@graph": [
+            {
+                "@id": "#family",
+                "@type": "ProductGroup",
+                "productGroupID": "family",
+                "name": "Phones",
+                "brand": {"@id": "#brand"},
+                "model": "Parent",
+                "hasVariant": [{"@id": "#128"}, {"@id": "#nested"}],
+            },
+            {"@id": "#brand", "@type": "Brand", "name": "Parent brand"},
+            {"@id": "#128", **sku("128", model="Actual 128")},
+            {
+                "@id": "#nested",
+                "@type": "ProductGroup",
+                "name": "Nested",
+                "hasVariant": [sku("256", 256, brand="Other brand", model="Actual 256")],
+            },
+            {"@id": "#128"},
+        ]
+    }
+    records, errors = parse(data)
+    assert not errors
+    assert len(records) == 1
+    variants = all_variants(records)
+    assert [(v["model"], v["brand"], v["attributes"]["storage_gb"]) for v in variants] == [
+        ("Actual 128", "NOVA", 128),
+        ("Actual 256", "Other brand", 256),
+    ]
+
+
+def test_embedded_main_entity_and_reverse_is_variant_of_are_discovered():
+    group = {
+        "@id": "#group",
+        "@type": "ProductGroup",
+        "name": "Reverse group",
+        "model": "N1",
+        "brand": "NOVA",
+    }
+    data = {
+        "@type": "WebPage",
+        "mainEntity": group,
+        "@graph": [
+            sku("one", isVariantOf={"@id": "#group"}),
+            sku("two", 256, isVariantOf={"@id": "#group"}),
+        ],
+    }
+    records, errors = parse(data)
+    assert not errors
+    assert len(records) == 1
+    assert len(records[0]["variants"]) == 2
+
+
+def test_child_truth_overrides_parent_and_defaults_but_configured_category_maps_vendor_taxonomy():
+    child = sku("child", 128, model="Actual", brand="Actual brand", category="Vendor mobile phones")
+    data = {
+        "@type": "ProductGroup",
+        "name": "Group",
+        "model": "Parent",
+        "brand": "Parent brand",
+        "additionalProperty": [{"name": "Capacity", "value": 512}],
+        "hasVariant": [child],
+    }
+    defaults = {
+        **DEFAULTS,
+        "model": "Configured stale model",
+        "brand": "Configured stale brand",
+        "attributes": {"storage_gb": 1024, "ram_gb": 8, "package": "standard"},
+    }
+    variants = all_variants(parse(data, defaults=defaults)[0])
+    assert variants[0]["model"] == "Actual"
+    assert variants[0]["brand"] == "Actual brand"
+    assert variants[0]["category"] == "phone"
+    assert variants[0]["attributes"] == {"storage_gb": 128, "ram_gb": 8, "package": "standard"}
+
+
+def test_unresolved_child_does_not_drop_valid_sibling():
+    records, errors = parse(
+        {
+            "@type": "ProductGroup",
+            "name": "Group",
+            "hasVariant": [{"@id": "#missing"}, sku("valid")],
+        }
+    )
+    assert len(all_variants(records)) == 1
+    assert any("Unresolved" in error["error"] for error in errors)
+
+
+def test_malformed_block_is_visible_when_another_block_is_valid():
+    records, errors = parse(
+        sku("valid"), suffix='<script type="application/ld+json">{not json}</script>'
+    )
+    assert len(all_variants(records)) == 1
+    assert any(error["scope"] == "jsonld_block" for error in errors)
+
+
+def test_bad_product_or_child_does_not_abort_independent_products():
+    bad = sku(
+        "bad",
+        additionalProperty=[{"name": "Capacity", "value": 128}, {"name": "Capacity", "value": 256}],
+    )
+    records, errors = parse([bad, sku("good")])
+    assert len(records) == 1 and records[0]["external_id"] == "good"
+    assert errors
+    records, errors = parse(
+        {"@type": "ProductGroup", "name": "Group", "hasVariant": [bad, sku("good")]}
+    )
+    assert len(all_variants(records)) == 1
+    assert errors
+
+
+def test_cycle_is_reported_without_losing_reachable_leaf():
+    data = {
+        "@graph": [
+            {
+                "@id": "#group",
+                "@type": "ProductGroup",
+                "name": "Group",
+                "hasVariant": [{"@id": "#group"}, sku("good")],
+            }
+        ]
+    }
+    records, errors = parse(data)
+    assert len(all_variants(records)) == 1
+    assert any("Cyclic" in error["error"] for error in errors)
+
+
+def test_disconnected_cycle_is_reported_even_when_another_root_is_valid():
+    data = [
+        sku("independent"),
+        {
+            "@id": "#cycle",
+            "@type": "ProductGroup",
+            "name": "Cycle",
+            "hasVariant": [{"@id": "#cycle"}, sku("reachable")],
+        },
+    ]
+    records, errors = parse(data)
+    assert {v["title"] for v in all_variants(records)} == {"Phone independent", "Phone reachable"}
+    assert len(all_variants(records)) == 2
+    assert any("Cyclic" in error["error"] for error in errors)
+
+
+def test_split_graph_definitions_combine_all_referenced_variants():
+    data = {
+        "@graph": [
+            {
+                "@id": "#group",
+                "@type": "ProductGroup",
+                "name": "Group",
+                "hasVariant": [{"@id": "#one"}],
+            },
+            {"@id": "#group", "hasVariant": [{"@id": "#two"}]},
+            {"@id": "#one", **sku("one")},
+            {"@id": "#two", **sku("two", 256)},
+        ]
+    }
+    records, errors = parse(data)
+    assert not errors
+    assert len(records) == 1
+    assert len(all_variants(records)) == 2
+
+
+def test_offer_ids_distinguish_payment_seller_and_warranty_and_ignore_price_order_availability():
+    cash = offer(
+        name="Cash",
+        sku="same-product-sku",
+        seller={"name": "A"},
+        warranty={"durationOfWarranty": {"value": 18, "unitText": "months"}},
+    )
+    installment = offer(
+        500000, name="Monthly installment", sku="same-product-sku", seller={"name": "A"}
+    )
+    other_seller = offer(11000000, name="Cash", sku="same-product-sku", seller={"name": "B"})
+    data = sku("product", offers=[cash, installment, other_seller])
+    before, errors = parse(data)
+    assert not errors
+    first = all_variants(before)
+    assert len(first) == len({v["external_id"] for v in first}) == 3
+    assert {v["price_kind"] for v in first} == {"cash", "installment"}
+    changed = copy.deepcopy(data)
+    changed["offers"].reverse()
+    for entry in changed["offers"]:
+        entry["price"] += 100
+        entry["availability"] = "https://schema.org/OutOfStock"
+    after, errors = parse(changed)
+    assert not errors
+    assert {v["external_id"] for v in all_variants(after)} == {v["external_id"] for v in first}
+    assert "18 months" in {v["warranty"] for v in first}
+
+
+def test_adding_second_offer_does_not_rename_existing_offer():
+    one = sku("product", offers=offer(name="Cash"))
+    two = copy.deepcopy(one)
+    two["offers"] = [two["offers"], offer(100000, name="Installment")]
+    first_id = all_variants(parse(one)[0])[0]["external_id"]
+    assert first_id in {v["external_id"] for v in all_variants(parse(two)[0])}
+
+
+def test_indistinguishable_conflicting_offers_are_quarantined_with_diagnostic():
+    ambiguous = sku("ambiguous", offers=[offer(100), offer(200)])
+    data = {"@type": "ProductGroup", "name": "Group", "hasVariant": [ambiguous, sku("good")]}
+    records, errors = parse(data)
+    assert len(all_variants(records)) == 1
+    assert all_variants(records)[0]["title"] == "Phone good"
+    assert any("stable identifiers" in error["error"] for error in errors)
+
+
+def test_price_specifications_keep_actual_cash_price_and_do_not_promote_list_price():
+    data = sku(
+        "prices",
+        offers={
+            "@type": "Offer",
+            "price": None,
+            "availability": "InStock",
+            "priceSpecification": [
+                {
+                    "@type": "UnitPriceSpecification",
+                    "price": 12000000,
+                    "priceCurrency": "IRT",
+                    "priceType": "https://schema.org/StrikethroughPrice",
+                },
+                {"@type": "UnitPriceSpecification", "price": 10000000, "priceCurrency": "IRT"},
+            ],
+        },
+    )
+    variants = all_variants(parse(data)[0])
+    assert {(v["price_kind"], v["price"]) for v in variants} == {
+        ("unknown", 12000000),
+        ("cash", 10000000),
+    }
+
+
+@pytest.mark.parametrize(
+    "terms",
+    [
+        {
+            "priceSpecification": {
+                "@type": "UnitPriceSpecification",
+                "billingDuration": "P1M",
+                "price": 600000,
+            }
+        },
+        {"priceSpecification": {"@type": "UnitPriceSpecification", "name": "Monthly installment"}},
+        {"billingDuration": "P1M"},
+    ],
+)
+def test_direct_price_retains_installment_terms_from_price_specification(terms):
+    records, errors = parse(sku("monthly", offers=offer(500000, **terms)))
+    assert not errors
+    variants = all_variants(records)
+    assert len(variants) == 1
+    assert variants[0]["price"] == 500000
+    assert variants[0]["price_kind"] == "installment"
+
+
+def test_direct_discounted_cash_price_is_not_replaced_by_list_price():
+    records, errors = parse(
+        sku(
+            "discounted",
+            offers=offer(
+                10000000,
+                priceSpecification={
+                    "@type": "UnitPriceSpecification",
+                    "price": 12000000,
+                    "priceType": "https://schema.org/StrikethroughPrice",
+                },
+            ),
+        )
+    )
+    assert not errors
+    assert [(v["price_kind"], v["price"]) for v in all_variants(records)] == [("cash", 10000000)]
+
+
+def test_aggregate_offer_expands_children_but_never_uses_low_price():
+    records, errors = parse(
+        sku(
+            "range",
+            offers={
+                "@type": "AggregateOffer",
+                "lowPrice": 1,
+                "offers": [
+                    offer(100, name="New"),
+                    offer(80, name="Used", itemCondition="UsedCondition"),
+                ],
+            },
+        )
+    )
+    assert not errors
+    assert {v["price"] for v in all_variants(records)} == {80, 100}
+    variants = all_variants(
+        parse(sku("range-only", offers={"@type": "AggregateOffer", "lowPrice": 1}))[0]
+    )
+    assert variants[0]["price"] is None
+
+
+def test_missing_skus_use_unique_explicit_attributes_stably_when_new_sibling_appears():
+    first, second = sku("unused", 128), sku("unused2", 256)
+    del first["sku"]
+    del second["sku"]
+    one = {"@type": "ProductGroup", "name": "Group", "hasVariant": [first]}
+    first_id = all_variants(parse(one)[0])[0]["external_id"]
+    two = {**one, "hasVariant": [second, first]}
+    variants = all_variants(parse(two)[0])
+    assert len({v["external_id"] for v in variants}) == 2
+    assert first_id in {v["external_id"] for v in variants}
+
+
+def test_conflicting_duplicate_sku_does_not_collapse_different_capacities():
+    records, errors = parse(
+        {
+            "@type": "ProductGroup",
+            "name": "Group",
+            "hasVariant": [sku("same", 128), sku("same", 256), sku("good", 512)],
+        }
+    )
+    assert len(all_variants(records)) == 1
+    assert all_variants(records)[0]["attributes"]["storage_gb"] == 512
+    assert any("technical identities" in error["error"] for error in errors)
+
+
+def test_quantitative_values_and_property_references_preserve_capacity_units():
+    data = {
+        "@graph": [
+            sku("one", additionalProperty=[{"@id": "#capacity"}]),
+            {
+                "@id": "#capacity",
+                "@type": "PropertyValue",
+                "propertyID": "Capacity",
+                "value": {"@type": "QuantitativeValue", "value": 1, "unitText": "TB"},
+            },
+        ]
+    }
+    records, errors = parse(data)
+    assert not errors
+    assert all_variants(records)[0]["attributes"]["storage_gb"] == "1 TB"
+
+
+def test_default_page_id_does_not_collide_for_multiple_top_level_products():
+    records, errors = parse(
+        [sku("one"), sku("two", 256)], defaults={**DEFAULTS, "external_id": "configured-page"}
+    )
+    assert not errors
+    assert len({record["external_id"] for record in records}) == 2
+
+
+def test_configured_page_namespace_is_stable_when_another_root_appears():
+    defaults = {**DEFAULTS, "external_id": "configured-page"}
+    one, errors = parse(sku("one"), defaults=defaults)
+    assert not errors
+    two, errors = parse([sku("one"), sku("two", 256)], defaults=defaults)
+    assert not errors
+    assert one[0]["external_id"] in {record["external_id"] for record in two}
+
+
+def test_ambiguous_root_ids_are_quarantined_without_losing_distinct_root():
+    records, errors = parse([sku("same", 128), sku("same", 256), sku("different", 512)])
+    assert [record["external_id"] for record in records] == ["different"]
+    assert any("stable page identifiers" in error["error"] for error in errors)
+
+
+def test_indistinguishable_root_urls_do_not_silently_overwrite_products():
+    one, two = sku("one"), sku("two", 256)
+    del one["sku"]
+    del two["sku"]
+    records, errors = parse([one, two])
+    assert records == []
+    assert any("stable page identifiers" in error["error"] for error in errors)
+
+
+def test_jsonld_mime_parameters_and_absolute_reference_resolve():
+    data = {
+        "@graph": [
+            {"@type": "ProductGroup", "name": "Group", "hasVariant": [{"@id": URL + "#one"}]},
+            {"@id": "#one", **sku("one")},
+        ]
+    }
+    records, errors = parse(data, mime="Application/LD+JSON; charset=utf-8")
+    assert not errors and len(all_variants(records)) == 1
+
+
+@pytest.mark.django_db
+def test_ingestion_honors_each_child_brand_model_and_capacity():
+    Category.objects.create(slug="phone", name="موبایل")
+    store = Store.objects.create(name="Store", slug="jsonld-identity")
+    source = Source.objects.create(
+        store=store, key="jsonld-identity", base_url="https://shop.example"
+    )
+    data = {
+        "@type": "ProductGroup",
+        "name": "Phones",
+        "model": "Parent",
+        "brand": "Parent",
+        "hasVariant": [
+            sku("one", model="N1", brand="NOVA"),
+            sku("two", 256, model="X2", brand="Other"),
+        ],
+    }
+    record = parse(data)[0][0]
+    variants = ingest_record(source, record)
+    assert {(v.brand, v.model, v.attributes["storage_gb"]) for v in variants} == {
+        ("nova", "n1", 128),
+        ("other", "x2", 256),
+    }

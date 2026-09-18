@@ -1,0 +1,257 @@
+from datetime import timedelta
+from decimal import Decimal
+from statistics import median
+
+from django.conf import settings
+from django.db.models import Case, CharField, Count, F, Max, Min, OuterRef, Q, Subquery, Value, When
+from django.db.models.functions import Cast, Concat
+from django.utils import timezone
+
+from catalog.models import Offer, PriceObservation
+from catalog.profiles import normalize_text
+from catalog.services.visibility import compatible_authenticity, live_offers
+
+
+def requires_registration(product):
+    return product.category.slug == "phone" or (
+        product.category.slug == "tablet"
+        and normalize_text(product.attributes.get("connectivity"))
+        not in {"wifi", "wi-fi", "wi fi", "wifi only", "وای فای"}
+    )
+
+
+def merchant_key():
+    return Concat(
+        Cast("seller_id", CharField()),
+        Value(":"),
+        Case(When(merchant_name="", then=F("seller__name")), default=F("merchant_name")),
+    )
+
+
+def _filters(product, color="", condition="new", registration=None):
+    return {
+        "color": normalize_text(color),
+        "condition": normalize_text(condition) or "unknown",
+        "registration": ""
+        if registration == "any"
+        else (
+            normalize_text(registration) or ("registered" if requires_registration(product) else "")
+        ),
+    }
+
+
+def _current_offers(condition):
+    now = timezone.now()
+    return Offer.objects.filter(
+        live_offers(),
+        compatible_authenticity(),
+        variant__product__is_active=True,
+        variant__is_current=True,
+        variant__page__source__enabled=True,
+        seller__is_active=True,
+        availability="in_stock",
+        price_kind="cash",
+        price_toman__gt=0,
+        condition=condition,
+        last_seen_at__gte=now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS),
+        last_seen_at__lte=now + timedelta(minutes=5),
+    ).select_related("seller", "variant__page__source")
+
+
+def eligible_offers(product, *, color="", condition="new", registration=None):
+    filters = _filters(product, color, condition, registration)
+    offers = _current_offers(filters["condition"]).filter(variant__product=product)
+    for field in ("color", "registration"):
+        if filters[field]:
+            offers = offers.filter(**{field: filters[field]})
+    return offers.order_by("price_toman", "pk")
+
+
+def price_summaries(products, *, color="", condition="new", registration=None):
+    """Aggregate one catalog page/search corpus with the same eligibility policy."""
+    products = list(products)
+    if not products:
+        return {}
+    offers = _current_offers(normalize_text(condition) or "unknown").filter(
+        variant__product_id__in=[p.pk for p in products]
+    )
+    if color:
+        offers = offers.filter(color=normalize_text(color))
+    if registration == "any":
+        pass
+    elif normalize_text(registration):
+        offers = offers.filter(registration=normalize_text(registration))
+    else:
+        required = [p.pk for p in products if requires_registration(p)]
+        offers = offers.filter(~Q(variant__product_id__in=required) | Q(registration="registered"))
+    return {
+        row.pop("variant__product_id"): row
+        for row in offers.order_by()
+        .values("variant__product_id")
+        .annotate(
+            min_price=Min("price_toman"),
+            max_price=Max("price_toman"),
+            store_count=Count(merchant_key(), distinct=True),
+            site_count=Count("seller_id", distinct=True),
+            offer_count=Count("pk"),
+            offer_id=Subquery(
+                offers.filter(variant__product_id=OuterRef("variant__product_id"))
+                .order_by("price_toman", "pk")
+                .values("pk")[:1]
+            ),
+        )
+    }
+
+
+def price_summary(product, **kwargs):
+    offers = eligible_offers(product, **kwargs)
+    values = offers.aggregate(min_price=Min("price_toman"), max_price=Max("price_toman"))
+    return {
+        **values,
+        **offers.aggregate(
+            store_count=Count(merchant_key(), distinct=True),
+            site_count=Count("seller_id", distinct=True),
+        ),
+        "offer_count": offers.count(),
+        "offer_id": offers.values_list("pk", flat=True).first(),
+        "offers": offers,
+    }
+
+
+def catalog_sellers(products):
+    """Show all current sellers, including offers outside the price comparison."""
+    sellers = {}
+    for row in (
+        _current_offers("new")
+        .annotate(
+            display_name=Case(
+                When(merchant_name="", then=F("seller__name")), default=F("merchant_name")
+            )
+        )
+        .filter(variant__product_id__in=[product.pk for product in products])
+        .order_by("seller__name")
+        .values("variant__product_id", "seller__name", "seller__slug", "display_name")
+        .distinct()
+    ):
+        sellers.setdefault(row["variant__product_id"], []).append(
+            {
+                "name": row["display_name"],
+                "platform": row["seller__name"],
+                "slug": row["seller__slug"],
+            }
+        )
+    return sellers
+
+
+def catalog_price_summaries(products, **filters):
+    """Keep comparable prices first; explicitly label other registration prices."""
+    products = list(products)
+    summaries = price_summaries(products, **filters)
+    if not filters.get("registration"):
+        missing = [p for p in products if p.pk not in summaries and requires_registration(p)]
+        for pk, summary in price_summaries(missing, **{**filters, "registration": "any"}).items():
+            summaries[pk] = {**summary, "registration_unconfirmed": True}
+    return summaries
+
+
+def price_history(product, *, color="", condition="new", registration=None):
+    filters = _filters(product, color, condition, registration)
+    observations = PriceObservation.objects.filter(
+        live_offers("offer__"),
+        compatible_authenticity("offer__"),
+        offer__variant__product=product,
+        price_toman__gt=0,
+        availability="in_stock",
+        observed_at__lte=timezone.now() + timedelta(minutes=5),
+    ).order_by("observed_at", "pk")
+    days = {}
+    for observation in observations:
+        conditions = observation.conditions
+        if conditions.get("price_kind") != "cash":
+            continue
+        if any(
+            wanted and normalize_text(conditions.get(field)) != wanted
+            for field, wanted in filters.items()
+        ):
+            continue
+        day = timezone.localtime(observation.observed_at).date().isoformat()
+        days[day] = min(days.get(day, observation.price_toman), observation.price_toman)
+    return [{"day": day, "price": price} for day, price in sorted(days.items())]
+
+
+def _cohort(offer):
+    return (offer.color, offer.condition, offer.warranty, offer.registration, offer.shipping_toman)
+
+
+def price_anomalies(product, *, color="", condition="new", registration=None):
+    offers = list(
+        eligible_offers(
+            product,
+            color=color,
+            condition=condition,
+            registration=registration,
+        )
+    )
+    result = []
+    cohorts = {}
+    for offer in offers:
+        cohorts.setdefault(_cohort(offer), []).append(offer)
+    for cohort in cohorts.values():
+        prices_by_seller = {}
+        for offer in cohort:
+            prices_by_seller.setdefault(offer.seller_id, Decimal(offer.price_toman))
+        if len(prices_by_seller) < 3:
+            continue
+        typical = median(prices_by_seller.values())
+        for offer in cohort:
+            if abs(Decimal(offer.price_toman) - typical) * 100 > typical * 35:
+                result.append(
+                    {
+                        "offer_id": offer.pk,
+                        "kind": "cross_store",
+                        "price": offer.price_toman,
+                        "message": "اختلاف قابل‌توجه با میانه پیشنهادهای هم‌شرایط؛ نیازمند بررسی",
+                    }
+                )
+    # Fetch history once; only genuine in-stock observations enter temporal checks.
+    recent = {}
+    for observation in PriceObservation.objects.filter(
+        offer_id__in=[offer.pk for offer in offers],
+        availability="in_stock",
+        price_toman__gt=0,
+        observed_at__lte=timezone.now() + timedelta(minutes=5),
+    ).order_by("offer_id", "-observed_at", "-pk"):
+        records = recent.setdefault(observation.offer_id, [])
+        if len(records) < 2:
+            records.append(observation)
+    for offer in offers:
+        records = recent.get(offer.pk, [])
+        if len(records) != 2:
+            continue
+        now, before = records
+        current_conditions = {
+            key: getattr(offer, key)
+            for key in (
+                "color",
+                "condition",
+                "warranty",
+                "registration",
+                "shipping_toman",
+                "price_kind",
+            )
+        }
+        if any(now.conditions.get(key) != value for key, value in current_conditions.items()):
+            continue
+        if (
+            now.conditions == before.conditions
+            and abs(now.price_toman - before.price_toman) * 100 > before.price_toman * 30
+        ):
+            result.append(
+                {
+                    "offer_id": offer.pk,
+                    "kind": "change",
+                    "price": now.price_toman,
+                    "message": "تغییر بیش از ۳۰ درصد نسبت به مشاهده قبلی",
+                }
+            )
+    return result

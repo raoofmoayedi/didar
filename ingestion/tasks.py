@@ -1,0 +1,306 @@
+import logging
+import uuid
+from datetime import timedelta
+
+from celery import shared_task
+from celery.result import EagerResult
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from catalog.models import CrawlRun, Source, SourceVariant
+from catalog.services.visibility import live_data
+
+from .leases import CrawlLeaseLost, assert_crawl_lease
+from .services import crawl_source
+
+logger = logging.getLogger(__name__)
+LEASE_SECONDS = 1800
+RETRY_SECONDS = 60
+MAX_RETRY_SECONDS = 900
+MATCH_BATCH_SIZE = 100
+MATCH_RECOVERY_LIMIT = 1000
+
+
+@shared_task(soft_time_limit=1200, time_limit=1260)
+def discover_phone_merchants():
+    from .merchants import discover_merchants
+
+    return discover_merchants()
+
+
+def _available_lease(now):
+    return Q(crawl_lease_expires_at__isnull=True) | Q(crawl_lease_expires_at__lte=now)
+
+
+def _raise_eager_failure(result):
+    # delay() returns failed EagerResult by default, rather than raising. Inspect
+    # this local result only; never wait on an asynchronous broker result here.
+    if isinstance(result, EagerResult) and result.failed():
+        failure = result.result
+        raise failure if isinstance(failure, Exception) else RuntimeError(str(failure))
+
+
+def _retry_at(retries=0):
+    return timezone.now() + timedelta(
+        seconds=min(RETRY_SECONDS * 2 ** min(retries, 10), MAX_RETRY_SECONDS)
+    )
+
+
+def _release_lease(source_id, token, *, retry_at=None):
+    fields = {"crawl_lease_token": "", "crawl_lease_expires_at": None}
+    if retry_at is not None:
+        fields["next_crawl_at"] = retry_at
+    return Source.objects.filter(pk=source_id, crawl_lease_token=token).update(**fields)
+
+
+def _mark_matching_failure(source_id, error, *, run_id=None, lease_token=None):
+    # Do not overwrite scheduling owned by a newer crawl when an old callback
+    # finishes late. Unmatched backlog is independently recoverable every beat.
+    Source.objects.filter(pk=source_id).filter(
+        Q(crawl_lease_token="") | Q(crawl_lease_token=lease_token or "")
+    ).update(next_crawl_at=_retry_at())
+    if run_id is not None:
+        with transaction.atomic():
+            run = (
+                CrawlRun.objects.select_for_update().filter(pk=run_id, source_id=source_id).first()
+            )
+            if run:
+                run.errors = [
+                    *run.errors,
+                    {"stage": "matching_dispatch", "error": str(error)[:2000]},
+                ]
+                run.failed += 1
+                run.status = "partial" if run.processed else "failed"
+                run.save(update_fields=["errors", "failed", "status"])
+    logger.error("Matching delivery failed for source %s: %s", source_id, error)
+
+
+def _pending_ids(source_id):
+    return list(
+        SourceVariant.objects.filter(
+            page__source_id=source_id,
+            is_current=True,
+            product__isnull=True,
+            human_verified=False,
+            status="unmatched",
+        )
+        .order_by("pk")
+        .values_list("pk", flat=True)[:MATCH_RECOVERY_LIMIT]
+    )
+
+
+def _dispatch_pending_matching(source_id, *, run_id=None, lease_token=None):
+    from matching.tasks import match_pending_variants
+
+    if not Source.objects.filter(
+        live_data("store__"), pk=source_id, enabled=True, store__is_active=True
+    ).exists():
+        return []
+    ids = _pending_ids(source_id)
+    errors = []
+    for start in range(0, len(ids), MATCH_BATCH_SIZE):
+        batch = ids[start : start + MATCH_BATCH_SIZE]
+        try:
+            _raise_eager_failure(match_pending_variants.delay(variant_ids=batch, limit=len(batch)))
+        except Exception as error:
+            errors.append(error)
+    if errors:
+        _mark_matching_failure(source_id, errors[0], run_id=run_id, lease_token=lease_token)
+        raise RuntimeError(
+            f"matching dispatch failed for source {source_id}: {errors[0]}"
+        ) from errors[0]
+    return ids
+
+
+def _finish_abandoned_runs(source_id, now):
+    # The caller owns the locked Source row and is taking its next worker lease.
+    # No run belonging to the previous owner may continue under that new token.
+    for run in CrawlRun.objects.select_for_update().filter(
+        source_id=source_id, status="running", finished_at__isnull=True, started_at__lte=now
+    ):
+        run.errors = [
+            *run.errors,
+            {
+                "stage": "lease_recovery",
+                "error": "Previous crawl did not finish before its worker lease was replaced",
+            },
+        ]
+        run.failed += 1
+        run.status = "partial" if run.processed else "failed"
+        run.finished_at = now
+        run.coverage = {
+            **run.coverage,
+            "complete_within_configured_scope": False,
+            "entire_store_catalog_verified": False,
+        }
+        run.save(update_fields=["errors", "failed", "status", "finished_at", "coverage"])
+
+
+def _claim_worker_lease(source_id, token=None):
+    now = timezone.now()
+    with transaction.atomic():
+        source = (
+            Source.objects.select_for_update(of=("self",))
+            .select_related("store")
+            .filter(pk=source_id)
+            .first()
+        )
+        if source is None:
+            return None, "missing"
+        if (
+            not source.enabled
+            or not source.store.is_active
+            or (source.store.is_demo and not settings.CATALOG_DEMO_ENABLED)
+        ):
+            if token and source.crawl_lease_token == token:
+                _release_lease(source_id, token)
+            return source, "disabled"
+        if token:
+            try:
+                assert_crawl_lease(source, token)
+            except CrawlLeaseLost:
+                return source, "stale_lease"
+        elif source.crawl_lease_expires_at and source.crawl_lease_expires_at > now:
+            return source, "leased"
+        _finish_abandoned_runs(source_id, now)
+        # Rotate the enqueue token into a worker token. Duplicate deliveries of
+        # the same queued message cannot both claim an already running crawl.
+        token = uuid.uuid4().hex
+        source.crawl_lease_token = token
+        source.crawl_lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
+        source.save(update_fields=["crawl_lease_token", "crawl_lease_expires_at"])
+        source._crawl_lease_token = token
+        return source, None
+
+
+@shared_task(
+    bind=True,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    soft_time_limit=1500,
+    time_limit=1560,
+    max_retries=3,
+)
+def crawl_source_task(self, source_id, lease_token=None):
+    """At-least-once crawl with fencing, bounded retries and independent matching.
+
+    Production prefork workers enforce a hard runtime shorter than the lease.
+    Ingestion also fences every write, so an expired/old worker cannot persist
+    after takeover even in eager or solo workers without process time limits.
+    """
+    try:
+        source, skipped = _claim_worker_lease(source_id, lease_token)
+    except Exception as error:
+        if not self.request.called_directly:
+            raise self.retry(
+                exc=error,
+                args=(source_id,),
+                kwargs={"lease_token": lease_token},
+                countdown=min(
+                    RETRY_SECONDS * 2 ** min(self.request.retries, 10), MAX_RETRY_SECONDS
+                ),
+            )
+        raise
+    if skipped:
+        return {"source": source.key if source else source_id, "status": skipped}
+    token = source._crawl_lease_token
+    try:
+        result = crawl_source(source)
+        current = Source.objects.get(pk=source_id)
+        assert_crawl_lease(current, token)
+        # Recover earlier failed delivery too, including pages no longer returned
+        # by this crawl. Review tasks and human decisions remain untouched.
+        transaction.on_commit(
+            lambda: _dispatch_pending_matching(
+                source_id, run_id=result["run_id"], lease_token=token
+            )
+        )
+        if result["failed"]:
+            raise RuntimeError(f"Source {source.key} crawl {result['status']}: {result['errors']}")
+    except CrawlLeaseLost:
+        logger.warning("Stopped stale crawl worker for source %s", source_id)
+        return {"source": source.key, "status": "lease_lost"}
+    except Exception as error:
+        released = _release_lease(source_id, token, retry_at=_retry_at(self.request.retries))
+        if not released:
+            logger.warning(
+                "Failed old crawl cannot retry over the new owner of source %s", source_id
+            )
+            return {"source": source.key, "status": "lease_lost"}
+        if not self.request.called_directly:
+            raise self.retry(
+                exc=error,
+                args=(source_id,),
+                kwargs={"lease_token": None},
+                countdown=min(
+                    RETRY_SECONDS * 2 ** min(self.request.retries, 10), MAX_RETRY_SECONDS
+                ),
+            )
+        raise
+    finally:
+        _release_lease(source_id, token)
+    return result
+
+
+@shared_task
+def crawl_due_sources():
+    """Claim due sources and recover unmatched delivery independently of recrawl."""
+    now = timezone.now()
+    scheduled = []
+    attempted = []
+    matching_scheduled = []
+    errors = []
+    due = Source.objects.filter(
+        live_data("store__"), enabled=True, store__is_active=True, next_crawl_at__lte=now
+    ).filter(_available_lease(now))
+    for source_id in list(due.values_list("pk", flat=True)):
+        token = uuid.uuid4().hex
+        claimed = (
+            Source.objects.filter(
+                live_data("store__"),
+                pk=source_id,
+                enabled=True,
+                store__is_active=True,
+                next_crawl_at__lte=now,
+            )
+            .filter(_available_lease(now))
+            .update(
+                crawl_lease_token=token,
+                crawl_lease_expires_at=now + timedelta(seconds=LEASE_SECONDS),
+            )
+        )
+        if not claimed:
+            continue
+        attempted.append(source_id)
+        try:
+            _raise_eager_failure(crawl_source_task.delay(source_id, lease_token=token))
+            scheduled.append(source_id)
+        except Exception as exc:
+            _release_lease(source_id, token, retry_at=_retry_at())
+            errors.append(f"{source_id}: {exc}")
+    backlog = (
+        Source.objects.filter(
+            live_data("store__"),
+            enabled=True,
+            store__is_active=True,
+            pages__variants__is_current=True,
+            pages__variants__product__isnull=True,
+            pages__variants__human_verified=False,
+            pages__variants__status="unmatched",
+        )
+        .filter(_available_lease(timezone.now()))
+        .exclude(pk__in=attempted)
+        .values_list("pk", flat=True)
+        .distinct()
+    )
+    for source_id in list(backlog):
+        try:
+            if _dispatch_pending_matching(source_id):
+                matching_scheduled.append(source_id)
+        except Exception as exc:
+            errors.append(f"{source_id}: {exc}")
+    if errors:
+        raise RuntimeError("Crawl dispatch failed: " + "; ".join(errors))
+    return {"scheduled": scheduled, "matching_scheduled": matching_scheduled}

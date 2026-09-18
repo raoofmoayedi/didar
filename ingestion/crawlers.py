@@ -1,0 +1,787 @@
+"""Extensible crawlers; adapters return records and never mutate catalog models."""
+
+import copy
+import hashlib
+import json
+from abc import ABC, abstractmethod
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urldefrag, urljoin
+
+from bs4 import BeautifulSoup
+
+from .http import CrawlError, SafeHTTPClient, validate_source_url
+
+
+class BaseStoreCrawler(ABC):
+    parser_version = "1"
+
+    def __init__(self, source):
+        self.source = source
+        self.errors = []
+        self.coverage = {
+            "scope": "unverified",
+            "complete_within_configured_scope": False,
+            "entire_store_catalog_verified": False,
+        }
+        if not isinstance(source.config, dict):
+            raise CrawlError("Source config must be an object")
+
+    @abstractmethod
+    def records(self):
+        """Yield independent records in the format documented in CONTRACT.md."""
+        raise NotImplementedError
+
+
+class InlineCrawler(BaseStoreCrawler):
+    """Explicit import/demo data. No network, enrichment or matching is performed."""
+
+    def records(self):
+        records = self.source.config.get("records")
+        if not isinstance(records, list):
+            raise CrawlError("The inline/import adapter requires a config.records list")
+        self.coverage.update(scope="configured_records", configured_records=len(records))
+        for record in records:
+            yield copy.deepcopy(record)
+        self.coverage["complete_within_configured_scope"] = True
+
+
+def _list(value):
+    return value if isinstance(value, list) else [value] if value is not None else []
+
+
+def _type(node, name):
+    return name in [str(t).rsplit("/", 1)[-1] for t in _list(node.get("@type"))]
+
+
+def _name(value):
+    if isinstance(value, dict):
+        return str(value.get("name") or value.get("value") or "")
+    return str(value or "")
+
+
+def _properties(product, mapping):
+    attrs = {}
+    for prop in _list(product.get("additionalProperty")):
+        if isinstance(prop, dict) and prop.get("name") and prop.get("value") is not None:
+            key = mapping.get(str(prop["name"]), str(prop["name"]))
+            attrs[key] = prop["value"]
+    for schema_key, attribute in mapping.items():
+        if product.get(schema_key) is not None:
+            attrs[attribute] = product[schema_key]
+    return attrs
+
+
+class JSONLDCrawler(BaseStoreCrawler):
+    """Read Product/ProductGroup JSON-LD from explicitly configured product URLs.
+
+    Unknown category/model/attributes are never guessed from an unrelated title.
+    Map store property names with config.attribute_map; supply category and other
+    known metadata with config.defaults or per-URL overrides.
+    """
+
+    parser_version = "jsonld-2"
+
+    def fetched_entries(self, entries, client, url_guard):
+        """Bounded prefetch; parsing and all database writes remain sequential."""
+
+        def fetch(entry, http):
+            url = entry["url"]
+            html = http.get(url, url_guard=url_guard) if url_guard else http.get(url)
+            return html, http.last_url or url
+
+        concurrency = getattr(self, "fetch_concurrency", 1)
+        if concurrency == 1:
+            for entry in entries:
+                yield entry, lambda entry=entry: fetch(entry, client)
+            return
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            pending = deque()
+            iterator = iter(entries)
+            for entry in iterator:
+                pending.append((entry, pool.submit(fetch, entry, SafeHTTPClient(self.source))))
+                if len(pending) == concurrency:
+                    first, future = pending.popleft()
+                    yield first, future.result
+            while pending:
+                first, future = pending.popleft()
+                yield first, future.result
+
+    def records(self):
+        config = self.source.config
+        urls = config.get("urls", [])
+        if not isinstance(urls, list) or len(urls) > 500:
+            raise CrawlError("jsonld accepts at most 500 explicit config.urls")
+        if not urls and "discovery" not in config:
+            raise CrawlError("jsonld requires config.urls or config.discovery")
+        defaults = config.get("defaults", {})
+        mapping = config.get("attribute_map", {})
+        if not isinstance(defaults, dict) or not isinstance(mapping, dict):
+            raise CrawlError("defaults and attribute_map must be objects")
+        if not isinstance(defaults.get("attributes", {}), dict):
+            raise CrawlError("defaults.attributes must be an object")
+
+        def merge_entry(existing, incoming):
+            merged = {**existing}
+            for key, value in incoming.items():
+                if key == "attributes":
+                    if not isinstance(value, dict) or not isinstance(merged.get(key, {}), dict):
+                        raise CrawlError("URL attributes must be an object")
+                    previous = merged.get(key, {})
+                    if any(
+                        name in previous and previous[name] != item for name, item in value.items()
+                    ):
+                        raise CrawlError("Conflicting product attributes for duplicate URL")
+                    merged[key] = {**previous, **value}
+                elif key in merged and merged[key] != value:
+                    raise CrawlError("Conflicting metadata for duplicate configured URL")
+                else:
+                    merged[key] = value
+            return merged
+
+        client = SafeHTTPClient(self.source)
+        # Reject unsafe origins before making any network requests.
+        entries = {}
+        for entry in urls:
+            entry = {"url": entry} if isinstance(entry, str) else entry
+            if not isinstance(entry, dict) or not isinstance(entry.get("url"), str):
+                raise CrawlError("Every configured URL must be a URL string or object with url")
+            validate_source_url(self.source, entry["url"], resolve=False)
+            normalized = urldefrag(entry["url"])[0]
+            entry = {**entry, "url": normalized}
+            entries[normalized] = merge_entry(entries.get(normalized, {}), entry)
+        self.coverage.update(
+            scope="configured_urls",
+            configured_urls=len(entries),
+            fetched_product_pages=0,
+            records_emitted=0,
+            complete_within_configured_scope=True,
+        )
+        url_guard = getattr(self, "url_guard", None)
+        if "discovery" in config:
+            from .discovery import discover_product_urls
+
+            result = discover_product_urls(self.source, client)
+            self.errors.extend(result["errors"])
+            self.coverage.update(result["coverage"])
+            self.coverage["scope"] = "configured_catalog_discovery"
+            url_guard = result.get("url_guard")
+            for entry in result["entries"]:
+                normalized = urldefrag(entry["url"])[0]
+                if normalized in entries:
+                    try:
+                        entries[normalized] = merge_entry(entries[normalized], entry)
+                    except CrawlError as exc:
+                        self.errors.append({"url": normalized, "error": str(exc)})
+                        entries.pop(normalized)
+                        continue
+                else:
+                    entries[normalized] = {**entry, "url": normalized}
+            cap = result["coverage"].get("max_products", 500)
+            if len(entries) > cap:
+                self.coverage["truncated"] = True
+                self.coverage["complete_within_configured_scope"] = False
+                self.coverage.setdefault("scope_limits", []).append("combined_max_products")
+                if not self.coverage.get("bounded_refresh"):
+                    self.errors.append(
+                        {
+                            "error": "Combined explicit/discovered URLs exceed max_products",
+                            "stage": "coverage",
+                        }
+                    )
+                entries = dict(list(entries.items())[:cap])
+        self.coverage["product_urls"] = len(entries)
+        for entry, fetch in self.fetched_entries(entries.values(), client, url_guard):
+            url = entry["url"]
+            try:
+                html, final_url = fetch()
+                self.coverage["fetched_product_pages"] += 1
+                metadata = {**defaults, **entry}
+                if not isinstance(entry.get("attributes", {}), dict):
+                    raise CrawlError("URL attributes must be an object")
+                metadata["attributes"] = {
+                    **defaults.get("attributes", {}),
+                    **entry.get("attributes", {}),
+                }
+                for record in self.parse_html(html, final_url, metadata, mapping):
+                    if config.get("phone_only"):
+                        from .phone_crawler import is_phone_title
+
+                        if not is_phone_title(record.get("title", "")):
+                            continue
+                    self.coverage["records_emitted"] += 1
+                    yield record
+            except (CrawlError, ValueError, TypeError, KeyError) as exc:
+                self.errors.append({"url": url, "error": str(exc)})
+        if self.errors:
+            self.coverage["complete_within_configured_scope"] = False
+
+    def parse_html(self, html, url, defaults=None, mapping=None):
+        """Extract independent SKUs without inferring identity from price or position."""
+        defaults = {} if defaults is None else defaults
+        mapping = {} if mapping is None else mapping
+        if not isinstance(defaults, dict) or not isinstance(mapping, dict):
+            raise CrawlError("defaults and attribute_map must be objects")
+        if not isinstance(defaults.get("attributes", {}), dict):
+            raise CrawlError("defaults.attributes must be an object")
+        if any(
+            not isinstance(key, str) or not isinstance(value, str) for key, value in mapping.items()
+        ):
+            raise CrawlError("attribute_map keys and values must be strings")
+
+        def problem(message, *, scope="product", product_id=None, variant_id=None):
+            error = {"url": url, "stage": "parse", "scope": scope, "error": message}
+            if product_id is not None:
+                error["product_id"] = str(product_id)
+            if variant_id is not None:
+                error["variant_id"] = str(variant_id)
+            self.errors.append(error)
+
+        def identifier(value):
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                return str(value).strip()
+            return ""
+
+        def iri(value):
+            value = identifier(value)
+            return value if value.startswith("_:") else urljoin(url, value) if value else ""
+
+        def node_key(node):
+            if isinstance(node, str):
+                return iri(node)
+            return iri(node.get("@id")) or ("inline", id(node))
+
+        def has_type(node, name):
+            return isinstance(node, dict) and any(
+                isinstance(value, str) and value.rsplit("/", 1)[-1].rsplit(":", 1)[-1] == name
+                for value in _list(node.get("@type"))
+            )
+
+        def digest(value):
+            return hashlib.sha256(
+                json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+            ).hexdigest()[:24]
+
+        def bounded(value):
+            value = str(value)
+            return value if len(value) <= 190 else value[:120] + "~" + digest(value)
+
+        nodes = []
+        for number, script in enumerate(BeautifulSoup(html, "html.parser").find_all("script"), 1):
+            if (
+                str(script.get("type", "")).lower().split(";", 1)[0].strip()
+                != "application/ld+json"
+            ):
+                continue
+            try:
+                data = json.loads(script.string or script.get_text())
+            except (json.JSONDecodeError, TypeError, RecursionError):
+                problem(f"Malformed JSON-LD block {number}", scope="jsonld_block")
+                continue
+            pending = [(data, 0)]
+            while pending:
+                value, depth = pending.pop()
+                if depth > 80:
+                    problem("JSON-LD nesting limit exceeded", scope="jsonld_block")
+                    continue
+                if isinstance(value, list):
+                    pending.extend((item, depth + 1) for item in reversed(value))
+                elif isinstance(value, dict):
+                    if len(nodes) >= 20000:
+                        problem("JSON-LD node limit exceeded", scope="jsonld_block")
+                        pending.clear()
+                        break
+                    nodes.append(value)
+                    pending.extend(
+                        (item, depth + 1)
+                        for key, item in reversed(list(value.items()))
+                        if key != "@context" and isinstance(item, (dict, list))
+                    )
+
+        index = {}
+        conflicting_ids = set()
+        for node in nodes:
+            key = iri(node.get("@id"))
+            if not key:
+                continue
+            previous = index.get(key, {})
+            critical = (
+                "sku",
+                "mpn",
+                "model",
+                "brand",
+                "productGroupID",
+                "price",
+                "priceCurrency",
+                "itemCondition",
+                "color",
+            )
+            if any(
+                field in previous and field in node and previous[field] != node[field]
+                for field in critical
+            ):
+                if key not in conflicting_ids:
+                    problem(
+                        "Conflicting definitions for one JSON-LD @id",
+                        scope="reference",
+                        variant_id=key,
+                    )
+                conflicting_ids.add(key)
+            merged = {**previous, **node}
+            for field in ("hasVariant", "offers", "additionalProperty"):
+                if field in previous and field in node and previous[field] != node[field]:
+                    merged[field] = _list(previous[field]) + [
+                        item for item in _list(node[field]) if item not in _list(previous[field])
+                    ]
+            index[key] = merged
+
+        def deref(value):
+            if isinstance(value, str) and iri(value) in index:
+                value = {"@id": value}
+            if not isinstance(value, dict):
+                return value
+            key = iri(value.get("@id"))
+            if key in conflicting_ids:
+                raise CrawlError("Ambiguous JSON-LD reference")
+            return index[key] if key in index else value
+
+        def resolved(value, label):
+            result = deref(value)
+            if not isinstance(result, dict) or not any(
+                key not in {"@id", "@type", "@context"} for key in result
+            ):
+                raise CrawlError(f"Unresolved or invalid {label}")
+            return result
+
+        def text_value(value):
+            value = deref(value)
+            if isinstance(value, dict):
+                value = value.get("name", value.get("value", value.get("@value", "")))
+            return identifier(value)
+
+        def properties(node):
+            attrs = {}
+            for raw in _list(node.get("additionalProperty")):
+                prop = deref(raw)
+                if not isinstance(prop, dict):
+                    raise CrawlError("Invalid additionalProperty")
+                name = text_value(prop.get("name") or prop.get("propertyID"))
+                if not name or prop.get("value") is None:
+                    continue
+                key = mapping.get(name, name)
+                value = prop["value"]
+                if key in attrs and attrs[key] != value:
+                    raise CrawlError(f"Conflicting additionalProperty: {key}")
+                attrs[key] = value
+            for schema_key, attribute in mapping.items():
+                if node.get(schema_key) is not None:
+                    attrs[attribute] = node[schema_key]
+            for key, raw in list(attrs.items()):
+                value = deref(raw)
+                if isinstance(value, dict) and ("value" in value or "@value" in value):
+                    unit = value.get("unitText") or value.get("unitCode")
+                    scalar = value.get("value", value.get("@value"))
+                    attrs[key] = f"{scalar} {unit}" if unit and scalar is not None else scalar
+                else:
+                    attrs[key] = value
+            return attrs
+
+        def metadata(node, parent):
+            attrs = {**parent.get("attributes", {}), **properties(node)}
+            image = deref(next(iter(_list(node.get("image"))), ""))
+            if isinstance(image, dict):
+                image = image.get("url") or image.get("contentUrl") or ""
+            image = identifier(image)
+            return {
+                "title": text_value(node.get("name")) or parent.get("title", ""),
+                "category": defaults.get("category")
+                or text_value(node.get("category"))
+                or parent.get("category", ""),
+                "brand": text_value(node.get("brand")) or parent.get("brand", ""),
+                "model": text_value(node.get("model"))
+                or text_value(node.get("mpn"))
+                or parent.get("model", ""),
+                "attributes": attrs,
+                "image_url": urljoin(url, image) if image else parent.get("image_url", ""),
+                "color": text_value(node.get("color")) or parent.get("color", ""),
+                "registration": text_value(node.get("registration")) or parent.get("registration"),
+            }
+
+        products = []
+        seen_products = set()
+        for node in nodes:
+            if not (has_type(node, "Product") or has_type(node, "ProductGroup")):
+                continue
+            key = node_key(node)
+            if key not in seen_products:
+                seen_products.add(key)
+                products.append(node)
+        if not products:
+            raise CrawlError("No Product or ProductGroup JSON-LD found")
+
+        reverse_children = {}
+        child_keys = set()
+        for node in products:
+            node = index.get(node_key(node), node)
+            for child in _list(node.get("hasVariant")):
+                if isinstance(child, (dict, str)):
+                    child_keys.add(node_key(child))
+            for parent in _list(node.get("isVariantOf")):
+                if isinstance(parent, (dict, str)):
+                    reverse_children.setdefault(node_key(parent), []).append(node)
+                    child_keys.add(node_key(node))
+        primary_roots = [node for node in products if node_key(node) not in child_keys]
+        # Visit disconnected cyclic components as well, but never emit an embedded
+        # SKU a second time just because it also appears in the graph index.
+        roots = primary_roots + sorted(
+            products, key=lambda node: not has_type(node, "ProductGroup")
+        )
+        traversed = set()
+
+        def leaves(node, parent, active, product_id):
+            key = node_key(node)
+            traversed.add(key)
+            if key in active or len(active) >= 64:
+                problem(
+                    "Cyclic or excessively nested hasVariant",
+                    scope="variant",
+                    product_id=product_id,
+                )
+                return
+            try:
+                node = resolved(node, "ProductGroup.hasVariant")
+                meta = metadata(node, parent)
+            except (CrawlError, ValueError, TypeError) as exc:
+                problem(str(exc), scope="variant", product_id=product_id)
+                return
+            children = _list(node.get("hasVariant")) + reverse_children.get(key, [])
+            if not children:
+                yield node, meta
+                return
+            emitted = set()
+            for child in children:
+                if not isinstance(child, (dict, str)):
+                    problem(
+                        "Invalid ProductGroup.hasVariant", scope="variant", product_id=product_id
+                    )
+                    continue
+                child_key = node_key(child)
+                if child_key in emitted:
+                    continue
+                emitted.add(child_key)
+                yield from leaves(child, meta, active | {key}, product_id)
+
+        def offers_from(raw, active=None):
+            active = set() if active is None else active
+            for item in _list(raw):
+                offer = resolved(item, "Offer")
+                key = node_key(item)
+                if key in active or len(active) >= 32:
+                    raise CrawlError("Cyclic AggregateOffer")
+                if has_type(offer, "AggregateOffer"):
+                    if offer.get("offers"):
+                        yield from offers_from(offer["offers"], active | {key})
+                    # A range boundary is not a cash offer.
+                else:
+                    yield offer
+
+        def warranty_text(offer):
+            value = deref(offer.get("warranty"))
+            if isinstance(value, dict):
+                label = text_value(value.get("name") or value.get("description"))
+                duration = deref(value.get("durationOfWarranty"))
+                if not label and isinstance(duration, dict) and duration.get("value") is not None:
+                    label = f"{duration['value']} {duration.get('unitText') or duration.get('unitCode') or ''}".strip()
+                return label or text_value(value.get("warrantyScope"))
+            return text_value(value)
+
+        def kind_of(offer, spec):
+            terms = " ".join(
+                str(value or "")
+                for value in (
+                    offer.get("name"),
+                    offer.get("priceType"),
+                    spec.get("name"),
+                    spec.get("@type"),
+                    spec.get("priceType"),
+                )
+            ).lower()
+            if (
+                any(
+                    term in terms
+                    for term in (
+                        "installment",
+                        "instalment",
+                        "subscription",
+                        "monthly",
+                        "اقساط",
+                        "قسط",
+                    )
+                )
+                or spec.get("billingDuration")
+                or offer.get("billingDuration")
+            ):
+                return "installment"
+            if any(
+                term in terms for term in ("strikethrough", "listprice", "msrp", "aggregateoffer")
+            ):
+                return "unknown"
+            return "cash"
+
+        records_by_id = {}
+        ambiguous_products = set()
+        for raw_product in roots:
+            if node_key(raw_product) in traversed:
+                continue
+            traversed.add(node_key(raw_product))
+            product_id = identifier(raw_product.get("sku") or raw_product.get("@id")) or url
+            try:
+                product = resolved(raw_product, "Product")
+                product_url = urljoin(url, text_value(product.get("url")) or url)
+                product_id = (
+                    identifier(product.get("productGroupID"))
+                    or identifier(product.get("sku"))
+                    or iri(product.get("@id"))
+                    or product_url
+                )
+                configured_id = identifier(defaults.get("external_id"))
+                if configured_id:
+                    product_id = configured_id + ":" + product_id
+                initial = {
+                    **defaults,
+                    "title": defaults.get("title", ""),
+                    "attributes": dict(defaults.get("attributes", {})),
+                }
+                meta = metadata(product, initial)
+                record = {
+                    "external_id": bounded(product_id),
+                    "url": product_url,
+                    "title": meta["title"],
+                    "category": meta["category"],
+                    "brand": meta["brand"],
+                    "model": meta["model"],
+                    "attributes": meta["attributes"],
+                    "image_url": meta["image_url"],
+                    "variants": [],
+                    "_jsonld": product,
+                    "_parser_version": "jsonld-2",
+                }
+                leaf_nodes = list(leaves(product, initial, set(), product_id))
+                prepared_leaves = []
+                leaf_identities = {}
+                ambiguous_children = set()
+                for child, child_meta in leaf_nodes:
+                    child_id = identifier(child.get("sku")) or iri(child.get("@id"))
+                    technical = {
+                        key: child_meta[key] for key in ("category", "brand", "model", "attributes")
+                    }
+                    if not child_id:
+                        if node_key(child) == node_key(product) and len(leaf_nodes) == 1:
+                            child_id = identifier(child.get("mpn")) or "default"
+                        else:
+                            discriminator = {
+                                **technical,
+                                "url": text_value(child.get("url")),
+                                "color": child_meta["color"],
+                                "mpn": text_value(child.get("mpn")),
+                            }
+                            child_id = "variant:" + digest(discriminator)
+                    if child_id in leaf_identities and leaf_identities[child_id] != technical:
+                        ambiguous_children.add(child_id)
+                        problem(
+                            "Conflicting technical identities share one SKU",
+                            scope="variant",
+                            product_id=product_id,
+                            variant_id=child_id,
+                        )
+                    leaf_identities[child_id] = technical
+                    prepared_leaves.append((child_id, child, child_meta))
+                variants = {}
+                ambiguous_offers = set()
+                for child_id, child, child_meta in prepared_leaves:
+                    if child_id in ambiguous_children:
+                        continue
+                    try:
+                        expanded = []
+                        for raw_offer in _list(child.get("offers")):
+                            try:
+                                expanded.extend(offers_from(raw_offer))
+                            except (CrawlError, ValueError, TypeError) as exc:
+                                problem(
+                                    str(exc),
+                                    scope="offer",
+                                    product_id=product_id,
+                                    variant_id=child_id,
+                                )
+                        for offer in expanded or [{}]:
+                            specs = []
+                            for raw_spec in _list(offer.get("priceSpecification")):
+                                try:
+                                    spec = resolved(raw_spec, "priceSpecification")
+                                    if (
+                                        spec.get("price") is not None
+                                        or offer.get("price") is not None
+                                    ):
+                                        specs.append(spec)
+                                except (CrawlError, ValueError, TypeError) as exc:
+                                    problem(
+                                        str(exc),
+                                        scope="offer",
+                                        product_id=product_id,
+                                        variant_id=child_id,
+                                    )
+                            if offer.get("price") is not None:
+                                # A direct price wins over a list-price specification,
+                                # but explicit installment terms still apply to it.
+                                specs = [
+                                    next(
+                                        (
+                                            spec
+                                            for spec in specs
+                                            if kind_of(offer, spec) == "installment"
+                                        ),
+                                        {},
+                                    )
+                                ]
+                            else:
+                                specs = specs or [{}]
+                            for spec in specs:
+                                kind = kind_of(offer, spec)
+                                color = text_value(offer.get("color")) or child_meta["color"]
+                                condition = (
+                                    text_value(
+                                        offer.get("itemCondition") or child.get("itemCondition")
+                                    )
+                                    or "unknown"
+                                )
+                                warranty = warranty_text(offer)
+                                seller = deref(offer.get("seller"))
+                                seller_id = (
+                                    (
+                                        iri(seller.get("@id"))
+                                        or text_value(seller.get("identifier"))
+                                        or text_value(seller)
+                                    )
+                                    if isinstance(seller, dict)
+                                    else text_value(seller)
+                                )
+                                terms = {
+                                    "name": text_value(offer.get("name")),
+                                    "url": text_value(offer.get("url")),
+                                    "seller": seller_id,
+                                    "condition": condition,
+                                    "color": color,
+                                    "warranty": warranty,
+                                    "kind": kind,
+                                    "registration": text_value(offer.get("registration"))
+                                    or child_meta.get("registration"),
+                                    "spec_name": text_value(spec.get("name")),
+                                    "spec_type": spec.get("@type"),
+                                    "price_type": spec.get("priceType"),
+                                    "billing_duration": spec.get("billingDuration"),
+                                    "reference_quantity": spec.get("referenceQuantity"),
+                                }
+                                offer_id = iri(offer.get("@id")) or text_value(
+                                    offer.get("identifier")
+                                )
+                                if not offer_id and offer:
+                                    offer_id = (
+                                        text_value(offer.get("sku")) + ":"
+                                        if offer.get("sku")
+                                        else "offer:"
+                                    ) + digest(terms)
+                                if spec:
+                                    spec_id = (
+                                        iri(spec.get("@id"))
+                                        or text_value(spec.get("identifier"))
+                                        or digest(terms)
+                                    )
+                                    offer_id = offer_id + ":price:" + spec_id
+                                variant_id = bounded(
+                                    child_id
+                                    + ("~" + digest([child_id, offer_id]) if offer_id else "")
+                                )
+                                variant = {
+                                    "external_id": variant_id,
+                                    "title": child_meta["title"] or record["title"],
+                                    "category": child_meta["category"],
+                                    "brand": child_meta["brand"],
+                                    "model": child_meta["model"],
+                                    "attributes": child_meta["attributes"],
+                                    "image_url": child_meta["image_url"],
+                                    "color": color,
+                                    "warranty": warranty,
+                                    "condition": condition,
+                                    "registration": terms["registration"],
+                                    "availability": text_value(offer.get("availability"))
+                                    or "unknown",
+                                    "price": offer.get("price")
+                                    if offer.get("price") is not None
+                                    else spec.get("price"),
+                                    "currency": offer.get("priceCurrency")
+                                    or spec.get("priceCurrency")
+                                    or defaults.get("currency"),
+                                    "price_kind": kind,
+                                }
+                                if variant_id in variants and variants[variant_id] != variant:
+                                    if variant_id not in ambiguous_offers:
+                                        problem(
+                                            "Offers have no distinct stable identifiers or conditions",
+                                            scope="offer",
+                                            product_id=product_id,
+                                            variant_id=variant_id,
+                                        )
+                                    ambiguous_offers.add(variant_id)
+                                else:
+                                    variants[variant_id] = variant
+                    except (CrawlError, ValueError, TypeError, KeyError) as exc:
+                        problem(
+                            str(exc), scope="variant", product_id=product_id, variant_id=child_id
+                        )
+                record["variants"] = [
+                    value for key, value in variants.items() if key not in ambiguous_offers
+                ]
+                if record["variants"]:
+                    page_id = record["external_id"]
+                    if page_id in records_by_id and records_by_id[page_id] != record:
+                        if page_id not in ambiguous_products:
+                            problem(
+                                "Products have no distinct stable page identifiers",
+                                product_id=page_id,
+                            )
+                        ambiguous_products.add(page_id)
+                    else:
+                        records_by_id[page_id] = record
+                else:
+                    problem(
+                        "Product contains no unambiguous usable variants", product_id=product_id
+                    )
+            except (CrawlError, ValueError, TypeError, KeyError) as exc:
+                problem(str(exc), product_id=product_id)
+
+        for page_id, record in records_by_id.items():
+            if page_id not in ambiguous_products:
+                yield record
+
+
+class CrawlerRegistry:
+    _crawlers = {"inline": InlineCrawler, "import": InlineCrawler, "jsonld": JSONLDCrawler}
+
+    @classmethod
+    def register(cls, name, crawler_class):
+        if not issubclass(crawler_class, BaseStoreCrawler):
+            raise TypeError("Crawler must inherit BaseStoreCrawler")
+        if name in cls._crawlers:
+            raise ValueError(f"Crawler already registered: {name}")
+        cls._crawlers[name] = crawler_class
+
+    @classmethod
+    def get(cls, name):
+        try:
+            return cls._crawlers[name]
+        except KeyError as exc:
+            raise CrawlError(f"Unknown source adapter: {name}") from exc
+
+    @classmethod
+    def names(cls):
+        return tuple(sorted(cls._crawlers))

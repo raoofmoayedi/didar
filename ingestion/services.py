@@ -1,0 +1,581 @@
+import hashlib
+import json
+import logging
+from datetime import timedelta
+
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from catalog.models import (
+    BaseProduct,
+    Category,
+    CrawlRun,
+    Offer,
+    PageSnapshot,
+    PriceObservation,
+    ProductPage,
+    ReviewTask,
+    Source,
+    SourceVariant,
+)
+from catalog.profiles import (
+    authenticity_attributes,
+    identity_key,
+    normalize_attributes,
+    normalize_brand,
+    normalize_text,
+)
+
+from .crawlers import CrawlerRegistry
+from .http import validate_source_url
+from .leases import CrawlLeaseLost, assert_crawl_lease
+from .money import RecordError, parse_money, price_terms
+
+logger = logging.getLogger(__name__)
+
+
+def _json(value):
+    return json.dumps(
+        value, cls=DjangoJSONEncoder, ensure_ascii=False, sort_keys=True, allow_nan=False
+    )
+
+
+def _hash(value):
+    return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
+
+
+def _text(value, field, maximum, *, required=False):
+    if value is None:
+        value = ""
+    if not isinstance(value, (str, int)):
+        raise RecordError(f"{field} must be text")
+    value = str(value).strip()
+    if required and not value:
+        raise RecordError(f"{field} is required")
+    if len(value) > maximum:
+        raise RecordError(f"{field} exceeds {maximum} characters")
+    return value
+
+
+def _availability(value):
+    value = str(value or "unknown").strip().lower().rsplit("/", 1)[-1].replace("_", "")
+    return {
+        "instock": "in_stock",
+        "موجود": "in_stock",
+        "available": "in_stock",
+        "outofstock": "out_of_stock",
+        "ناموجود": "out_of_stock",
+        "soldout": "out_of_stock",
+        "preorder": "preorder",
+        "presale": "preorder",
+        "backorder": "preorder",
+        "discontinued": "discontinued",
+    }.get(value, "unknown")
+
+
+def _condition(value):
+    value = str(value or "unknown").strip().lower().rsplit("/", 1)[-1]
+    return {
+        "new": "new",
+        "newcondition": "new",
+        "نو": "new",
+        "used": "used",
+        "usedcondition": "used",
+        "کارکرده": "used",
+        "refurbished": "refurbished",
+        "refurbishedcondition": "refurbished",
+        "open_box": "open_box",
+        "openbox": "open_box",
+        "جعبه باز": "open_box",
+    }.get(value, "unknown")
+
+
+def _prepare(source, record):
+    if not isinstance(record, dict):
+        raise RecordError("A record must be an object")
+    raw = json.loads(_json(record))
+    url = _text(record.get("url"), "url", 1000, required=True)
+    # Imports also must use the declared store origin, without making DNS requests.
+    validate_source_url(source, url, resolve=False)
+    page_data = {
+        "external_id": _text(record.get("external_id") or url, "external_id", 200, required=True),
+        "url": url,
+        "title": _text(record.get("title"), "title", 500, required=True),
+    }
+    categories = {}
+    common_attrs = record.get("attributes") or {}
+    if not isinstance(common_attrs, dict):
+        raise RecordError("attributes must be an object")
+    variants = record.get("variants", [record])
+    if not isinstance(variants, list) or not variants:
+        raise RecordError("variants must be a nonempty list")
+    prepared = []
+    seen_ids = set()
+    for item in variants:
+        if not isinstance(item, dict):
+            raise RecordError("Each variant must be an object")
+        category_slug = _text(
+            item.get("category", record.get("category")), "category", 50, required=True
+        )
+        if category_slug not in categories:
+            try:
+                categories[category_slug] = Category.objects.get(slug=category_slug)
+            except Category.DoesNotExist as exc:
+                raise RecordError(f"Unknown category: {category_slug}") from exc
+        category = categories[category_slug]
+        brand = normalize_brand(_text(item.get("brand", record.get("brand")), "brand", 100))
+        model = normalize_text(_text(item.get("model", record.get("model")), "model", 150))
+        external_id = _text(
+            item.get("external_id", "default"), "variant external_id", 200, required=True
+        )
+        if external_id in seen_ids:
+            raise RecordError(f"Duplicate variant external_id: {external_id}")
+        seen_ids.add(external_id)
+        attrs = item.get("attributes") or {}
+        if not isinstance(attrs, dict):
+            raise RecordError("Variant attributes must be an object")
+        attributes = normalize_attributes(
+            category_slug,
+            authenticity_attributes(
+                {**common_attrs, **attrs},
+                page_data["title"],
+                item.get("title", ""),
+                model,
+            ),
+        )
+        identity = identity_key(category_slug, brand, model, attributes)
+        variant_data = {
+            "external_id": external_id,
+            "category": category,
+            "title": _text(
+                item.get("title") or page_data["title"], "variant title", 500, required=True
+            ),
+            "brand": brand,
+            "model": model,
+            "attributes": attributes,
+            "image_url": _text(item.get("image_url") or record.get("image_url"), "image_url", 500),
+            "identity_hash": identity,
+        }
+        currency = item.get("currency", record.get("currency"))
+        price, kind = price_terms(item.get("price"), currency, item.get("price_kind", "cash"))
+        shipping = parse_money(item.get("shipping"), currency)
+        registration = item.get("registration")
+        if not registration:
+            connectivity = normalize_text(attributes.get("connectivity", ""))
+            registration = (
+                "unknown"
+                if category_slug == "phone"
+                or (
+                    category_slug == "tablet"
+                    and connectivity not in {"wifi", "wi-fi", "wi fi", "wifi only"}
+                )
+                else "not_applicable"
+            )
+        offer_data = {
+            "merchant_name": _text(item.get("marketplace_seller"), "marketplace seller", 150),
+            "price_toman": price,
+            "price_kind": kind,
+            "shipping_toman": shipping,
+            "availability": _availability(item.get("availability", "unknown")),
+            "condition": _condition(item.get("condition", "unknown")),
+            "color": normalize_text(_text(item.get("color"), "color", 60)),
+            "warranty": _text(item.get("warranty"), "warranty", 150),
+            "registration": _text(registration, "registration", 30),
+        }
+        prepared.append((variant_data, offer_data))
+    return page_data, prepared, raw
+
+
+def _observation_payload(offer_data):
+    return {
+        "price_toman": offer_data["price_toman"],
+        "availability": offer_data["availability"],
+        "conditions": {
+            k: v
+            for k, v in offer_data.items()
+            if k not in {"price_toman", "availability", "merchant_name"}
+        },
+    }
+
+
+def _check_observation(current, existing_offer, variant_data, offer_data, observed_at):
+    if current is None:
+        return
+    if current.identity_hash != variant_data["identity_hash"]:
+        cutoff = existing_offer.last_seen_at if existing_offer else current.page.last_seen_at
+        if observed_at <= cutoff:
+            raise RecordError(
+                "An older or simultaneous observation cannot replace the current product identity"
+            )
+        return
+    if existing_offer:
+        event = existing_offer.observations.filter(observed_at=observed_at).first()
+        if event and _observation_payload(offer_data) != {
+            "price_toman": event.price_toman,
+            "availability": event.availability,
+            "conditions": event.conditions,
+        }:
+            raise RecordError(
+                "Conflicting observations have the same timestamp; supply a new observation time"
+            )
+
+
+def ingest_record(source, record, *, observed_at=None, dry_run=False):
+    """Ingest one page atomically and return its current SourceVariant instances.
+
+    Dry-run performs validation and returns unsaved previews (``pk is None``).
+    Identical consecutive states deduplicate observations when no observation time
+    is supplied. Explicit times identify imported measurement events. Price/state
+    transitions always append observations; past measurements are never changed.
+    """
+    explicit_time = observed_at is not None
+    observed_at = observed_at or timezone.now()
+    if timezone.is_naive(observed_at):
+        raise RecordError("observed_at must include a timezone")
+    if observed_at > timezone.now() + timedelta(minutes=5):
+        raise RecordError("observed_at cannot be in the future")
+    page_data, prepared, raw = _prepare(source, record)
+    if dry_run:
+        page = ProductPage(source=source, **page_data, last_seen_at=observed_at)
+        result = []
+        for variant_data, offer_data in prepared:
+            current = (
+                SourceVariant.objects.filter(
+                    page__source=source,
+                    page__external_id=page_data["external_id"],
+                    external_id=variant_data["external_id"],
+                    is_current=True,
+                )
+                .select_related("page")
+                .first()
+            )
+            offer = current.offers.filter(seller=source.store).first() if current else None
+            _check_observation(current, offer, variant_data, offer_data, observed_at)
+            variant = SourceVariant(page=page, **variant_data)
+            variant.preview_offer = offer_data
+            result.append(variant)
+        return result
+    with transaction.atomic():
+        # Serialize imports for one source, including initial page creation.
+        locked_source = Source.objects.select_for_update().get(pk=source.pk)
+        if getattr(source, "_crawl_lease_token", None):
+            assert_crawl_lease(locked_source, source._crawl_lease_token)
+        page, _ = ProductPage.objects.get_or_create(
+            source=source,
+            external_id=page_data["external_id"],
+            defaults={**page_data, "last_seen_at": observed_at},
+        )
+        if observed_at >= page.last_seen_at:
+            page.url = page_data["url"]
+            page.title = page_data["title"]
+            page.last_seen_at = observed_at
+            page.save(update_fields=["url", "title", "last_seen_at"])
+        snapshot, _ = PageSnapshot.objects.get_or_create(
+            page=page,
+            content_hash=_hash(raw),
+            defaults={
+                "raw_data": raw,
+                "fetched_at": observed_at,
+                "parser_version": str(record.get("_parser_version", "record-1"))[:40],
+            },
+        )
+        result = []
+        for variant_data, offer_data in prepared:
+            revisions = SourceVariant.objects.select_for_update().filter(
+                page=page, external_id=variant_data["external_id"]
+            )
+            current = revisions.filter(is_current=True).order_by("-revision").first()
+            existing_offer = current.offers.filter(seller=source.store).first() if current else None
+            _check_observation(current, existing_offer, variant_data, offer_data, observed_at)
+            if current and current.identity_hash != variant_data["identity_hash"]:
+                current.is_current = False
+                current.save(update_fields=["is_current"])
+                current.offers.update(availability="discontinued")
+                ReviewTask.objects.filter(variant=current, status="pending").update(
+                    status="superseded", resolved_at=observed_at
+                )
+                current = None
+            if current is None:
+                last_revision = (
+                    revisions.order_by("-revision").values_list("revision", flat=True).first() or 0
+                )
+                current = SourceVariant.objects.create(
+                    page=page, revision=last_revision + 1, **variant_data
+                )
+                current._ingestion_created = True
+            else:
+                if existing_offer is None or observed_at >= existing_offer.last_seen_at:
+                    old_image = current.image_url
+                    for field, value in variant_data.items():
+                        setattr(current, field, value)
+                    # Backfilled evidence must not regress current display metadata.
+                    current.save(update_fields=list(variant_data))
+                    # Refresh a source-owned catalog photo without replacing a curated
+                    # photo or one selected from another merchant. Blank/backfilled
+                    # source metadata must never erase a working catalog image.
+                    if current.product_id and current.image_url:
+                        BaseProduct.objects.filter(pk=current.product_id).filter(
+                            Q(image_url=old_image) | Q(image_url="")
+                        ).exclude(image_url=current.image_url).update(
+                            image_url=current.image_url, updated_at=timezone.now()
+                        )
+                current._ingestion_created = False
+            offer, created = Offer.objects.get_or_create(
+                variant=current,
+                seller=source.store,
+                defaults={**offer_data, "last_seen_at": observed_at},
+            )
+            if not created and observed_at >= offer.last_seen_at:
+                for field, value in offer_data.items():
+                    setattr(offer, field, value)
+                offer.last_seen_at = observed_at
+                offer.save(update_fields=[*offer_data, "last_seen_at"])
+            payload = _observation_payload(offer_data)
+            latest = offer.observations.order_by("-observed_at", "-pk").first()
+            latest_payload = (
+                None
+                if latest is None
+                else {
+                    "price_toman": latest.price_toman,
+                    "availability": latest.availability,
+                    "conditions": latest.conditions,
+                }
+            )
+            if explicit_time or latest_payload != payload:
+                event_key = _hash({"offer": offer.pk, "at": observed_at.isoformat(), **payload})
+                PriceObservation.objects.get_or_create(
+                    event_key=event_key,
+                    defaults={
+                        "offer": offer,
+                        "snapshot": snapshot,
+                        "observed_at": observed_at,
+                        **payload,
+                    },
+                )
+            result.append(current)
+        if (
+            source.adapter in {"technolife", "farnaa"}
+            and record.get("_variants_complete") is True
+            and observed_at >= page.last_seen_at
+        ):
+            # A complete, successfully validated page can withdraw omitted seller
+            # variants. Partial imports and older snapshots must never do so.
+            vanished = list(
+                SourceVariant.objects.select_for_update()
+                .filter(page=page, is_current=True)
+                .exclude(pk__in=[v.pk for v in result])
+            )
+            for previous in vanished:
+                for offer in previous.offers.all():
+                    if offer.last_seen_at >= observed_at:
+                        raise RecordError(
+                            "A same-time or older page cannot withdraw an existing offer"
+                        )
+                    offer.availability = "discontinued"
+                    offer.last_seen_at = observed_at
+                    offer.save(update_fields=["availability", "last_seen_at"])
+                    payload = _observation_payload(
+                        {
+                            field: getattr(offer, field)
+                            for field in (
+                                "price_toman",
+                                "availability",
+                                "price_kind",
+                                "color",
+                                "condition",
+                                "warranty",
+                                "registration",
+                                "shipping_toman",
+                            )
+                        }
+                    )
+                    event_key = _hash({"offer": offer.pk, "at": observed_at.isoformat(), **payload})
+                    PriceObservation.objects.get_or_create(
+                        event_key=event_key,
+                        defaults={
+                            "offer": offer,
+                            "snapshot": snapshot,
+                            "observed_at": observed_at,
+                            **payload,
+                        },
+                    )
+                previous.is_current = False
+                previous.save(update_fields=["is_current"])
+                ReviewTask.objects.filter(variant=previous, status="pending").update(
+                    status="superseded", resolved_at=observed_at
+                )
+        return result
+
+
+def _retire_legacy_jsonld_variants(source, variant_ids, started):
+    """Retire v1 offer IDs only after a fully valid v2 recrawl of their page URL.
+
+    Price evidence and human decisions remain attached to the retired version.
+    Unvisited pages, partial runs and variants updated by another import are not
+    considered evidence of removal.
+    """
+    if not variant_ids:
+        return []
+    with transaction.atomic():
+        locked = Source.objects.select_for_update().get(pk=source.pk)
+        if getattr(source, "_crawl_lease_token", None):
+            assert_crawl_lease(locked, source._crawl_lease_token)
+        urls = SourceVariant.objects.filter(pk__in=variant_ids).values_list("page__url", flat=True)
+        legacy = (
+            SourceVariant.objects.filter(
+                page__source=source,
+                page__url__in=urls,
+                is_current=True,
+                offers__observations__snapshot__parser_version="jsonld-1",
+                offers__seller=source.store,
+                offers__last_seen_at__lte=started,
+            )
+            .exclude(pk__in=variant_ids)
+            .exclude(offers__observations__snapshot__parser_version="jsonld-2")
+        )
+        retired = list(legacy.values_list("pk", flat=True).distinct())
+        if retired:
+            SourceVariant.objects.filter(pk__in=retired).update(is_current=False)
+            Offer.objects.filter(variant_id__in=retired).update(availability="discontinued")
+        return retired
+
+
+def crawl_source(source, *, dry_run=False):
+    """Return an honest success/partial/failed summary; individual records are atomic.
+
+    A failed page or adapter never expires prior offers. The CLI turns failed or
+    partial runs into a nonzero exit; Celery raises after persisting failure state.
+    """
+    started = timezone.now()
+    run = None if dry_run else CrawlRun.objects.create(source=source, started_at=started)
+    summary = {
+        "source": source.key,
+        "run_id": run.pk if run else None,
+        "dry_run": dry_run,
+        "status": "running",
+        "discovered": 0,
+        "processed": 0,
+        "failed": 0,
+        "variants": 0,
+        "variant_ids": [],
+        "new_variant_ids": [],
+        "errors": [],
+        "coverage": {
+            "scope": "unverified",
+            "complete_within_configured_scope": False,
+            "entire_store_catalog_verified": False,
+        },
+    }
+    crawler = None
+    try:
+        crawler = CrawlerRegistry.get(source.adapter)(source)
+        for record in crawler.records():
+            summary["discovered"] += 1
+            try:
+                variants = ingest_record(source, record, dry_run=dry_run)
+                summary["processed"] += 1
+                summary["variants"] += len(variants)
+                summary["variant_ids"].extend(v.pk for v in variants if v.pk is not None)
+                summary["new_variant_ids"].extend(
+                    v.pk for v in variants if v.pk is not None and v._ingestion_created
+                )
+            except CrawlLeaseLost:
+                raise
+            except Exception as exc:
+                logger.exception("Record ingestion failed for %s", source.key)
+                summary["failed"] += 1
+                summary["errors"].append(
+                    {
+                        "external_id": str(record.get("external_id", ""))
+                        if isinstance(record, dict)
+                        else "",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+    except Exception as exc:
+        logger.exception("Crawl failed for %s", source.key)
+        summary["failed"] += 1
+        summary["errors"].append({"error": f"{type(exc).__name__}: {exc}"})
+    if crawler is not None:
+        summary["failed"] += len(crawler.errors)
+        summary["errors"].extend(crawler.errors)
+        summary["coverage"].update(crawler.coverage)
+    coverage = summary["coverage"]
+    expected_limits = set(coverage.get("scope_limits", []))
+    completed_bounded_refresh = (
+        coverage.get("bounded_refresh") is True
+        and coverage.get("scope") == "configured_catalog_discovery"
+        and bool(expected_limits)
+        and expected_limits <= {
+            "max_pages", "max_products", "combined_max_products", "robots_pagination"
+        }
+        and summary["processed"] > 0
+        and not summary["failed"]
+        and coverage.get("fetched_product_pages") == coverage.get("product_urls")
+    )
+    if (
+        not coverage["complete_within_configured_scope"]
+        and not summary["failed"]
+        and not completed_bounded_refresh
+    ):
+        summary["failed"] += 1
+        summary["errors"].append(
+            {"error": "Configured crawl scope is incomplete", "stage": "coverage"}
+        )
+    if summary["failed"]:
+        summary["coverage"]["complete_within_configured_scope"] = False
+    summary["coverage"]["entire_store_catalog_verified"] = False
+    # A scheduled bounded refresh may finish normally without exhausting its
+    # category. Keep that limitation explicit; only fully covered runs can
+    # perform legacy parser retirement beyond the records actually fetched.
+    if coverage.get("bounded_refresh"):
+        coverage["scheduled_refresh_complete"] = bool(
+            not summary["failed"]
+            and (coverage["complete_within_configured_scope"] or completed_bounded_refresh)
+        )
+    if (
+        source.adapter == "jsonld"
+        and not dry_run
+        and not summary["failed"]
+        and coverage["complete_within_configured_scope"]
+    ):
+        try:
+            summary["coverage"]["legacy_variant_ids_retired"] = _retire_legacy_jsonld_variants(
+                source, summary["variant_ids"], started
+            )
+        except Exception as exc:
+            summary["failed"] += 1
+            summary["coverage"]["complete_within_configured_scope"] = False
+            summary["errors"].append({"stage": "parser_migration", "error": str(exc)})
+    summary["status"] = (
+        "partial"
+        if summary["failed"] and summary["processed"]
+        else "failed"
+        if summary["failed"]
+        else "success"
+    )
+    summary["variant_ids"] = list(dict.fromkeys(summary["variant_ids"]))
+    summary["new_variant_ids"] = list(dict.fromkeys(summary["new_variant_ids"]))
+    if run:
+        finished = timezone.now()
+        fields = {
+            field: summary[field]
+            for field in ("status", "discovered", "processed", "failed", "errors", "coverage")
+        }
+        CrawlRun.objects.filter(pk=run.pk, status="running", finished_at__isnull=True).update(
+            **fields, finished_at=finished
+        )
+        schedule = {
+            "last_crawled_at": finished,
+            "next_crawl_at": finished + timedelta(minutes=max(source.interval_minutes, 1)),
+        }
+        lease_token = getattr(source, "_crawl_lease_token", None)
+        if lease_token:
+            Source.objects.filter(
+                pk=source.pk, crawl_lease_token=lease_token, crawl_lease_expires_at__gt=finished
+            ).update(**schedule)
+        else:
+            Source.objects.filter(pk=source.pk).update(**schedule)
+    return summary

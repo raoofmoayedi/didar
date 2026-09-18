@@ -1,0 +1,119 @@
+from django import template
+
+from web.url_safety import safe_http_url as validate_http_url
+from web.url_safety import source_product_url
+
+register = template.Library()
+register.filter("source_product_url", source_product_url)
+
+
+@register.filter
+def safe_http_url(value):
+    return validate_http_url(value)
+
+
+TRANSLATION = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+LABELS = {
+    "new": "نو",
+    "used": "کارکرده",
+    "refurbished": "بازسازی‌شده",
+    "registered": "رجیسترشده",
+    "unregistered": "رجیسترنشده",
+    "not_applicable": "—",
+    "in_stock": "موجود",
+    "out_of_stock": "ناموجود",
+    "unknown": "نامشخص",
+    "cash": "نقدی",
+    "installment": "اقساطی",
+    "new_report": "جدید",
+    "resolved": "رسیدگی‌شده",
+    "dismissed": "ردشده",
+    "pending": "در انتظار",
+    "wrong_price": "قیمت نادرست",
+    "wrong_product": "تطبیق اشتباه",
+    "unavailable": "ناموجودی",
+    "other": "سایر",
+    "ml": "مدل یادگیری ماشین",
+    "human": "کاربر مسئول",
+    "catalog": "ثبت کاتالوگ",
+    "llm_identity_policy": "مدل زبانی و کنترل هویت",
+    "match": "تطبیق",
+    "create": "ساخت محصول",
+    "reject": "رد تطبیق",
+    "undo": "بازگردانی",
+    "merge": "ادغام",
+    "running": "در حال اجرا",
+    "success": "موفق",
+    "completed": "تکمیل‌شده",
+    "failed": "ناموفق",
+    "partial": "تکمیل ناقص",
+    "synthetic": "دادهٔ مصنوعی",
+}
+
+
+@register.filter
+def fa(value):
+    return str(value).translate(TRANSLATION)
+
+
+@register.filter
+def money(value):
+    if value is None or value == "":
+        return "—"
+    try:
+        return format(int(value), ",").translate(TRANSLATION)
+    except (ValueError, TypeError):
+        return "—"
+
+
+@register.filter
+def display(value):
+    return LABELS.get(str(value), value)
+
+
+@register.filter
+def spec_value(value):
+    """Present technical values without altering the canonical data or JSON API."""
+    if isinstance(value, bool):
+        return "دارد" if value else "ندارد"
+    if value is None or value == "":
+        return "—"
+    labels = {
+        "replica": "کپی / غیراصل",
+        "original": "اصل (طبق اعلام منبع)",
+        "standard": "استاندارد",
+        "full set": "مجموعهٔ کامل",
+        "body": "فقط بدنه",
+        "kit": "کیت همراه لنز",
+        "wifi": "Wi-Fi",
+        "cellular": "سیم‌کارت‌خور",
+        "bluetooth": "بلوتوث",
+        "wired": "سیمی",
+        "wireless": "بی‌سیم",
+        "digital": "دیجیتال",
+        "disc": "دیسک‌خور",
+        "aluminum": "آلومینیوم",
+        "gps": "GPS",
+        "5g": "5G",
+        "4g": "4G",
+        "wifi6": "Wi-Fi 6",
+        "ips": "IPS",
+        "qled": "QLED",
+        "oled": "OLED",
+        "mesh 1": "مش یک‌عددی",
+        "mesh 3": "مش سه‌عددی",
+    }
+    if isinstance(value, (int, float)):
+        return fa(value)
+    return labels.get(str(value).lower(), value)
+
+
+@register.simple_tag(takes_context=True)
+def querystring(context, **changes):
+    params = context["request"].GET.copy()
+    for key, value in changes.items():
+        if value is None:
+            params.pop(key, None)
+        else:
+            params[key] = value
+    return params.urlencode()

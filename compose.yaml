@@ -1,0 +1,85 @@
+name: digital-market
+
+x-application: &application
+  build: .
+  image: digital-market:local
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    DJANGO_DEBUG: ${DJANGO_DEBUG:-1}
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Generate .env with scripts/init_env.py first}
+    DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: ${POSTGRES_DB:-digital_market}
+    POSTGRES_USER: ${POSTGRES_USER:-digital_market}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate .env with scripts/init_env.py first}
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+    CELERY_TASK_ALWAYS_EAGER: "0"
+  volumes:
+    - application-data:/app/data
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-digital_market}
+      POSTGRES_USER: ${POSTGRES_USER:-digital_market}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate .env with scripts/init_env.py first}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    <<: *application
+    command: ["web"]
+    ports:
+      - "127.0.0.1:${PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      start_period: 30s
+      retries: 5
+
+  worker:
+    <<: *application
+    command: ["worker"]
+    depends_on:
+      web:
+        condition: service_healthy
+
+  beat:
+    <<: *application
+    command: ["beat"]
+    depends_on:
+      web:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
+  application-data:
