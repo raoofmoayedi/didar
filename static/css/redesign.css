@@ -44,3 +44,8 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .brand-option-all>span{justify-content:flex-start;padding-inline:12px 32px}
 .brand-option-all svg{inset-inline-end:12px;top:50%;transform:translateY(-50%);width:15px;height:15px}
 .brand-filter-empty{font-size:11px;color:var(--muted);line-height:1.9}
+
+/* Account controls share the header on public and staff pages. */
+.header-logout{display:flex;margin:0}
+.header-logout .header-link{background:#fff;font-family:inherit;cursor:pointer}
+.login-page .errorlist{list-style:none;margin:0;padding:0}

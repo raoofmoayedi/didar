@@ -24,7 +24,10 @@
       <button type="submit">جست‌وجو</button>
     </form>
     <div class="header-actions"><a href="{% url 'compare' %}" class="header-link"><svg aria-hidden="true"><use href="#icon-compare"></use></svg><span>مقایسه</span></a>
-      {% if user.is_staff %}<a class="header-link" href="{% url 'operations' %}">پنل مدیریت</a>{% else %}<a class="header-link" href="{% url 'login' %}">ورود</a>{% endif %}
+      {% if user.is_authenticated %}
+        {% if user.is_staff %}<a class="header-link" href="{% url 'operations' %}">پنل مدیریت</a>{% endif %}
+        <form class="header-logout" method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="header-link" type="submit">خروج</button></form>
+      {% else %}<a class="header-link" href="{% url 'login' %}">ورود</a>{% endif %}
     </div>
   </div>
   <nav class="category-nav" aria-label="دسته‌بندی محصولات"><div class="container nav-scroll"><a class="all-categories" href="{% url 'search' %}">همهٔ محصولات</a>{% for category in nav_categories %}<a href="{% url 'category' category.slug %}" {% if current_category.pk == category.pk or product.category_id == category.pk %}aria-current="page"{% endif %}>{{ category.name }}</a>{% endfor %}</div></nav>

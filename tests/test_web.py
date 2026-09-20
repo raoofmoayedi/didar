@@ -812,7 +812,9 @@ def test_review_requires_explicit_product_even_when_suggestion_exists(client, st
 
 
 def test_login_does_not_follow_external_next_parameter(client):
-    user = get_user_model().objects.create_user("redirect-test", password="good-test-password")
+    user = get_user_model().objects.create_user(
+        "redirect-test", password="good-test-password", is_staff=True
+    )
     response = client.post(
         reverse("login") + "?next=https://other.example/",
         {

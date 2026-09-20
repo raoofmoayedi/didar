@@ -1,1 +1,28 @@
-{% extends 'web/base.html' %}{% block title %}ورود به دیدار{% endblock %}{% block content %}<section class="panel form-page login-page"><div class="login-mark brand-mark" aria-hidden="true"></div><h1>ورود به پنل مدیریت</h1><p class="muted">حساب کارکنان برای بررسی تطبیق‌ها و گزارش‌ها لازم است.</p>{% if form.errors %}<div class="notice error">نام کاربری یا رمز عبور درست نیست.</div>{% endif %}{% if next and user.is_authenticated %}<div class="notice error">حساب شما به این بخش دسترسی ندارد.</div>{% endif %}<form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="next" value="{{ next }}"><label for="id_username">نام کاربری</label><input type="text" name="username" id="id_username" autocomplete="username" maxlength="150" required autofocus dir="ltr"><label for="id_password">رمز عبور</label><input type="password" name="password" id="id_password" autocomplete="current-password" required dir="ltr"><button class="button" type="submit">ورود</button></form><a class="back-link" href="{% url 'home' %}">بازگشت به کاتالوگ ←</a></section>{% endblock %}
+{% extends 'web/base.html' %}
+{% block title %}ورود به دیدار{% endblock %}
+{% block content %}
+<section class="panel form-page login-page">
+  <div class="login-mark brand-mark" aria-hidden="true"></div>
+  <h1>ورود به پنل مدیریت</h1>
+  {% if user.is_authenticated and user.is_staff %}
+    <p>شما وارد حساب کارکنان شده‌اید.</p>
+    <a class="button" href="{% url 'operations' %}">رفتن به پنل مدیریت</a>
+  {% else %}
+    <p class="muted">حساب کارکنان برای بررسی تطبیق‌ها و گزارش‌ها لازم است.</p>
+    {% if user.is_authenticated %}<p class="notice">حساب فعلی دسترسی مدیریتی ندارد. برای ادامه با حساب کارکنان وارد شوید.</p>{% endif %}
+    {% if form.non_field_errors %}<div id="login-errors" class="notice error" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+    <form method="post" class="stack-form">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ next }}">
+      <label for="id_username">نام کاربری</label>
+      <input type="text" name="username" id="id_username" value="{{ form.username.value|default_if_none:'' }}" autocomplete="username" maxlength="150" required autofocus dir="ltr"{% if form.username.errors %} aria-invalid="true" aria-describedby="username-errors"{% elif form.non_field_errors %} aria-invalid="true" aria-describedby="login-errors"{% endif %}>
+      {% if form.username.errors %}<div id="username-errors" class="notice error" role="alert">{{ form.username.errors }}</div>{% endif %}
+      <label for="id_password">رمز عبور</label>
+      <input type="password" name="password" id="id_password" autocomplete="current-password" required dir="ltr"{% if form.password.errors %} aria-invalid="true" aria-describedby="password-errors"{% elif form.non_field_errors %} aria-invalid="true" aria-describedby="login-errors"{% endif %}>
+      {% if form.password.errors %}<div id="password-errors" class="notice error" role="alert">{{ form.password.errors }}</div>{% endif %}
+      <button class="button" type="submit">ورود</button>
+    </form>
+  {% endif %}
+  <a class="back-link" href="{% url 'home' %}">بازگشت به کاتالوگ ←</a>
+</section>
+{% endblock %}

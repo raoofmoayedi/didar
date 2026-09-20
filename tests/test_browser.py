@@ -6,6 +6,7 @@ the application or the default unit-test suite. Uses only a temporary test DB.
 
 import os
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -208,6 +209,64 @@ def test_report_form_submits_csrf_and_staff_login_logout_work(
     expect()(page.locator("#reports")).to_contain_text("اطلاعات این پیشنهاد نیازمند بررسی است.")
     page.locator('form[action="/accounts/logout/"] button').click()
     expect()(page).to_have_url(live_server.url + reverse("home"))
+
+
+@pytest.mark.parametrize("width", [320, 1440])
+def test_staff_login_errors_and_public_logout_work_at_mobile_and_desktop_widths(
+    browser_page, live_server, browser_catalog, width
+):
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 900})
+    screenshots = Path(__file__).resolve().parents[1] / ".runtime" / "auth-audit"
+    screenshots.mkdir(parents=True, exist_ok=True)
+    login_url = live_server.url + reverse("login")
+    operations_url = live_server.url + reverse("operations")
+
+    def assert_fits_viewport():
+        page.evaluate("() => document.fonts.ready")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+    page.goto(login_url)
+    username = page.locator("#id_username")
+    password = page.locator("#id_password")
+    username.fill(browser_catalog["username"])
+    password.fill("incorrect-test-password")
+    page.locator('.login-page button[type="submit"]').click()
+    alert = page.locator('#login-errors[role="alert"]')
+    expect()(alert).to_be_visible()
+    assert alert.locator("li").first.inner_text().strip()
+    expect()(username).to_have_value(browser_catalog["username"])
+    expect()(password).to_have_value("")
+    expect()(username).to_have_attribute("aria-describedby", "login-errors")
+    expect()(password).to_have_attribute("aria-describedby", "login-errors")
+    assert_fits_viewport()
+    page.screenshot(path=str(screenshots / f"login-error-{width}.png"), full_page=True)
+
+    password.fill("browser-test-password")
+    page.locator('.login-page button[type="submit"]').click()
+    expect()(page).to_have_url(operations_url)
+    page.goto(live_server.url + reverse("category", args=["phone"]))
+    logout = page.locator(f'form[action="{reverse("logout")}"]')
+    expect()(logout).to_have_count(1)
+    expect()(page.locator(".site-header .header-logout button")).to_be_visible()
+    assert_fits_viewport()
+    page.locator(".site-header").screenshot(
+        path=str(screenshots / f"authenticated-header-{width}.png")
+    )
+
+    page.goto(login_url)
+    continuation = page.locator(f'.login-page a[href="{reverse("operations")}"]')
+    expect()(continuation).to_be_visible()
+    expect()(page.locator('.login-page input[name="password"]')).to_have_count(0)
+    assert_fits_viewport()
+    continuation.click()
+    expect()(page).to_have_url(operations_url)
+    page.goto(live_server.url + reverse("category", args=["phone"]))
+    logout.locator("button").click()
+    expect()(page).to_have_url(live_server.url + reverse("home"))
+    expect()(page.locator(".header-logout")).to_have_count(0)
+    page.goto(operations_url)
+    expect()(page).to_have_url(login_url + "?next=" + reverse("operations"))
 
 
 def test_local_font_and_product_art_load_without_failed_assets(
