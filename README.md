@@ -189,6 +189,6 @@ $env:RUN_BROWSER_TESTS = '1'
 & '.\.venv\Scripts\python.exe' -m pytest --cov=catalog --cov=ingestion --cov=matching --cov=web --cov-report=html -q
 ```
 
-برای اجرای فقط تست‌های مرورگر از `-m pytest tests/test_browser.py -q` استفاده کنید. بدون متغیر `RUN_BROWSER_TESTS=1` این ۹ تست عمداً skip می‌شوند؛ نتیجهٔ ۲۹۸ تست گزارش‌شده شامل اجرای آن‌هاست.
+برای اجرای فقط تست‌های مرورگر از `-m pytest tests/test_browser.py tests/test_review_browser.py -q` استفاده کنید. بدون متغیر `RUN_BROWSER_TESTS=1` آزمون‌های مرورگر عمداً skip می‌شوند. بررسی صفحات عمومی، API، پنل کارکنان و همهٔ مدل‌های ادمین، همراه با خطاهای اصلاح‌شده و محدودیت‌های ارزیابی، در [گزارش بررسی مسیرهای برنامه](docs/ROUTE_AUDIT.fa.md) آمده است.
 
 فرمان `manage.py matcher_status` وضعیت فایل مدل مورداعتماد محلی را بدون آموزش، ارزیابی کیفیت یا نوشتن دیتابیس گزارش می‌کند. مقدار `live_ml_eligible` فقط عبور از کنترل سازگاری artifact و نوع داده است؛ تأیید دقت مدل نیست. مدل ناسازگار خودکار بازآموزی نمی‌شود و اجرای live با هشدار ادامه می‌یابد. گزینهٔ `-ForceDemoTraining` فقط همراه `-Demo` آموزش مصنوعی را درخواست می‌کند؛ `-SkipTraining` بررسی مدل و آموزش حالت Demo را کنار می‌گذارد. نتیجهٔ تازهٔ آزمون‌ها و محدودیت‌های مقصد در [ممیزی گام دوم](docs/BASELINE_AUDIT.fa.md) ثبت شده است.

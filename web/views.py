@@ -75,6 +75,7 @@ def decorate(products):
             variant__product_id__in=[p.pk for p in products],
             variant__is_current=True,
             variant__page__source__enabled=True,
+            variant__page__source__store__is_active=True,
             seller__is_active=True,
         )
         .select_related("seller", "variant__page__source")
@@ -457,6 +458,8 @@ def visit_offer(request, pk):
         ),
         pk=pk,
         variant__is_current=True,
+        variant__page__source__enabled=True,
+        variant__page__source__store__is_active=True,
         variant__product__is_active=True,
         seller__is_active=True,
     )
@@ -481,6 +484,8 @@ def offer_detail(request, pk):
         ),
         pk=pk,
         variant__is_current=True,
+        variant__page__source__enabled=True,
+        variant__page__source__store__is_active=True,
         variant__product__is_active=True,
         seller__is_active=True,
     )

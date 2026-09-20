@@ -48,6 +48,7 @@ def _current_offers(condition):
         variant__product__is_active=True,
         variant__is_current=True,
         variant__page__source__enabled=True,
+        variant__page__source__store__is_active=True,
         seller__is_active=True,
         availability="in_stock",
         price_kind="cash",

@@ -135,9 +135,16 @@ def _field_rows(variant, linked):
         status = "recorded" if linked["snapshot"] else "unverified"
         if not _known(value):
             status = "missing"
-        if claim.get("status") in {"ambiguous", "conflict"}:
-            status = claim["status"]
-        elif claim.get("status") == "observed" and _known(value):
+        claim_status = claim.get("status")
+        if "status" in claim and (
+            not isinstance(claim_status, str) or claim_status not in STATUS_LABELS
+        ):
+            # Imported JSON is untrusted: a malformed status must remain
+            # inspectable without crashing the queue or claiming verification.
+            status = "ambiguous"
+        elif claim_status in {"ambiguous", "conflict"}:
+            status = claim_status
+        elif claim_status == "observed" and _known(value):
             # Claims can be common to a page while this SKU overrides a field.
             # Never show a sibling's page-level evidence as proof of this value.
             try:

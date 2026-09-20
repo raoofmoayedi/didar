@@ -90,11 +90,19 @@ def adjudicate(variant, candidates):
         raise AdjudicationUnavailable("llm_credentials_missing")
     if not isinstance(model, str) or not model.strip() or len(model) > 100:
         raise AdjudicationUnavailable("llm_model_invalid")
-    base_url = getattr(settings, "LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    parsed = urlparse(base_url)
+    base_url = getattr(settings, "LLM_BASE_URL", "https://api.openai.com/v1")
+    if not isinstance(base_url, str):
+        raise AdjudicationUnavailable("llm_endpoint_invalid")
+    base_url = base_url.rstrip("/")
+    try:
+        parsed = urlparse(base_url)
+        port = parsed.port
+    except ValueError:
+        raise AdjudicationUnavailable("llm_endpoint_invalid") from None
     if (
         parsed.scheme not in ("https", "http")
-        or not parsed.netloc
+        or not parsed.hostname
+        or port == 0
         or parsed.username
         or parsed.password
         or parsed.query

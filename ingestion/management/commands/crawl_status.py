@@ -45,8 +45,7 @@ class Command(BaseCommand):
                 {
                     "sources": sources,
                     "active_live_sources": sum(
-                        item["enabled"] and not item["is_demo"] and item["adapter"] == "jsonld"
-                        for item in sources
+                        item["enabled"] and not item["is_demo"] for item in sources
                     ),
                     "entire_store_catalog_verified": False,
                 },
