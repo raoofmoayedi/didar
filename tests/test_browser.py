@@ -250,6 +250,24 @@ def test_staff_login_errors_and_public_logout_work_at_mobile_and_desktop_widths(
     expect()(logout).to_have_count(1)
     expect()(page.locator(".site-header .header-logout button")).to_be_visible()
     assert_fits_viewport()
+    # Document width alone misses actions colliding with the wordmark inside
+    # the viewport. Staff navigation may wrap, but its controls must stay apart.
+    header_boxes = page.locator(".site-header .header-row").evaluate(
+        """row => ['.brand', '.header-search', '.header-actions'].map(selector => {
+            const box = row.querySelector(selector).getBoundingClientRect();
+            return {selector, left: box.left, right: box.right,
+                top: box.top, bottom: box.bottom};
+        })"""
+    )
+    for index, first in enumerate(header_boxes):
+        for second in header_boxes[index + 1 :]:
+            separated = (
+                first["right"] <= second["left"] + 0.5
+                or second["right"] <= first["left"] + 0.5
+                or first["bottom"] <= second["top"] + 0.5
+                or second["bottom"] <= first["top"] + 0.5
+            )
+            assert separated, {"width": width, "overlapping": [first, second]}
     page.locator(".site-header").screenshot(
         path=str(screenshots / f"authenticated-header-{width}.png")
     )

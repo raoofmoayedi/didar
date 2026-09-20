@@ -1,4 +1,4 @@
-"""Account policy, form feedback, and session protection on the staff login flow."""
+"""Role-aware account login, form feedback, and session protection."""
 
 from urllib.parse import parse_qs, urlsplit
 
@@ -35,9 +35,14 @@ def test_anonymous_operations_redirect_preserves_requested_path(client):
 
 @pytest.mark.parametrize(
     ("is_staff", "is_active", "password"),
-    [(False, True, PASSWORD), (True, False, PASSWORD), (True, True, "wrong-password")],
+    [
+        (False, False, PASSWORD),
+        (True, False, PASSWORD),
+        (False, True, "wrong-password"),
+        (True, True, "wrong-password"),
+    ],
 )
-def test_login_rejects_nonstaff_inactive_and_wrong_credentials(
+def test_login_rejects_inactive_accounts_and_wrong_credentials(
     client, is_staff, is_active, password
 ):
     user = get_user_model().objects.create_user(
@@ -73,6 +78,36 @@ def test_staff_login_accepts_only_safe_redirects(client, staff_account, next_url
     assert response.status_code == 302
     assert response.url == expected
     assert client.session[SESSION_KEY] == str(staff_account.pk)
+
+
+@pytest.mark.parametrize(
+    "next_url",
+    ["", "https://other.example/account", "//other.example/account", "javascript:alert(1)"],
+)
+def test_active_ordinary_user_logs_in_to_account_with_safe_default(client, next_url):
+    account = get_user_model().objects.create_user("ordinary-member", password=PASSWORD)
+    response = client.post(
+        reverse("login"),
+        {"username": account.username, "password": PASSWORD, "next": next_url},
+    )
+    assert response.status_code == 302 and response.url == reverse("account")
+    assert client.session[SESSION_KEY] == str(account.pk)
+    assert client.get(reverse("account")).status_code == 200
+    assert client.get(reverse("operations")).status_code == 403
+    assert client.get(reverse("site_suggestions")).status_code == 403
+    account.refresh_from_db()
+    assert not account.is_staff and not account.is_superuser
+
+
+def test_ordinary_user_can_return_to_safe_public_destination_after_login(client):
+    account = get_user_model().objects.create_user("returning-member", password=PASSWORD)
+    destination = reverse("site_suggest")
+    response = client.post(
+        reverse("login"),
+        {"username": account.username, "password": PASSWORD, "next": destination},
+    )
+    assert response.status_code == 302 and response.url == destination
+    assert client.session[SESSION_KEY] == str(account.pk)
 
 
 def test_login_self_destination_does_not_loop_or_return_server_error(client, staff_account):
@@ -131,6 +166,18 @@ def test_authenticated_staff_login_page_provides_continuation_without_false_deni
     assert not page.select_one('.login-page [name="password"]')
     assert page.select_one(f'.login-page a[href="{reverse("operations")}"]')
     assert "حساب شما به این بخش دسترسی ندارد" not in page.get_text()
+
+
+def test_authenticated_ordinary_login_page_continues_to_own_account(client):
+    account = get_user_model().objects.create_user("already-signed-in-member")
+    client.force_login(account)
+    response = client.get(reverse("login"))
+    assert response.status_code == 200
+    page = document(response)
+    assert not page.select_one('.login-page [name="password"]')
+    assert page.select_one(f'.login-page a[href="{reverse("account")}"]')
+    assert not page.select_one(f'.login-page a[href="{reverse("operations")}"]')
+    assert "حساب فعلی دسترسی مدیریتی ندارد" not in page.get_text()
 
 
 @pytest.mark.parametrize("is_staff", [False, True])

@@ -1,15 +1,15 @@
-{% extends 'web/base.html' %}
+{% extends 'web/base.html' %}{% load static %}
 {% block title %}ورود به دیدار{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}">{% endblock %}
 {% block content %}
 <section class="panel form-page login-page">
   <div class="login-mark brand-mark" aria-hidden="true"></div>
-  <h1>ورود به پنل مدیریت</h1>
-  {% if user.is_authenticated and user.is_staff %}
-    <p>شما وارد حساب کارکنان شده‌اید.</p>
-    <a class="button" href="{% url 'operations' %}">رفتن به پنل مدیریت</a>
+  <h1>ورود به دیدار</h1>
+  {% if user.is_authenticated %}
+    <p>با نام کاربری <bdi>{{ user.username }}</bdi> وارد شده‌اید.</p>
+    <div class="account-actions"><a class="button" href="{% url 'account' %}">رفتن به حساب من</a>{% if user.is_staff %}<a class="button secondary" href="{% url 'operations' %}">رفتن به پنل مدیریت</a>{% endif %}</div>
   {% else %}
-    <p class="muted">حساب کارکنان برای بررسی تطبیق‌ها و گزارش‌ها لازم است.</p>
-    {% if user.is_authenticated %}<p class="notice">حساب فعلی دسترسی مدیریتی ندارد. برای ادامه با حساب کارکنان وارد شوید.</p>{% endif %}
+    <p class="muted">برای دسترسی به حساب و پیگیری پیشنهادهای فروشگاه وارد شوید.</p>
     {% if form.non_field_errors %}<div id="login-errors" class="notice error" role="alert">{{ form.non_field_errors }}</div>{% endif %}
     <form method="post" class="stack-form">
       {% csrf_token %}
@@ -22,6 +22,7 @@
       {% if form.password.errors %}<div id="password-errors" class="notice error" role="alert">{{ form.password.errors }}</div>{% endif %}
       <button class="button" type="submit">ورود</button>
     </form>
+    <p class="account-switch">هنوز حساب ندارید؟ <a href="{% url 'signup' %}">ثبت‌نام در دیدار</a></p>
   {% endif %}
   <a class="back-link" href="{% url 'home' %}">بازگشت به کاتالوگ ←</a>
 </section>

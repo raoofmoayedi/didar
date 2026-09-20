@@ -31,7 +31,7 @@ jobs:
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync pytest -q
       - run: uv run --no-sync python -m playwright install --with-deps chromium --only-shell
-      - run: uv run --no-sync pytest tests/test_browser.py tests/test_review_browser.py tests/test_site_suggestion_browser.py -q
+      - run: uv run --no-sync pytest tests/test_browser.py tests/test_review_browser.py tests/test_site_suggestion_browser.py tests/test_accounts_browser.py -q
         env:
           RUN_BROWSER_TESTS: '1'
 

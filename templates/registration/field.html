@@ -1,0 +1,6 @@
+<div class="account-field">
+  <label for="{{ field.id_for_label }}">{{ field.label }}{% if not field.field.required %} <span class="muted">(اختیاری)</span>{% endif %}</label>
+  {{ field }}
+  {% if field.help_text %}<div id="{{ field.auto_id }}_helptext" class="account-help">{{ field.help_text|safe }}</div>{% endif %}
+  {% if field.errors %}<div id="{{ field.auto_id }}_error" class="account-errors" role="alert">{{ field.errors }}</div>{% endif %}
+</div>
