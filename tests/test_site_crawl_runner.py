@@ -171,6 +171,61 @@ def test_command_empty_approved_queue_stays_empty_even_with_due_legacy(source_fa
     dispatch.assert_not_called()
 
 
+def test_all_configured_includes_legacy_and_approved_without_discovery(source_factory, monkeypatch):
+    legacy = source_factory("legacy-configured")
+    approved = source_factory("approved-configured", approved=True)
+    source_factory("disabled-configured", enabled=False, approved=True)
+    source_factory("inactive-configured", active=False)
+    source_factory("demo-configured", demo=True)
+    SiteSuggestion.objects.create(
+        name="Waiting",
+        url="https://waiting.ir/",
+        origin="https://waiting.ir",
+        domain_key="waiting.ir",
+    )
+    SiteSuggestion.objects.create(
+        name="Rejected",
+        url="https://rejected.ir/",
+        origin="https://rejected.ir",
+        domain_key="rejected.ir",
+        status="rejected",
+        reviewed_at=timezone.now(),
+        review_note="Rejected",
+    )
+    dispatch = Mock()
+    monkeypatch.setattr("ingestion.tasks.crawl_source_task.delay", dispatch)
+    output = StringIO()
+    call_command("run_site_crawls", "--all-configured", "--once", stdout=output)
+    result = json.loads(output.getvalue())
+    assert result["scope"] == "all_configured"
+    assert result["eligible_sources"] == 2
+    assert result["scheduled"] == [legacy.pk, approved.pk]
+    assert [item.args[0] for item in dispatch.call_args_list] == [legacy.pk, approved.pk]
+
+
+def test_all_configured_recovers_legacy_matching_backlog(source_factory, monkeypatch):
+    legacy = source_factory("legacy-backlog", due=False)
+    unmatched(legacy)
+    matching = Mock(return_value=[1])
+    dispatch = Mock()
+    monkeypatch.setattr("ingestion.tasks._dispatch_pending_matching", matching)
+    monkeypatch.setattr("ingestion.tasks.crawl_source_task.delay", dispatch)
+    output = StringIO()
+    call_command("run_site_crawls", "--all-configured", "--once", stdout=output)
+    assert json.loads(output.getvalue())["matching_scheduled"] == [legacy.pk]
+    matching.assert_called_once_with(legacy.pk)
+    dispatch.assert_not_called()
+
+
+def test_all_configured_empty_scope_stays_empty(monkeypatch):
+    schedule = Mock(return_value={"scheduled": [], "matching_scheduled": []})
+    monkeypatch.setattr(f"{COMMAND_MODULE}.crawl_due_sources", schedule)
+    output = StringIO()
+    call_command("run_site_crawls", "--all-configured", "--once", stdout=output)
+    schedule.assert_called_once_with(source_ids=[])
+    assert json.loads(output.getvalue())["eligible_sources"] == 0
+
+
 def test_once_reports_failure_without_connection_details(monkeypatch):
     schedule = Mock(side_effect=RuntimeError("password=SECRET retailer/body"))
     monkeypatch.setattr(f"{COMMAND_MODULE}.crawl_due_sources", schedule)

@@ -5,7 +5,8 @@ param(
     [switch]$NoDemoUser,
     [switch]$SkipTraining,
     [switch]$ForceDemoTraining,
-    [switch]$SkipAutoCrawl
+    [switch]$SkipAutoCrawl,
+    [switch]$SkipDiscovery
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,7 +71,8 @@ try {
     }
     Write-Host "Local site: http://127.0.0.1:$Port/"
     if (-not $SkipAutoCrawl) {
-        $crawlProcess = Start-Process -FilePath $pythonPath -ArgumentList @('-u', 'manage.py', 'auto_crawl') -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $projectRoot 'data\auto-crawl.log') -RedirectStandardError (Join-Path $projectRoot 'data\auto-crawl-errors.log')
+        $crawlArguments = if ($SkipDiscovery) { @('-u', 'manage.py', 'run_site_crawls', '--all-configured') } else { @('-u', 'manage.py', 'auto_crawl') }
+        $crawlProcess = Start-Process -FilePath $pythonPath -ArgumentList $crawlArguments -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $projectRoot 'data\auto-crawl.log') -RedirectStandardError (Join-Path $projectRoot 'data\auto-crawl-errors.log')
     }
     & $pythonPath manage.py runserver "127.0.0.1:$Port"
     if ($LASTEXITCODE -ne 0) { throw 'Development server exited with an error.' }

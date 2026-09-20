@@ -51,3 +51,4 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .login-page .errorlist{list-style:none;margin:0;padding:0}
 .footer-site-links{display:flex;flex-direction:column;gap:10px}
 @media(max-width:760px){.header-actions.has-staff-links{flex-basis:100%;margin-right:0;justify-content:flex-start;flex-wrap:wrap;gap:12px}}
+.detail-price .price-review-status{font-size:18px;line-height:1.9;color:var(--text);max-width:100%}

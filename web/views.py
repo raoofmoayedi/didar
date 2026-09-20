@@ -1,11 +1,13 @@
+from datetime import timedelta
 from functools import wraps
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import connection, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.http import Http404, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -62,10 +64,43 @@ def product_rows(product):
     return [(labels.get(key, key), value) for key, value in product.attributes.items()]
 
 
+def pending_replacement_products(products):
+    """Explain retired evidence without treating its replacement as a match."""
+    awaiting_review = SourceVariant.objects.filter(
+        page_id=OuterRef("page_id"),
+        external_id=OuterRef("external_id"),
+        revision__gt=OuterRef("revision"),
+        is_current=True,
+        product__isnull=True,
+        status="review",
+        reviews__status__in=["pending", "deferred"],
+        reviews__resolved_at__isnull=True,
+    )
+    return set(
+        SourceVariant.objects.filter(
+            product_id__in=[product.pk for product in products],
+            is_current=False,
+            product__is_active=True,
+            product__is_demo=False,
+            page__source__enabled=True,
+            page__source__store__is_active=True,
+            page__source__store__is_demo=False,
+        )
+        .filter(Exists(awaiting_review))
+        .values_list("product_id", flat=True)
+        .distinct()
+    )
+
+
 def decorate(products):
     sellers = catalog_sellers(products)
     summaries = catalog_price_summaries([p for p in products if not hasattr(p, "min_price")])
     availability = {}
+    fresh_observations = set()
+    pending_replacements = pending_replacement_products(products)
+    now = timezone.now()
+    oldest_observation = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
+    latest_observation = now + timedelta(minutes=5)
     source_links = {}
     offers_by_id = {}
     for offer in (
@@ -82,7 +117,17 @@ def decorate(products):
         .order_by("pk")
     ):
         product_id = offer.variant.product_id
-        availability.setdefault(product_id, set()).add(offer.availability)
+        # Old or future-dated observations cannot establish current stock.
+        # Keep them unknown so one fresh unavailable seller cannot turn the
+        # unverified state of another seller into an all-shops stock claim.
+        stock = (
+            offer.availability
+            if oldest_observation <= offer.last_seen_at <= latest_observation
+            else "unknown"
+        )
+        if oldest_observation <= offer.last_seen_at <= latest_observation:
+            fresh_observations.add(product_id)
+        availability.setdefault(product_id, set()).add(stock)
         offers_by_id[offer.pk] = offer
         if not offer.seller.is_demo:
             url = source_product_url(offer.variant.page)
@@ -108,11 +153,20 @@ def decorate(products):
         ]
         product.catalog_sellers = sellers.get(product.pk, [])
         product.other_store_count = max(0, len(product.catalog_sellers) - product.store_count)
+        product.empty_price_label = "قیمت به‌روز موجود نیست"
+        product.price_review_pending = False
         if availability.get(product.pk) and availability[product.pk] <= {
             "out_of_stock",
             "discontinued",
         }:
             product.empty_price_label = "ناموجود در فروشگاه‌های بررسی‌شده"
+        elif (
+            product.min_price is None
+            and product.pk not in fresh_observations
+            and product.pk in pending_replacements
+        ):
+            product.empty_price_label = "در انتظار بررسی مشخصات نسخهٔ جدید"
+            product.price_review_pending = True
     return products
 
 
@@ -288,6 +342,10 @@ def product_detail(request, pk):
         if alternative["min_price"] is not None:
             display_summary = alternative
             registration_unconfirmed = True
+    price_review_pending = False
+    if valid and display_summary["min_price"] is None:
+        decorate([product])
+        price_review_pending = product.price_review_pending
     other_registration_offers = []
     other_registration_stores = []
     if valid and requires_registration(product) and not filters.get("registration"):
@@ -331,6 +389,7 @@ def product_detail(request, pk):
             "display_summary": display_summary,
             "price_source": offer_source(headline_offer) if headline_offer else None,
             "registration_unconfirmed": registration_unconfirmed,
+            "price_review_pending": price_review_pending,
             "offers": offers,
             "other_registration_offers": other_registration_offers,
             "other_registration_stores": other_registration_stores,
