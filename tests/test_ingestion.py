@@ -146,18 +146,85 @@ def test_ambiguous_prices_are_rejected(amount, currency):
 
 
 @pytest.mark.parametrize(
-    ("value", "kind", "expected_kind"),
+    ("value", "kind", "expected"),
     [
-        ("100000", "installment", "installment"),
-        ("ماهی ۱۰۰٬۰۰۰ قسط", "cash", "installment"),
-        ("تماس بگیرید", "cash", "negotiable"),
-        ("123", "negotiable", "negotiable"),
-        (None, "cash", "unknown"),
-        ("0", "cash", "unknown"),
+        ("100000", "installment", (100000, "installment")),
+        ("ماهی ۱۰۰٬۰۰۰ قسط", "cash", (None, "installment")),
+        ("تماس بگیرید", "cash", (None, "negotiable")),
+        ("123", "negotiable", (None, "negotiable")),
+        (None, "cash", (None, "unknown")),
+        ("0", "cash", (None, "unknown")),
     ],
 )
-def test_no_installment_negotiable_or_missing_cash_price(value, kind, expected_kind):
-    assert price_terms(value, "IRT", kind) == (None, expected_kind)
+def test_payment_terms_are_not_promoted_to_cash(value, kind, expected):
+    assert price_terms(value, "IRT", kind) == expected
+
+
+@pytest.mark.parametrize("kind", ["unknown", "installment"])
+@pytest.mark.parametrize(
+    ("value", "currency", "expected"),
+    [
+        ("۱٬۲۳۴٬۵۶۰ ریال", "IRR", 123456),
+        ("۱۲۳٬۴۵۶ تومان", "IRT", 123456),
+        ("100000", None, None),
+        ("100000", "USD", None),
+        ("۱۲۳ ریال", "IRT", None),
+        ("125", "IRR", None),
+        ("12.5", "IRT", None),
+        ("1,23", "IRT", None),
+        ("-100", "IRT", None),
+        ("0", "IRT", None),
+        (None, "IRT", None),
+        (True, "IRT", None),
+        ("100000 per month", "IRT", None),
+        ("9223372036854775808", "IRT", None),
+    ],
+)
+def test_noncash_quotes_require_an_exact_positive_amount_and_explicit_currency(
+    value, currency, expected, kind
+):
+    assert price_terms(value, currency, kind) == (expected, kind)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", ["unknown", "installment"])
+def test_observed_noncash_amount_survives_without_entering_comparison_or_cash_history(
+    source, record, kind
+):
+    from catalog.services.pricing import eligible_offers, price_history, price_summary
+
+    record["variants"] = [record["variants"][0]]
+    record["variants"][0].update(price_kind=kind, condition="new")
+    observed_at = timezone.now() - timedelta(minutes=1)
+    variant = ingest_record(source, record, observed_at=observed_at)[0]
+    product = BaseProduct.objects.create(
+        category=variant.category,
+        title=variant.title,
+        brand=variant.brand,
+        model=variant.model,
+        attributes=variant.attributes,
+        identity_key=variant.identity_hash,
+    )
+    variant.product = product
+    variant.save(update_fields=["product"])
+    offer = variant.offers.get()
+    observation = offer.observations.get()
+    assert offer.price_toman == observation.price_toman == 50000000
+    assert offer.price_kind == observation.conditions["price_kind"] == kind
+    assert observation.observed_at == observed_at
+    assert not eligible_offers(product).exists()
+    assert price_summary(product)["min_price"] is None
+    assert list(price_history(product)) == []
+
+    record["variants"][0]["price_kind"] = "cash"
+    ingest_record(source, record, observed_at=observed_at + timedelta(seconds=1))
+    offer.refresh_from_db()
+    observation.refresh_from_db()
+    assert offer.price_kind == "cash" and offer.price_toman == 50000000
+    assert eligible_offers(product).get().pk == offer.pk
+    assert offer.observations.count() == 2
+    assert observation.conditions["price_kind"] == kind
+    assert observation.price_toman == 50000000
 
 
 @pytest.mark.django_db
@@ -263,7 +330,7 @@ def test_missing_price_is_kept_as_unknown_not_a_cash_offer(source, record):
     variants = ingest_record(source, record)
     assert variants[0].offers.get().price_toman is None
     assert variants[0].offers.get().price_kind == "unknown"
-    assert variants[1].offers.get().price_toman is None
+    assert variants[1].offers.get().price_toman == 52000000
     assert variants[1].offers.get().price_kind == "installment"
 
 

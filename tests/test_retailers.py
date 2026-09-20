@@ -217,7 +217,7 @@ def test_explicit_synthetic_cross_store_match_capacity_split_images_and_registra
     # cannot promote it to a comparable cash price.
     assert summary["store_count"] == 1 and summary["min_price"] == 106663000
     assert Offer.objects.filter(registration="unknown").count() == 3
-    assert Offer.objects.filter(price_kind="unknown", price_toman__isnull=True).count() == 2
+    assert Offer.objects.filter(price_kind="unknown", price_toman=105999000).count() == 2
 
 
 @pytest.mark.django_db
@@ -271,7 +271,7 @@ def test_missing_condition_stays_unknown_and_is_not_a_new_offer(adapter):
 
 
 @pytest.mark.django_db
-def test_farnaa_unverified_payment_mode_excludes_amount_but_preserves_raw_evidence():
+def test_farnaa_unverified_payment_mode_preserves_quote_but_excludes_cash_comparison():
     Category.objects.create(slug="phone", name="Phone")
     store = Store.objects.create(slug="farnaa", name="Farnaa")
     source = Source.objects.create(
@@ -289,7 +289,7 @@ def test_farnaa_unverified_payment_mode_excludes_amount_but_preserves_raw_eviden
     variant.refresh_from_db()
     offer = variant.offers.get()
     assert offer.condition == "new" and offer.availability == "in_stock"
-    assert offer.price_kind == "unknown" and offer.price_toman is None
+    assert offer.price_kind == "unknown" and offer.price_toman == 105999000
     assert price_summary(variant.product, registration="any")["min_price"] is None
     assert offer.observations.get().snapshot.raw_data["variants"][0]["price"] == 105999000
 
@@ -606,7 +606,7 @@ def test_complete_page_withdraws_missing_offer_but_partial_import_preserves_it(c
     assert (offer.availability == "discontinued") is complete
     assert variant.reviews.filter(status="pending").exists() is (not complete)
     first.refresh_from_db()
-    assert first.price_toman is None and first.availability == "in_stock"
+    assert first.price_toman == 105999000 and first.availability == "in_stock"
     assert first.conditions["price_kind"] == "unknown"
     # Preserve the raw observed amount even when its payment mode is unknown.
     assert first.snapshot.raw_data["variants"][0]["price"] == 105999000

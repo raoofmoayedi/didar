@@ -1,0 +1,13 @@
+{% load market %}
+<div class="table-scroll"><table class="offer-table observed-offer-table">
+  <thead><tr><th>فروشگاه و عنوان منبع</th><th>وضعیت ثبت‌شده</th><th>آخرین مشاهده</th><th>قیمت / ارسال</th><th>مشاهدهٔ پیشنهاد</th></tr></thead>
+  <tbody>{% for offer in offers %}
+    <tr>
+      <td><a class="store-name" href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a><small class="block source-quote-title" dir="auto">{{ offer.variant.title|default:offer.variant.page.title }}</small>{% if offer.seller.is_demo or offer.variant.page.source.store.is_demo or offer.variant.product.is_demo %}<span class="demo-badge inline">داده نمونه</span>{% endif %}</td>
+      <td>{% include 'web/observed_price_status.html' %}<small class="block">{{ offer.condition|display }}{% if offer.color %} · {{ offer.color }}{% endif %}</small><small class="block muted">{{ offer.warranty|default:'گارانتی اعلام نشده' }}</small></td>
+      <td><time datetime="{{ offer.last_seen_at|date:'c' }}">{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time></td>
+      <td class="offer-price"><strong>{{ offer.price_toman|money }}</strong><small> تومان</small><p>{% if offer.shipping_toman == None %}ارسال: اعلام نشده{% elif offer.shipping_toman == 0 %}ارسال رایگان{% else %}ارسال: {{ offer.shipping_toman|money }} تومان{% endif %}</p></td>
+      <td><a class="button secondary small" href="{% url 'offer' offer.pk %}">جزئیات پیشنهاد ←</a>{% with source_url=offer.variant.page|source_product_url %}{% if source_url and not offer.seller.is_demo and not offer.variant.page.source.store.is_demo and not offer.variant.product.is_demo %}<a class="source-product-link" href="{{ source_url }}" target="_blank" rel="noopener noreferrer">صفحهٔ فروشگاه ↗</a>{% endif %}{% endwith %}</td>
+    </tr>
+  {% endfor %}</tbody>
+</table></div>

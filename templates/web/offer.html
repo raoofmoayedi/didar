@@ -1,3 +1,27 @@
 {% extends 'web/base.html' %}{% load market %}
 {% block title %}جزئیات پیشنهاد {{ offer.display_seller }} · دیدار{% endblock %}
-{% block content %}<nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span><a href="{% url 'product' product.pk %}">{{ product.title }}</a><span>/</span><span>جزئیات پیشنهاد</span></nav><section class="panel section-panel"><div class="section-heading"><div><h1>پیشنهاد {{ offer.display_seller }}</h1>{% if offer.merchant_name and offer.merchant_name != offer.seller.name %}<p class="muted">عرضه در {{ offer.seller.name }}</p>{% endif %}<p>{{ product.title }}</p></div>{% if offer.seller.is_demo or product.is_demo %}<span class="demo-badge inline">داده نمونه</span>{% endif %}</div>{% if offer.seller.is_demo or product.is_demo %}<p class="demo-notice">این پیشنهاد صرفاً دادهٔ آزمایشی است. فروشگاه، نشانی منبع و قیمت برای نمایش عملکرد سامانه‌اند و خرید واقعی از این صفحه انجام نمی‌شود.</p>{% endif %}<div class="detail-columns"><div><dl class="spec-list"><div><dt>قیمت کالا</dt><dd>{{ offer.price_toman|money }} تومان</dd></div><div><dt>هزینهٔ ارسال</dt><dd>{% if offer.shipping_toman == None %}اعلام نشده{% else %}{{ offer.shipping_toman|money }} تومان{% endif %}</dd></div><div><dt>رنگ</dt><dd>{{ offer.color|default:'اعلام نشده' }}</dd></div><div><dt>وضعیت کالا</dt><dd>{{ offer.condition|display }}</dd></div><div><dt>موجودی</dt><dd>{{ offer.availability|display }}</dd></div><div><dt>گارانتی</dt><dd>{{ offer.warranty|default:'اعلام نشده' }}</dd></div><div><dt>رجیستری</dt><dd>{{ offer.registration|display }}</dd></div><div><dt>آخرین مشاهده</dt><dd>{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</dd></div></dl></div><div><h2>مشخصات محصول</h2><dl class="spec-list">{% for label,value in specs %}<div><dt>{{ label }}</dt><dd dir="auto">{{ value|spec_value }}</dd></div>{% endfor %}</dl><p class="help-text">نشانی منبع ثبت‌شده</p>{% with source_url=offer.variant.page|source_product_url %}{% if source_url %}<p class="source-url" dir="ltr"><a href="{{ source_url }}" target="_blank" rel="noopener noreferrer">{{ source_url }}</a></p>{% endif %}{% endwith %}</div></div><div class="inline-actions" style="margin-top:24px"><a class="button secondary" href="{% url 'product' product.pk %}">مقایسه با دیگر فروشگاه‌ها</a><a class="button secondary" href="{% url 'store' offer.seller.slug %}">صفحهٔ فروشگاه</a>{% if not offer.seller.is_demo and not product.is_demo %}<form method="post" action="{% url 'visit_offer' offer.pk %}">{% csrf_token %}<button class="button" type="submit">رفتن به فروشگاه ↗</button></form>{% endif %}</div></section>{% endblock %}
+{% block content %}
+<nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span>{% if product %}<a href="{% url 'product' product.pk %}">{{ product.title }}</a>{% else %}<a href="{% url 'store' offer.seller.slug %}">{{ offer.seller.name }}</a>{% endif %}<span>/</span><span>جزئیات پیشنهاد</span></nav>
+<section class="panel section-panel">
+  <div class="section-heading"><div><h1>پیشنهاد {{ offer.display_seller }}</h1>{% if offer.merchant_name and offer.merchant_name != offer.seller.name %}<p class="muted">عرضه در {{ offer.seller.name }}</p>{% endif %}<p dir="auto">{{ offer_title }}</p></div>{% if is_demo_offer %}<span class="demo-badge inline">داده نمونه</span>{% endif %}</div>
+  {% if is_demo_offer %}<p class="demo-notice">این پیشنهاد صرفاً دادهٔ آزمایشی است. فروشگاه، نشانی منبع و قیمت برای نمایش عملکرد سامانه‌اند و خرید واقعی از این صفحه انجام نمی‌شود.</p>{% endif %}
+  {% include 'web/observed_price_status.html' with offer=offer %}
+  <div class="detail-columns">
+    <div><dl class="spec-list">
+      <div><dt>آخرین قیمت ثبت‌شده</dt><dd>{{ offer.price_toman|money }} تومان</dd></div>
+      <div><dt>نوع قیمت</dt><dd>{{ offer.price_kind|display }}</dd></div>
+      <div><dt>هزینهٔ ارسال</dt><dd>{% if offer.shipping_toman == None %}اعلام نشده{% else %}{{ offer.shipping_toman|money }} تومان{% endif %}</dd></div>
+      <div><dt>رنگ</dt><dd>{{ offer.color|default:'اعلام نشده' }}</dd></div>
+      <div><dt>وضعیت کالا</dt><dd>{{ offer.condition|display }}</dd></div>
+      <div><dt>موجودی هنگام مشاهده</dt><dd>{{ offer.availability|display }}</dd></div>
+      <div><dt>گارانتی</dt><dd>{{ offer.warranty|default:'اعلام نشده' }}</dd></div>
+      <div><dt>رجیستری</dt><dd>{{ offer.registration|display }}</dd></div>
+      <div><dt>آخرین مشاهده</dt><dd>{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</dd></div>
+    </dl></div>
+    <div><h2>مشخصات ثبت‌شده از فروشگاه</h2><dl class="spec-list">{% for label,value in specs %}<div><dt>{{ label }}</dt><dd dir="auto">{{ value|spec_value }}</dd></div>{% empty %}<div><dt>مشخصات فنی</dt><dd>اعلام نشده</dd></div>{% endfor %}</dl>
+      {% if source_url %}<p class="help-text">نشانی منبع ثبت‌شده</p><p class="source-url" dir="ltr"><a href="{{ source_url }}" target="_blank" rel="noopener noreferrer">{{ source_url }}</a></p>{% endif %}
+    </div>
+  </div>
+  <div class="inline-actions" style="margin-top:24px">{% if product %}<a class="button secondary" href="{% url 'product' product.pk %}">مقایسه با دیگر فروشگاه‌ها</a>{% endif %}<a class="button secondary" href="{% url 'store' offer.seller.slug %}">صفحهٔ فروشگاه</a>{% if source_url %}<form method="post" action="{% url 'visit_offer' offer.pk %}">{% csrf_token %}<button class="button" type="submit">رفتن به فروشگاه ↗</button></form>{% endif %}</div>
+</section>
+{% endblock %}

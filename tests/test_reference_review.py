@@ -262,7 +262,7 @@ def test_numeric_price_without_payment_mode_proof_does_not_become_cash(source_fa
     }
     variant = ingest(source_factory("first"), record)[0]
     offer = build_reference_report(plan(variant))["cases"][0]["variants"][0]["offers"][0]
-    assert offer["terms"]["price_toman"] is None and offer["terms"]["price_kind"] == "unknown"
+    assert offer["terms"]["price_toman"] == 1000000 and offer["terms"]["price_kind"] == "unknown"
     assert offer["raw_numeric_toman"] == 1000000
     assert offer["evidence_status"]["price_kind"] == "unverified"
     assert not offer["stored_terms_eligible"] and not offer["evidence_complete"]

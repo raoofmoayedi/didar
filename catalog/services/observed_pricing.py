@@ -1,0 +1,201 @@
+"""Read recorded merchant prices without changing verified comparison policy.
+
+Quotes are observations, not an assertion of current stock or a confirmed match.
+An unlinked current source item can be associated provisionally only with its
+latest prior linked revision, and only without known identity contradictions.
+No approval state is consulted and no product links or stored data are changed.
+"""
+
+from datetime import timedelta
+
+from django.conf import settings
+from django.db.models import Exists, OuterRef, Q, Subquery
+from django.utils import timezone
+
+from catalog.models import Category, MatchLabel, Offer, SourceVariant
+from catalog.profiles import (
+    UNKNOWN,
+    authenticity_attributes,
+    identity_conflicts,
+    normalize_attributes,
+    normalize_brand,
+    normalize_text,
+)
+from catalog.services.visibility import compatible_authenticity, live_data
+
+
+def public_observed_offers(*, now=None):
+    """Return visible current positive observations, including unlinked items.
+
+    Old, unavailable, noncash and unreviewed records remain inspectable. Future
+    timestamps beyond the existing five-minute tolerance are not observations
+    we can reliably present. Unlinked rows carry no claim about a BaseProduct.
+    """
+    now = now or timezone.now()
+    product_visible = Q(variant__product__isnull=True) | (
+        Q(variant__product__is_active=True)
+        & live_data("variant__product__")
+        & compatible_authenticity()
+    )
+    return Offer.objects.filter(
+        live_data("seller__", "variant__page__source__store__"),
+        product_visible,
+        variant__is_current=True,
+        variant__page__source__enabled=True,
+        variant__page__source__store__is_active=True,
+        seller__is_active=True,
+        price_toman__gt=0,
+        last_seen_at__lte=now + timedelta(minutes=5),
+    ).select_related(
+        "seller",
+        "variant__category",
+        "variant__page__source__store",
+        "variant__product__category",
+    )
+
+
+def _compatible_lineage(variant, product, category_slug):
+    if variant.category_id != product.category_id:
+        return False
+    try:
+        left = normalize_attributes(category_slug, variant.attributes)
+        right = normalize_attributes(category_slug, product.attributes)
+        if left.get("identity_conflicts") or right.get("identity_conflicts"):
+            return False
+        left = authenticity_attributes(left, variant.title, variant.model, variant.page.title)
+        right = authenticity_attributes(right, product.title, product.model)
+        if identity_conflicts(category_slug, left, right):
+            return False
+        for field, normalize in (("brand", normalize_brand), ("model", normalize_text)):
+            current = normalize(getattr(variant, field))
+            previous = normalize(getattr(product, field))
+            if current not in UNKNOWN and previous not in UNKNOWN and current != previous:
+                return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def _registration_required(product, category_slug):
+    return category_slug == "phone" or (
+        category_slug == "tablet"
+        and normalize_text(product.attributes.get("connectivity"))
+        not in {"wifi", "wi-fi", "wi fi", "wifi only", "وای فای"}
+    )
+
+
+def observed_price_quotes(products, *, color="", condition="", registration=None, now=None):
+    """Return ``{product_id: [Offer, ...]}`` with observation metadata.
+
+    Filters are explicit: omitted condition/registration do not hide observed
+    prices. Offers gain observed_product_id, match_confirmed, is_provisional,
+    is_fresh, is_stale and comparison_eligible. Lists are ordered by amount/id;
+    use observed_price_summary(...)["preferred_offer"] for an honest headline.
+    """
+    products = list(products)
+    result = {product.pk: [] for product in products}
+    visible = {
+        product.pk: product
+        for product in products
+        if product.is_active and (settings.CATALOG_DEMO_ENABLED or not product.is_demo)
+    }
+    if not visible:
+        return result
+    now = now or timezone.now()
+    oldest = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
+    category_slugs = dict(
+        Category.objects.filter(
+            pk__in={product.category_id for product in visible.values()}
+        ).values_list("pk", "slug")
+    )
+    prior_assignment = SourceVariant.objects.filter(
+        page_id=OuterRef("variant__page_id"),
+        external_id=OuterRef("variant__external_id"),
+        revision__lt=OuterRef("variant__revision"),
+        is_current=False,
+        product__isnull=False,
+    ).order_by("-revision", "-pk")
+    offers = (
+        public_observed_offers(now=now)
+        .annotate(_observed_previous_product_id=Subquery(prior_assignment.values("product_id")[:1]))
+        .annotate(
+            _observed_pair_rejected=Exists(
+                MatchLabel.objects.filter(
+                    variant_id=OuterRef("variant_id"),
+                    product_id=OuterRef("_observed_previous_product_id"),
+                    label="different",
+                    is_active=True,
+                )
+            )
+        )
+        .filter(
+            Q(variant__product_id__in=visible)
+            | Q(
+                variant__product__isnull=True,
+                _observed_previous_product_id__in=visible,
+                _observed_pair_rejected=False,
+            )
+        )
+    )
+    for field, raw_value in (
+        ("color", color),
+        ("condition", condition),
+        ("registration", registration),
+    ):
+        value = normalize_text(raw_value)
+        if value and not (field == "registration" and value == "any"):
+            offers = offers.filter(**{field: value})
+    for offer in offers.order_by("price_toman", "pk"):
+        variant = offer.variant
+        confirmed = variant.product_id is not None
+        product_id = variant.product_id if confirmed else offer._observed_previous_product_id
+        product = visible[product_id]
+        category_slug = category_slugs[product.category_id]
+        if not confirmed and not _compatible_lineage(variant, product, category_slug):
+            continue
+        offer.observed_product_id = product_id
+        offer.match_confirmed = confirmed
+        offer.is_provisional = not confirmed
+        offer.is_fresh = offer.last_seen_at >= oldest
+        offer.is_stale = not offer.is_fresh
+        offer.comparison_eligible = bool(
+            confirmed
+            and offer.is_fresh
+            and offer.availability == "in_stock"
+            and offer.price_kind == "cash"
+            and offer.condition == "new"
+            and (
+                not _registration_required(product, category_slug)
+                or offer.registration == "registered"
+            )
+        )
+        result[product_id].append(offer)
+    return result
+
+
+def observed_price_summary(offers):
+    """Summarize observed amounts separately from verified comparable prices."""
+    offers = sorted(offers, key=lambda offer: (offer.price_toman, offer.pk))
+
+    def preference(offer):
+        current_cash = (
+            offer.is_fresh
+            and offer.availability == "in_stock"
+            and offer.price_kind == "cash"
+            and offer.condition == "new"
+        )
+        return (0 if current_cash else 1 if offer.is_fresh else 2, offer.price_toman, offer.pk)
+
+    minimum = offers[0] if offers else None
+    preferred = min(offers, key=preference) if offers else None
+    return {
+        "min_price": minimum.price_toman if minimum else None,
+        "max_price": offers[-1].price_toman if offers else None,
+        "offer_count": len(offers),
+        "store_count": len({(offer.seller_id, offer.display_seller) for offer in offers}),
+        "site_count": len({offer.seller_id for offer in offers}),
+        "offer_id": minimum.pk if minimum else None,
+        "offers": offers,
+        "min_offer": minimum,
+        "preferred_offer": preferred,
+    }

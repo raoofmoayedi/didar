@@ -1,0 +1,9 @@
+{% load market %}
+<span class="observed-price-status">
+  {% if not offer.match_confirmed %}<span>تطبیق مشخصات بررسی نشده</span>{% endif %}
+  {% if offer.is_stale %}<span>آخرین قیمت ثبت‌شده؛ نیازمند به‌روزرسانی</span>{% endif %}
+  <span>موجودی هنگام دریافت: {{ offer.availability|display }}</span>
+  {% if offer.price_kind == 'installment' %}<span>مبلغ اعلام‌شدهٔ اقساط؛ قیمت کل نقدی تأیید نشده</span>{% elif offer.price_kind != 'cash' %}<span>نوع قیمت: {{ offer.price_kind|display }}</span>{% endif %}
+  {% if offer.condition != 'new' %}<span>وضعیت کالا: {{ offer.condition|display }}</span>{% endif %}
+  {% if offer.registration != 'not_applicable' %}<span>رجیستری: {{ offer.registration|display }}</span>{% endif %}
+</span>

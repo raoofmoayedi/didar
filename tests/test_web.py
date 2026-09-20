@@ -727,7 +727,7 @@ def test_source_link_belongs_to_the_displayed_price_and_registration(
     assert detail.context["display_summary"]["min_price"] == amount
 
 
-def test_source_link_is_available_for_unavailable_product_but_has_no_price_claim(client, market):
+def test_unavailable_product_shows_observed_price_and_source_without_comparison_claim(client, market):
     market["product"].is_demo = market["store"].is_demo = False
     market["product"].save()
     market["store"].save()
@@ -737,8 +737,13 @@ def test_source_link_is_available_for_unavailable_product_but_has_no_price_claim
     market["offer"].save()
     response = client.get(reverse("category", args=["phone"]))
     item = list(response.context["page_obj"])[0]
-    assert item.min_price is None and item.price_source is None
-    assert item.source_links == [{"url": "https://store.example/p1", "name": market["store"].name}]
+    assert item.min_price is None and item.store_count == 0
+    assert item.display_price == market["offer"].price_toman and item.price_is_observed
+    assert item.display_offer.availability == "out_of_stock"
+    assert item.price_source["url"] == "https://store.example/p1"
+    assert item.price_source["checked_at"] == market["offer"].last_seen_at
+    assert item.source_links == []
+    assert "موجودی هنگام دریافت: ناموجود" in response.content.decode()
     assert 'href="https://store.example/p1"' in response.content.decode()
 
 

@@ -64,7 +64,23 @@ def parse_money(value, currency):
     return int(amount)
 
 
+def _quoted_amount(value, currency):
+    """Keep only an explicit numeric quote; never infer a cash total from text."""
+    try:
+        amount = parse_money(value, currency)
+    except RecordError:
+        # Noncash text (e.g. "monthly installments") may describe terms rather
+        # than an amount. It must not prevent retaining the rest of the record.
+        return None
+    return amount if amount and amount > 0 else None
+
+
 def price_terms(value, currency, price_kind="cash"):
+    """Preserve source quotes without promoting unknown/noncash terms to cash.
+
+    An installment amount is the quoted amount, not an inferred full purchase
+    price. Consumers must retain ``price_kind`` when displaying or comparing it.
+    """
     text = str(value or "").strip().lower()
     kind = str(price_kind or "unknown").strip().lower()
     if kind in {"نقد", "نقدی"}:
@@ -72,13 +88,13 @@ def price_terms(value, currency, price_kind="cash"):
     if kind in {"installment", "instalment", "قسطی", "اقساطی"} or any(
         word in text for word in ("installment", "instalment", "قسط", "اقساط")
     ):
-        return None, "installment"
+        return _quoted_amount(value, currency), "installment"
     if kind in {"negotiable", "توافقی", "call"} or any(
         word in text for word in ("تماس", "توافق", "negotiable", "call")
     ):
         return None, "negotiable"
     if kind != "cash":
-        return None, "unknown"
+        return _quoted_amount(value, currency), "unknown"
     amount = parse_money(value, currency)
     if not amount:
         return None, "unknown"

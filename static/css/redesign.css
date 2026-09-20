@@ -52,3 +52,7 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .footer-site-links{display:flex;flex-direction:column;gap:10px}
 @media(max-width:760px){.header-actions.has-staff-links{flex-basis:100%;margin-right:0;justify-content:flex-start;flex-wrap:wrap;gap:12px}}
 .detail-price .price-review-status{font-size:18px;line-height:1.9;color:var(--text);max-width:100%}
+.observed-price-status{display:flex;flex-direction:column;gap:3px;margin-top:8px;font-size:12px;line-height:1.8;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
+.detail-price .observed-price-status{font-size:13px}
+.source-quote-title{max-width:290px;min-width:160px;margin-top:8px;line-height:1.8;overflow-wrap:anywhere}
+.observed-prices{margin-top:24px}

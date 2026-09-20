@@ -22,6 +22,7 @@ LABELS = {
     "not_applicable": "—",
     "in_stock": "موجود",
     "out_of_stock": "ناموجود",
+    "discontinued": "توقف عرضه",
     "unknown": "نامشخص",
     "cash": "نقدی",
     "installment": "اقساطی",

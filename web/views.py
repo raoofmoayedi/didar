@@ -31,6 +31,8 @@ from catalog.models import (
     Store,
 )
 from catalog.profiles import PROFILES, normalize_brand
+from catalog.services.observed_pricing import observed_price_quotes, observed_price_summary
+from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import (
     catalog_price_summaries,
     catalog_sellers,
@@ -93,8 +95,10 @@ def pending_replacement_products(products):
 
 
 def decorate(products):
+    products = list(products)
     sellers = catalog_sellers(products)
     summaries = catalog_price_summaries([p for p in products if not hasattr(p, "min_price")])
+    quotes = observed_price_quotes([p for p in products if not hasattr(p, "observed_quotes")])
     availability = {}
     fresh_observations = set()
     pending_replacements = pending_replacement_products(products)
@@ -143,9 +147,16 @@ def decorate(products):
             product.price_offer_id = summary.get("offer_id")
             product.store_count = summary["store_count"]
             product.registration_unconfirmed = summary.get("registration_unconfirmed", False)
+        attach_price_display(
+            product, getattr(product, "observed_quotes", quotes.get(product.pk, []))
+        )
         product.spec_preview = product_rows(product)[:3]
-        offer = offers_by_id.get(getattr(product, "price_offer_id", None))
+        offer = product.display_offer or offers_by_id.get(getattr(product, "price_offer_id", None))
         product.price_source = offer_source(offer) if offer else None
+        for quote in product.observed_quotes:
+            source = offer_source(quote)
+            if source:
+                source_links.setdefault(product.pk, {})[source["url"]] = source
         product.source_links = [
             link
             for link in source_links.get(product.pk, {}).values()
@@ -196,7 +207,7 @@ def home(request):
     )
     featured = {}
     for product in sorted(
-        search_products(sort="popular"), key=lambda p: (p.is_demo, p.min_price is None)
+        search_products(sort="popular"), key=lambda p: (p.is_demo, p.display_price is None)
     ):
         featured.setdefault(product.category_id, product)
     products = decorate(
@@ -358,10 +369,19 @@ def product_detail(request, pk):
     if hasattr(offers, "select_related"):
         offers = offers.select_related("seller", "variant__page__source")
     headline_offer = display_summary["offers"].first() if valid else None
+    # Only explicit filters constrain source quotes; implicit comparison
+    # defaults must not hide an unknown condition or registration.
+    quote_filters = {key: filters[key] for key in filters if request.GET.get(key)}
+    quotes = observed_price_quotes([product], **quote_filters).get(product.pk, []) if valid else []
+    observed_summary = observed_price_summary(quotes)
+    observed_headline = observed_summary.get("preferred_offer") if headline_offer is None else None
+    shown_ids = {offer.pk for offer in offers} | {offer.pk for offer in other_registration_offers}
+    observed_offers = [offer for offer in quotes if offer.pk not in shown_ids]
+    headline_offer = headline_offer or observed_headline
     history = price_history(product, **filters) if valid else []
     if valid:
         record_interaction(request, product, "view")
-    colors = (
+    colors = list(
         Offer.objects.filter(
             live_offers(),
             compatible_authenticity(),
@@ -372,6 +392,7 @@ def product_detail(request, pk):
         .values_list("color", flat=True)
         .distinct()
     )
+    colors = sorted(set(colors) | {offer.color for offer in quotes if offer.color})
     siblings = BaseProduct.objects.filter(
         live_data(), is_active=True, category=product.category
     ).exclude(pk=product.pk)
@@ -390,6 +411,9 @@ def product_detail(request, pk):
             "price_source": offer_source(headline_offer) if headline_offer else None,
             "registration_unconfirmed": registration_unconfirmed,
             "price_review_pending": price_review_pending,
+            "observed_headline": observed_headline,
+            "observed_summary": observed_summary,
+            "observed_offers": observed_offers,
             "offers": offers,
             "other_registration_offers": other_registration_offers,
             "other_registration_stores": other_registration_stores,
@@ -459,6 +483,8 @@ def compare(request):
 
 @require_GET
 def store_detail(request, slug):
+    from catalog.services.observed_pricing import public_observed_offers
+
     store = get_object_or_404(Store.objects.filter(live_data()), slug=slug, is_active=True)
     products = (
         BaseProduct.objects.filter(
@@ -482,12 +508,29 @@ def store_detail(request, slug):
         .order_by("page__title")
         .distinct()
     )
+    observed_offers = (
+        public_observed_offers()
+        .filter(Q(seller=store) | Q(variant__page__source__store=store))
+        .order_by("-last_seen_at", "pk")
+    )
+    offer_page = Paginator(observed_offers, 24).get_page(request.GET.get("offer_page"))
+    stale_before = timezone.now() - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
+    for offer in offer_page:
+        offer.is_stale = offer.last_seen_at < stale_before
+        offer.match_confirmed = bool(offer.variant.product_id)
+        offer.is_demo_offer = (
+            offer.seller.is_demo
+            or offer.variant.page.source.store.is_demo
+            or bool(offer.variant.product_id and offer.variant.product.is_demo)
+        )
+        offer.source_url = "" if offer.is_demo_offer else source_product_url(offer.variant.page)
     return render(
         request,
         "web/store.html",
         {
             "store": store,
             "page_obj": page,
+            "offer_page_obj": offer_page,
             "report_form": ReportForm(initial={"store": store.pk}),
             "pending_products": pending_products[:12],
             "pending_count": pending_products.count(),
@@ -509,20 +552,15 @@ def submit_report(request):
 
 @require_POST
 def visit_offer(request, pk):
+    from catalog.services.observed_pricing import public_observed_offers
     from ingestion.http import CrawlError, validate_source_url
 
-    offer = get_object_or_404(
-        Offer.objects.filter(live_offers(), compatible_authenticity()).select_related(
-            "variant__page__source", "variant__product", "seller"
-        ),
-        pk=pk,
-        variant__is_current=True,
-        variant__page__source__enabled=True,
-        variant__page__source__store__is_active=True,
-        variant__product__is_active=True,
-        seller__is_active=True,
-    )
-    if offer.seller.is_demo or offer.variant.product.is_demo:
+    offer = get_object_or_404(public_observed_offers(), pk=pk)
+    if (
+        offer.seller.is_demo
+        or offer.variant.page.source.store.is_demo
+        or (offer.variant.product_id and offer.variant.product.is_demo)
+    ):
         return redirect("offer", pk=offer.pk)
     url = safe_http_url(offer.variant.page.url)
     if not url:
@@ -531,30 +569,46 @@ def visit_offer(request, pk):
         validate_source_url(offer.variant.page.source, url, resolve=False)
     except CrawlError as exc:
         raise Http404("نشانی پیشنهاد با منبع فروشگاه مطابقت ندارد.") from exc
-    record_interaction(request, offer.variant.product, "click")
+    if offer.variant.product_id:
+        record_interaction(request, offer.variant.product, "click")
     return HttpResponseRedirect(url)
 
 
 @require_GET
 def offer_detail(request, pk):
-    offer = get_object_or_404(
-        Offer.objects.filter(live_offers(), compatible_authenticity()).select_related(
-            "seller", "variant__page", "variant__product__category"
-        ),
-        pk=pk,
-        variant__is_current=True,
-        variant__page__source__enabled=True,
-        variant__page__source__store__is_active=True,
-        variant__product__is_active=True,
-        seller__is_active=True,
+    from catalog.services.observed_pricing import public_observed_offers
+
+    offer = get_object_or_404(public_observed_offers(), pk=pk)
+    variant = offer.variant
+    attributes = variant.attributes if isinstance(variant.attributes, dict) else {}
+    labels = PROFILES.get(variant.category.slug, {}).get("labels", {})
+    specs = [
+        (label, value)
+        for label, value in (("برند", variant.brand), ("مدل", variant.model))
+        if value
+    ]
+    # Extraction provenance and conflict structures belong to the review desk,
+    # not the shopper's technical specification table.
+    specs.extend((labels[key], value) for key, value in attributes.items() if key in labels)
+    offer.is_stale = offer.last_seen_at < timezone.now() - timedelta(
+        hours=settings.PRICE_MAX_AGE_HOURS
+    )
+    offer.match_confirmed = bool(variant.product_id)
+    is_demo_offer = (
+        offer.seller.is_demo
+        or variant.page.source.store.is_demo
+        or bool(variant.product_id and variant.product.is_demo)
     )
     return render(
         request,
         "web/offer.html",
         {
             "offer": offer,
-            "product": offer.variant.product,
-            "specs": product_rows(offer.variant.product),
+            "product": variant.product,
+            "offer_title": variant.title or variant.page.title,
+            "specs": specs,
+            "is_demo_offer": is_demo_offer,
+            "source_url": "" if is_demo_offer else source_product_url(variant.page),
         },
     )
 
@@ -670,8 +724,9 @@ def resolve_report(request, pk):
     return redirect("operations")
 
 
-def serialize_product(product):
-    decorate([product])
+def serialize_product(product, *, prepared=False):
+    if not prepared:
+        decorate([product])
     return {
         "id": product.pk,
         "title": product.title,
@@ -679,11 +734,47 @@ def serialize_product(product):
         "model": product.model,
         "category": product.category.slug,
         "min_price": product.min_price,
+        "display_price": product.display_price,
+        "display_price_kind": "observed" if product.price_is_observed else "comparable",
+        "display_offer": serialize_observed_offer(product.display_offer)
+        if product.display_offer
+        else None,
+        "observed_offer_count": product.observed_summary["offer_count"],
+        "observed_store_count": product.observed_summary["store_count"],
         "registration_unconfirmed": getattr(product, "registration_unconfirmed", False),
         "store_count": product.store_count,
         "is_demo": product.is_demo,
         "image_url": safe_http_url(product.image_url),
         "url": reverse("product", args=[product.pk]),
+    }
+
+
+def serialize_observed_offer(offer):
+    return {
+        "id": offer.pk,
+        "store": offer.display_seller,
+        "platform": offer.seller.name,
+        "store_slug": offer.seller.slug,
+        "source_title": offer.variant.title,
+        "source_url": source_product_url(offer.variant.page),
+        "url": reverse("offer", args=[offer.pk]),
+        "price": offer.price_toman,
+        "currency": "IRT",
+        "shipping": offer.shipping_toman,
+        "color": offer.color,
+        "condition": offer.condition,
+        "registration": offer.registration,
+        "price_kind": offer.price_kind,
+        "availability": offer.availability,
+        "last_seen_at": offer.last_seen_at.isoformat(),
+        "match_confirmed": offer.match_confirmed,
+        "is_stale": offer.is_stale,
+        "default_comparison_eligible": offer.comparison_eligible,
+        "is_demo": bool(
+            offer.seller.is_demo
+            or offer.variant.page.source.store.is_demo
+            or (offer.variant.product and offer.variant.product.is_demo)
+        ),
     }
 
 
@@ -694,12 +785,13 @@ def api_search(request):
         return JsonResponse(
             {"error": "invalid_filters", "details": form.errors.get_json_data()}, status=400
         )
+    items = decorate(list(page))
     return JsonResponse(
         {
             "count": len(products),
             "page": page.number,
             "pages": page.paginator.num_pages,
-            "results": [serialize_product(product) for product in page],
+            "results": [serialize_product(product, prepared=True) for product in items],
         },
         json_dumps_params={"ensure_ascii": False},
     )
@@ -726,6 +818,17 @@ def api_product(request, pk):
     data["min_price"] = summary["min_price"]
     data["registration_unconfirmed"] = False
     data["store_count"] = summary["store_count"]
+    quote_filters = {key: filters[key] for key in filters if request.GET.get(key)}
+    quotes = observed_price_quotes([product], **quote_filters).get(product.pk, [])
+    observed = observed_price_summary(quotes)
+    headline = next((offer for offer in quotes if offer.pk == summary["offer_id"]), None)
+    headline = headline or observed.get("preferred_offer")
+    data["display_price"] = headline.price_toman if headline else None
+    data["display_price_kind"] = "comparable" if summary["min_price"] is not None else "observed"
+    data["display_offer"] = serialize_observed_offer(headline) if headline else None
+    data["observed_offer_count"] = observed["offer_count"]
+    data["observed_store_count"] = observed["store_count"]
+    data["observed_offers"] = [serialize_observed_offer(offer) for offer in quotes]
     data["attributes"] = product.attributes
     data["description"] = product.description
     data["offers"] = [

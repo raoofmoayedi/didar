@@ -16,6 +16,7 @@ from catalog.models import (
     SourceVariant,
     Store,
 )
+from web.templatetags.market import money
 from web.views import decorate, pending_replacement_products
 
 pytestmark = pytest.mark.django_db
@@ -85,7 +86,14 @@ def test_stock_claim_requires_recent_nonfuture_observation(
     item = list(response.context["page_obj"])[0]
     assert item.min_price is None
     assert item.empty_price_label == expected
-    assert expected in response.content.decode()
+    if offset_minutes <= 5:
+        assert item.display_price == offer.price_toman
+        assert money(offer.price_toman) in response.content.decode()
+        assert item.display_offer.is_stale == (offset_minutes < -360)
+        assert "موجودی هنگام دریافت" in response.content.decode()
+    else:
+        assert item.display_price is None
+        assert expected in response.content.decode()
     if expected == UNVERIFIED:
         assert UNAVAILABLE not in response.content.decode()
     offer.refresh_from_db()
@@ -187,7 +195,7 @@ def replacement_review(stock_market):
 
 
 @pytest.mark.parametrize("review_status", ["pending", "deferred"])
-def test_retired_same_source_item_explains_pending_new_revision_without_price(
+def test_retired_same_source_item_shows_price_without_review_approval(
     client, replacement_review, review_status
 ):
     product, previous, replacement, review, _ = replacement_review
@@ -196,9 +204,13 @@ def test_retired_same_source_item_explains_pending_new_revision_without_price(
     response = client.get(reverse("category", args=[product.category.slug]))
     item = list(response.context["page_obj"])[0]
     assert item.empty_price_label == REPLACEMENT_REVIEW
-    assert REPLACEMENT_REVIEW in response.content.decode()
+    assert REPLACEMENT_REVIEW not in response.content.decode()
+    assert "تطبیق مشخصات بررسی نشده" in response.content.decode()
+    assert money(19_000_000) in response.content.decode()
     assert review.reason not in response.content.decode()
-    assert item.min_price is None and item.store_count == 0 and item.price_source is None
+    assert item.min_price is None and item.store_count == 0
+    assert item.display_price == 19_000_000 and item.display_store_count == 1
+    assert item.price_source["url"] == replacement.page.url
     assert item.source_links == []
     replacement.refresh_from_db()
     previous.refresh_from_db()
@@ -327,16 +339,73 @@ def test_product_detail_explains_only_its_own_pending_replacement(
     response = client.get(reverse("product", args=[product.pk]))
     assert response.status_code == 200
     assert response.context["price_review_pending"] == same_item
-    assert (REPLACEMENT_REVIEW in response.content.decode()) == same_item
+    assert REPLACEMENT_REVIEW not in response.content.decode()
     if same_item:
-        assert (
-            "مشخصات تازهٔ دریافت‌شده از فروشگاه هنوز برای مقایسه تأیید نشده است."
-            in response.content.decode()
-        )
+        assert "تطبیق مشخصات بررسی نشده" in response.content.decode()
+        assert money(19_000_000) in response.content.decode()
+        assert response.context["observed_headline"].price_toman == 19_000_000
+        assert response.context["price_source"]["url"] == replacement.page.url
+    else:
+        assert response.context["observed_headline"] is None
+        assert response.context["price_source"] is None
     assert response.context["summary"]["min_price"] is None
     assert response.context["display_summary"]["min_price"] is None
     assert list(response.context["offers"]) == []
-    assert response.context["price_source"] is None
+
+
+def test_source_price_is_available_in_search_filters_and_api(client, replacement_review):
+    product, _, replacement, review, _ = replacement_review
+    review.delete()
+    replacement.status = "unmatched"
+    replacement.save(update_fields=["status"])
+    response = client.get(reverse("search"), {"max_price": 19_000_000, "sort": "price_asc"})
+    items = list(response.context["page_obj"])
+    assert [item.pk for item in items] == [product.pk]
+    assert items[0].display_price == 19_000_000 and items[0].min_price is None
+    assert client.get(reverse("search"), {"max_price": 18_000_000}).context["result_count"] == 0
+    data = client.get(reverse("api_product", args=[product.pk])).json()
+    assert data["min_price"] is None and data["offers"] == []
+    assert data["display_price"] == 19_000_000
+    assert data["display_price_kind"] == "observed"
+    assert data["observed_offers"][0]["match_confirmed"] is False
+    assert data["observed_offers"][0]["source_url"] == replacement.page.url
+    result = client.get(reverse("api_search"), {"max_price": 19_000_000}).json()["results"][0]
+    assert result["display_price"] == 19_000_000 and result["min_price"] is None
+    filtered = client.get(reverse("api_product", args=[product.pk]), {"color": "white"}).json()
+    assert filtered["display_price"] is None and filtered["observed_offers"] == []
+    replacement.refresh_from_db()
+    assert replacement.product_id is None
+
+
+def test_observed_price_does_not_override_verified_comparison(client, replacement_review):
+    product, previous, _, _, now = replacement_review
+    confirmed = SourceVariant.objects.create(
+        page=previous.page,
+        external_id="confirmed",
+        category=product.category,
+        title=product.title,
+        brand=product.brand,
+        model=product.model,
+        attributes=product.attributes,
+        product=product,
+        status="matched",
+        identity_hash="confirmed",
+    )
+    offer = Offer.objects.create(
+        variant=confirmed,
+        seller=previous.page.source.store,
+        price_toman=21_000_000,
+        registration="registered",
+        availability="in_stock",
+        last_seen_at=now,
+    )
+    response = client.get(reverse("product", args=[product.pk]))
+    assert response.context["display_summary"]["min_price"] == 21_000_000
+    assert response.context["observed_headline"] is None
+    assert [row.pk for row in response.context["offers"]] == [offer.pk]
+    assert [row.price_toman for row in response.context["observed_offers"]] == [19_000_000]
+    assert money(19_000_000) in response.content.decode()
+    assert money(21_000_000) in response.content.decode()
 
 
 def test_detail_filter_mismatch_is_not_reported_as_pending_revision(client, replacement_review):

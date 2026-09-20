@@ -19,6 +19,8 @@ from catalog.profiles import (
     normalize_brand,
     normalize_text,
 )
+from catalog.services.observed_pricing import observed_price_quotes
+from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
 from catalog.services.visibility import live_data
 
@@ -156,6 +158,10 @@ def search_products(
         products,
         **{key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)},
     )
+    quotes = observed_price_quotes(
+        products,
+        **{key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)},
+    )
     for i, product in enumerate(products):
         haystack = normalize_text(
             f"{product.title} {product.brand} {product.model} {product.category.name}"
@@ -176,20 +182,21 @@ def search_products(
         product.price_offer_id = summary.get("offer_id")
         product.store_count = summary["store_count"]
         product.registration_unconfirmed = summary.get("registration_unconfirmed", False)
+        attach_price_display(product, quotes.get(product.pk, []))
         product.rank = score
         if min_price not in (None, "") and (
-            product.min_price is None or product.min_price < int(min_price)
+            product.display_price is None or product.display_price < int(min_price)
         ):
             continue
         if max_price not in (None, "") and (
-            product.min_price is None or product.min_price > int(max_price)
+            product.display_price is None or product.display_price > int(max_price)
         ):
             continue
         result.append(product)
     if sort == "price_asc":
-        result.sort(key=lambda p: (p.min_price is None, p.min_price or 0))
+        result.sort(key=lambda p: (p.display_price is None, p.display_price or 0))
     elif sort == "price_desc":
-        result.sort(key=lambda p: (p.min_price is None, -(p.min_price or 0)))
+        result.sort(key=lambda p: (p.display_price is None, -(p.display_price or 0)))
     elif sort == "newest":
         result.sort(key=lambda p: p.created_at, reverse=True)
     elif sort == "popular":
@@ -198,9 +205,9 @@ def search_products(
             .values_list("product_id")
             .annotate(count=Count("id"))
         )
-        result.sort(key=lambda p: (p.min_price is None, p.is_demo, -counts.get(p.pk, 0)))
+        result.sort(key=lambda p: (p.display_price is None, p.is_demo, -counts.get(p.pk, 0)))
     else:
-        result.sort(key=lambda p: (-p.rank, p.min_price is None, p.is_demo, p.title))
+        result.sort(key=lambda p: (-p.rank, p.display_price is None, p.is_demo, p.title))
     return result
 
 

@@ -1,0 +1,286 @@
+from datetime import timedelta
+
+import pytest
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+
+from catalog.models import (
+    BaseProduct,
+    Category,
+    InteractionEvent,
+    MatchDecision,
+    Offer,
+    ProductPage,
+    ReviewTask,
+    Source,
+    SourceVariant,
+    Store,
+)
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def pending_offer(settings):
+    settings.CATALOG_DEMO_ENABLED = False
+    category = Category.objects.create(slug="phone", name="موبایل")
+    store = Store.objects.create(name="فروشگاه واقعی", slug="observed-shop")
+    source = Source.objects.create(
+        store=store, key="observed-shop", base_url="https://store.example"
+    )
+    page = ProductPage.objects.create(
+        source=source, external_id="one", url="https://store.example/product/one", title="صفحهٔ گوشی"
+    )
+    variant = SourceVariant.objects.create(
+        page=page,
+        external_id="one",
+        category=category,
+        title="گوشی ثبت‌شدهٔ فروشگاه",
+        brand="Samsung",
+        model="S24",
+        attributes={"storage_gb": 256},
+        identity_hash="observed-one",
+        status="review",
+    )
+    ReviewTask.objects.create(variant=variant, reason="missing_identity")
+    return Offer.objects.create(
+        variant=variant,
+        seller=store,
+        price_toman=20_000_000,
+        registration="unknown",
+        last_seen_at=timezone.now() - timedelta(days=7),
+    )
+
+
+def test_unmatched_offer_price_is_visible_without_changing_review_or_match(client, pending_offer):
+    before_seen = pending_offer.last_seen_at
+    detail = client.get(reverse("offer", args=[pending_offer.pk]))
+    assert detail.status_code == 200
+    assert detail.context["product"] is None
+    assert detail.context["offer"].match_confirmed is False
+    assert detail.context["offer"].is_stale is True
+    html = detail.content.decode()
+    assert "۲۰,۰۰۰,۰۰۰" in html
+    assert "تطبیق مشخصات بررسی نشده" in html
+    assert "نیازمند به‌روزرسانی" in html
+    assert "مقایسه با دیگر فروشگاه‌ها" not in html
+    assert pending_offer.variant.title in html
+    assert "حافظه (گیگابایت)" in html
+    assert pending_offer.variant.page.url in html
+    store = client.get(reverse("store", args=[pending_offer.seller.slug]))
+    assert store.status_code == 200
+    assert store.context["page_obj"].paginator.count == 0
+    assert store.context["offer_page_obj"].paginator.count == 1
+    assert "۲۰,۰۰۰,۰۰۰" in store.content.decode()
+    pending_offer.refresh_from_db()
+    pending_offer.variant.refresh_from_db()
+    assert pending_offer.last_seen_at == before_seen
+    assert pending_offer.variant.product_id is None and pending_offer.variant.status == "review"
+    assert ReviewTask.objects.get().status == "pending"
+    assert not MatchDecision.objects.exists()
+
+
+@pytest.mark.parametrize(
+    "price_kind,label", [("cash", "نقدی"), ("installment", "اقساطی"), ("unknown", "نامشخص")]
+)
+def test_unavailable_and_noncash_observations_remain_labelled(
+    client, pending_offer, price_kind, label
+):
+    pending_offer.price_kind = price_kind
+    pending_offer.availability = "out_of_stock"
+    pending_offer.save(update_fields=["price_kind", "availability"])
+    response = client.get(reverse("offer", args=[pending_offer.pk]))
+    assert response.status_code == 200
+    text = response.content.decode()
+    assert label in text and "ناموجود" in text and "۲۰,۰۰۰,۰۰۰" in text
+    assert "آخرین مشاهده" in text
+
+
+def test_unmatched_visit_keeps_safe_redirect_without_creating_product_interaction(
+    client, pending_offer
+):
+    response = client.post(reverse("visit_offer", args=[pending_offer.pk]))
+    assert response.status_code == 302 and response.url == pending_offer.variant.page.url
+    assert not InteractionEvent.objects.exists()
+    assert not BaseProduct.objects.exists()
+    assert pending_offer.variant.reviews.get().status == "pending"
+
+
+def test_linked_visit_still_records_the_product_interaction(client, pending_offer):
+    variant = pending_offer.variant
+    product = BaseProduct.objects.create(
+        category=variant.category,
+        title=variant.title,
+        brand=variant.brand,
+        model=variant.model,
+        attributes=variant.attributes,
+        identity_key="observed-product",
+    )
+    variant.product = product
+    variant.save(update_fields=["product"])
+    detail = client.get(reverse("offer", args=[pending_offer.pk]))
+    assert detail.status_code == 200 and detail.context["offer"].match_confirmed
+    assert reverse("product", args=[product.pk]) in detail.content.decode()
+    assert client.post(reverse("visit_offer", args=[pending_offer.pk])).status_code == 302
+    assert InteractionEvent.objects.get().product == product
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "javascript:alert(1)",
+        "https://other.example/product/one",
+        "http://store.example/product/one",
+        "https://user:secret@store.example/product/one",
+        "https://store.example\\@other.example/one",
+    ],
+)
+def test_unmatched_offer_outbound_guard_rejects_unsafe_or_cross_origin(
+    client, pending_offer, invalid
+):
+    page = pending_offer.variant.page
+    page.url = invalid
+    page.save(update_fields=["url"])
+    assert client.post(reverse("visit_offer", args=[pending_offer.pk])).status_code == 404
+    assert not InteractionEvent.objects.exists()
+    detail = client.get(reverse("offer", args=[pending_offer.pk]))
+    assert detail.status_code == 200
+    assert detail.context["source_url"] == ""
+    assert "رفتن به فروشگاه" not in detail.content.decode()
+
+
+@pytest.mark.parametrize(
+    "blocked",
+    [
+        "source_disabled",
+        "source_store_inactive",
+        "seller_inactive",
+        "source_demo",
+        "seller_demo",
+        "retired",
+        "future",
+        "zero",
+        "missing",
+    ],
+)
+def test_raw_offer_visibility_retains_source_seller_and_observation_guards(
+    client, pending_offer, blocked
+):
+    source = pending_offer.variant.page.source
+    if blocked == "source_disabled":
+        source.enabled = False
+        source.save(update_fields=["enabled"])
+    elif blocked in {"source_store_inactive", "source_demo"}:
+        other = Store.objects.create(name="فروشنده دوم", slug="second-seller")
+        pending_offer.seller = other
+        pending_offer.save(update_fields=["seller"])
+        store = source.store
+        if blocked == "source_demo":
+            store.is_demo = True
+        else:
+            store.is_active = False
+        store.save()
+    elif blocked in {"seller_inactive", "seller_demo"}:
+        store = pending_offer.seller
+        if blocked == "seller_demo":
+            store.is_demo = True
+        else:
+            store.is_active = False
+        store.save()
+    elif blocked == "retired":
+        pending_offer.variant.is_current = False
+        pending_offer.variant.save(update_fields=["is_current"])
+    else:
+        if blocked == "future":
+            pending_offer.last_seen_at = timezone.now() + timedelta(minutes=10)
+        else:
+            pending_offer.price_toman = 0 if blocked == "zero" else None
+        pending_offer.save()
+    assert client.get(reverse("offer", args=[pending_offer.pk])).status_code == 404
+    assert client.post(reverse("visit_offer", args=[pending_offer.pk])).status_code == 404
+    assert not InteractionEvent.objects.exists()
+
+
+def test_store_raw_offer_list_has_independent_pagination(client, pending_offer):
+    for index in range(24):
+        page = ProductPage.objects.create(
+            source=pending_offer.variant.page.source,
+            external_id=f"more-{index}",
+            url=f"https://store.example/product/more-{index}",
+            title=f"More {index}",
+        )
+        variant = SourceVariant.objects.create(
+            page=page,
+            external_id=f"more-{index}",
+            category=pending_offer.variant.category,
+            title=f"More {index}",
+            brand="Samsung",
+            model="S24",
+            attributes={},
+            identity_hash=f"extra-{index}",
+            status="review",
+        )
+        Offer.objects.create(variant=variant, seller=pending_offer.seller, price_toman=1000 + index)
+    first = client.get(reverse("store", args=[pending_offer.seller.slug]))
+    second = client.get(reverse("store", args=[pending_offer.seller.slug]), {"offer_page": 2})
+    first_page, second_page = first.context["offer_page_obj"], second.context["offer_page_obj"]
+    assert first_page.paginator.count == second_page.paginator.count == 25
+    assert len(first_page) == 24 and len(second_page) == 1
+    assert set(row.pk for row in first_page).isdisjoint(row.pk for row in second_page)
+    assert second.context["page_obj"].number == 1
+    assert "offer_page=2" in first.content.decode()
+
+
+def test_offer_specs_escape_source_text_and_hide_internal_extraction_fields(client, pending_offer):
+    variant = pending_offer.variant
+    variant.title = "<script>unsafe title</script>"
+    variant.attributes = {
+        "storage_gb": "<script>unsafe spec</script>",
+        "source_identity": {"adapter": "private-adapter", "model_raw": "internal-model"},
+        "identity_conflicts": ["internal-conflict"],
+    }
+    variant.save(update_fields=["title", "attributes"])
+    response = client.get(reverse("offer", args=[pending_offer.pk]))
+    assert response.status_code == 200
+    text = response.content.decode()
+    assert "<script>unsafe" not in text
+    assert "&lt;script&gt;unsafe title" in text
+    assert "&lt;script&gt;unsafe spec" in text
+    assert "private-adapter" not in text and "internal-conflict" not in text
+
+
+def test_malformed_specs_do_not_block_observed_price(client, pending_offer):
+    pending_offer.variant.attributes = ["malformed legacy data"]
+    pending_offer.variant.save(update_fields=["attributes"])
+    assert client.get(reverse("offer", args=[pending_offer.pk])).status_code == 200
+
+
+def test_raw_offer_redirect_is_post_and_csrf_protected(pending_offer):
+    browser = Client(enforce_csrf_checks=True)
+    endpoint = reverse("visit_offer", args=[pending_offer.pk])
+    assert browser.get(endpoint).status_code == 405
+    assert browser.post(endpoint).status_code == 403
+    browser.get(reverse("offer", args=[pending_offer.pk]))
+    response = browser.post(endpoint, {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value})
+    assert response.status_code == 302 and response.url == pending_offer.variant.page.url
+
+
+def test_explicit_demo_offer_stays_local_even_without_product(client, pending_offer, settings):
+    settings.CATALOG_DEMO_ENABLED = True
+    pending_offer.seller.is_demo = True
+    pending_offer.seller.save(update_fields=["is_demo"])
+    detail = client.get(reverse("offer", args=[pending_offer.pk]))
+    assert detail.status_code == 200 and detail.context["is_demo_offer"]
+    assert detail.context["source_url"] == ""
+    assert 'href="https://store.example/product/one"' not in detail.content.decode()
+    visited = client.post(reverse("visit_offer", args=[pending_offer.pk]))
+    assert visited.status_code == 302 and visited.url == reverse("offer", args=[pending_offer.pk])
+
+
+def test_store_without_prices_has_an_explicit_empty_state(client, pending_offer):
+    pending_offer.price_toman = None
+    pending_offer.save(update_fields=["price_toman"])
+    response = client.get(reverse("store", args=[pending_offer.seller.slug]))
+    assert response.status_code == 200
+    assert "قیمت ثبت‌شده‌ای وجود ندارد" in response.content.decode()
