@@ -3,9 +3,24 @@ from django.contrib.admin.forms import AdminAuthenticationForm
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from web import review_views, views
+from web import review_views, site_views, views
 
 urlpatterns = [
+    path("suggest-site/", site_views.site_suggest, name="site_suggest"),
+    path(
+        "suggest-site/received/",
+        site_views.site_suggestion_received,
+        name="site_suggestion_received",
+    ),
+    path("operations/sites/", site_views.site_suggestions, name="site_suggestions"),
+    path("operations/sites/add/", site_views.admin_add_site, name="admin_add_site"),
+    path(
+        "operations/sites/<int:pk>/",
+        site_views.site_suggestion_detail,
+        name="site_suggestion_detail",
+    ),
+    path("operations/sites/<int:pk>/approve/", site_views.approve_site, name="approve_site"),
+    path("operations/sites/<int:pk>/reject/", site_views.reject_site, name="reject_site"),
     path("", views.home, name="home"),
     path("search/", views.search, name="search"),
     path("category/<slug:category_slug>/", views.search, name="category"),

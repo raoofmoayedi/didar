@@ -73,6 +73,12 @@ def staff_catalog(client):
         models.MerchantDiscoveryRun.objects.create(),
         models.ModelRun.objects.create(version="test", artifact_path="test-only"),
         models.AIResult.objects.create(cache_key="test", model="test", status="unavailable"),
+        models.SiteSuggestion.objects.create(
+            name="Synthetic suggested shop",
+            url="https://admin-route-suggestion.ir/",
+            origin="https://admin-route-suggestion.ir",
+            domain_key="admin-route-suggestion.ir",
+        ),
     ]
     return {
         "objects": {type(obj): obj for obj in objects},

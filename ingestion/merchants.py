@@ -1,10 +1,10 @@
-"""Search -> verify phone offers -> register sources, without user-supplied shops.
+"""Search for phone shops and queue candidates for administrator approval.
 
-Every external origin gets a separate DNS-pinned client. Search results are
-untrusted candidates; only a fetched, parsed phone offer admits a new source.
+Search results remain untrusted suggestions. Automatic discovery never probes
+candidate shops or creates crawl sources before an administrator approves them.
+The explicit inspection helper uses a separate DNS-pinned client for each origin.
 """
 
-import hashlib
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -13,10 +13,11 @@ from datetime import timedelta
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from catalog.models import Category, MerchantDiscoveryRun, Source, Store
+from catalog.models import Category, MerchantDiscoveryRun, Source
 from catalog.profiles import PROFILES
 
 from .crawlers import CrawlerRegistry
@@ -305,6 +306,11 @@ def _inspect_merchant(urls, *, max_pages=6, deadline=None):
 
 
 def register_merchant(probe, name, products, catalogs):
+    """Refresh a previously configured source, never admit a new merchant.
+
+    New shops must go through the suggestion approval service. Retain this
+    helper for explicit maintenance of legacy configured phone sources.
+    """
     # Serialize with the crawl's source lock; never modify a live worker's config.
     with transaction.atomic():
         source = (
@@ -318,13 +324,8 @@ def register_merchant(probe, name, products, catalogs):
             if source.crawl_lease_expires_at and source.crawl_lease_expires_at > timezone.now():
                 return source, "leased"
         else:
-            host = urlsplit(probe.base_url).hostname
-            slug = "auto-" + hashlib.sha256(host.lower().encode()).hexdigest()[:20]
-            store, _ = Store.objects.get_or_create(
-                slug=slug, defaults={"name": name, "website": probe.base_url}
-            )
-            source = Source(
-                store=store, key=slug + "-phone", base_url=probe.base_url, adapter=probe.adapter
+            raise CrawlError(
+                "New merchants require administrator approval through site suggestions"
             )
         config = {**HTTP_POLICY, **source.config}
         config.setdefault("defaults", {"category": "phone"})
@@ -356,6 +357,8 @@ def register_merchant(probe, name, products, catalogs):
 
 
 def discover_merchants(*, force=False, max_stores=12):
+    from .site_suggestions import normalize_site_url, submit_site_suggestion
+
     if not 1 <= max_stores <= 30:
         raise ValueError("max_stores must be between 1 and 30")
     now = timezone.now()
@@ -397,13 +400,14 @@ def discover_merchants(*, force=False, max_stores=12):
         groups = {}
         for url in candidates:
             try:
-                probe = probe_source(url)
-                groups.setdefault(probe.base_url, []).append(url)
-            except (CrawlError, ValueError) as error:
+                normalized, _, domain = normalize_site_url(url)
+                groups.setdefault(domain, normalized)
+            except (ValidationError, CrawlError, ValueError) as error:
                 run.errors.append({"url": str(url), "error": str(error)})
-        run.candidates = list(groups)[:max_stores]
+        run.candidates = list(groups.values())[:max_stores]
         run.save(update_fields=["candidates", "errors"])
-        for origin in run.candidates:
+        category = Category.objects.get(slug="phone")
+        for url in run.candidates:
             if time.monotonic() >= deadline:
                 run.errors.append(
                     {
@@ -413,12 +417,24 @@ def discover_merchants(*, force=False, max_stores=12):
                 )
                 break
             try:
-                probe, name, products, catalogs, errors = inspect_merchant(groups[origin])
-                source, status = register_merchant(probe, name, products, catalogs)
-                run.sources.append({"id": source.pk, "key": source.key, "status": status})
-                run.errors.extend(errors)
+                _, _, domain = normalize_site_url(url)
+                suggestion = submit_site_suggestion(
+                    name=domain[:150],
+                    url=url,
+                    category=category,
+                    notes="کشف خودکار از جست‌وجوی وب؛ محتوای فروشگاه هنوز بررسی یا کرال نشده است.",
+                    submitted_via="discovery",
+                )
+                run.sources.append(
+                    {"suggestion_id": suggestion.pk, "key": domain, "status": "pending"}
+                )
+            except ValidationError as error:
+                if getattr(error, "code", None) in {"duplicate_suggestion", "configured_domain"}:
+                    run.sources.append({"key": domain, "status": "already_known"})
+                else:
+                    run.errors.append({"url": url, "stage": "suggest", "error": str(error)})
             except (CrawlError, ValueError, KeyError, TypeError) as error:
-                run.errors.append({"url": origin, "stage": "verify", "error": str(error)})
+                run.errors.append({"url": url, "stage": "suggest", "error": str(error)})
             run.save(update_fields=["sources", "errors"])
         run.status = ("partial" if run.errors else "success") if run.sources else "failed"
     except Exception as error:

@@ -49,3 +49,4 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .header-logout{display:flex;margin:0}
 .header-logout .header-link{background:#fff;font-family:inherit;cursor:pointer}
 .login-page .errorlist{list-style:none;margin:0;padding:0}
+.footer-site-links{display:flex;flex-direction:column;gap:10px}

@@ -1,0 +1,29 @@
+{% extends 'web/base.html' %}{% load static market %}
+{% block title %}بررسی {{ suggestion.name }} · دیدار{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sites.css' %}">{% endblock %}
+{% block content %}
+<a class="back-link" href="{% url 'site_suggestions' %}">همهٔ پیشنهادهای سایت ←</a>
+<div class="section-heading site-heading"><div><span class="eyebrow red">بررسی منبع جدید</span><h1>{{ suggestion.name }}</h1><p class="site-domain" dir="ltr">{{ suggestion.domain_key }}</p></div><span class="status-chip site-status-{{ suggestion.status }}">{{ suggestion.get_status_display }}</span></div>
+<section class="panel site-panel">
+  <dl class="site-facts"><div><dt>نشانی پیشنهادشده</dt><dd dir="ltr"><a href="{{ suggestion.url|safe_http_url }}" target="_blank" rel="noopener noreferrer nofollow">{{ suggestion.url }}</a></dd></div><div><dt>دستهٔ پیشنهادی</dt><dd>{{ suggestion.category.name|default:'مشخص نشده' }}</dd></div><div><dt>ثبت پیشنهاد</dt><dd>{{ suggestion.get_submitted_via_display }} · {{ suggestion.submitted_at|date:'Y/m/d H:i'|fa }}</dd></div>{% if suggestion.reviewed_at %}<div><dt>بررسی مدیریت</dt><dd>{{ suggestion.reviewed_by.username|default:'حساب حذف‌شده' }} · {{ suggestion.reviewed_at|date:'Y/m/d H:i'|fa }}</dd></div>{% endif %}</dl>
+  {% if suggestion.notes %}<h2>توضیحات پیشنهاددهنده</h2><div class="site-notes">{{ suggestion.notes|linebreaksbr }}</div>{% endif %}
+  {% if suggestion.review_note %}<h2>نتیجهٔ بررسی</h2><div class="site-notes">{{ suggestion.review_note|linebreaksbr }}</div>{% endif %}
+</section>
+{% if approval_form.non_field_errors %}<div class="notice error" role="alert">{{ approval_form.non_field_errors }}</div>{% endif %}
+{% if rejection_form.non_field_errors %}<div class="notice error" role="alert">{{ rejection_form.non_field_errors }}</div>{% endif %}
+{% if suggestion.status == 'pending' %}
+<section class="panel site-panel site-approval"><h2>تأیید و تنظیم دریافت</h2><p class="muted">فقط محدوده‌ای را تأیید کنید که بررسی کرده‌اید. اطلاعات و قیمت نامعلوم، خودکار تکمیل یا حدس زده نمی‌شوند.</p>
+<form id="suggestion-approval-form" method="post" action="{% url 'approve_site' suggestion.pk %}" class="site-form">
+  {% csrf_token %}<div class="site-form-grid">{% for field in approval_form %}{% if field.name != 'product_selector' and field.name != 'next_selector' and field.name != 'product_url_pattern' and field.name != 'max_pages' and field.name != 'max_products' %}{% include 'web/site_form_field.html' %}{% endif %}{% endfor %}</div>
+  <details class="site-discovery-options" {% if approval_form.errors %}open{% endif %}><summary>تنظیمات پیمایش فهرست محصولات و نقشهٔ سایت</summary><p class="help-text">برای دریافت یک صفحهٔ محصول، این بخش استفاده نمی‌شود.</p><div class="site-form-grid">{% for field in approval_form %}{% if field.name == 'product_selector' or field.name == 'next_selector' or field.name == 'product_url_pattern' or field.name == 'max_pages' or field.name == 'max_products' %}{% include 'web/site_form_field.html' %}{% endif %}{% endfor %}</div></details>
+  <p class="help-text">پس از تأیید، زمان‌بند سایت را با رعایت robots.txt دریافت می‌کند. تأیید به‌تنهایی به معنی کرال موفق یا انتشار محصول نیست.</p><button type="submit" class="button">تأیید و افزودن به برنامهٔ کرال</button>
+</form></section>
+<section class="panel site-panel site-rejection"><h2>رد پیشنهاد</h2><p class="help-text">علت رد ثبت می‌شود و سایت وارد برنامهٔ دریافت نخواهد شد.</p><form id="suggestion-rejection-form" action="{% url 'reject_site' suggestion.pk %}" method="post" class="stack-form site-form">{% csrf_token %}{% for field in rejection_form %}{% include 'web/site_form_field.html' %}{% endfor %}<button type="submit" class="button secondary">رد پیشنهاد با ثبت علت</button></form></section>
+{% elif suggestion.source_id %}
+<section class="panel site-panel"><h2>وضعیت دریافت محصولات</h2><p>{% if not suggestion.source.enabled or not suggestion.source.store.is_active %}دریافت این منبع متوقف است.{% elif not latest_run %}سایت تأیید شده و در انتظار اجرای زمان‌بند است. هنوز دریافت انجام نشده است.{% else %}آخرین وضعیت اجرا: <strong>{{ latest_run.status|display }}</strong>{% endif %}</p><dl class="site-facts"><div><dt>فاصلهٔ دریافت</dt><dd>{{ suggestion.source.interval_minutes|fa }} دقیقه</dd></div><div><dt>زمان دریافت بعدی</dt><dd>{{ suggestion.source.next_crawl_at|date:'Y/m/d H:i'|fa }}</dd></div><div><dt>آخرین دریافت ثبت‌شده</dt><dd>{% if suggestion.source.last_crawled_at %}{{ suggestion.source.last_crawled_at|date:'Y/m/d H:i'|fa }}{% else %}هنوز اجرا نشده{% endif %}</dd></div></dl>
+<p class="help-text">دامنهٔ تأییدشده برای دریافت: <bdi dir="ltr">{{ suggestion.source.base_url }}</bdi></p>
+{% if perms.catalog.change_source %}<a class="button secondary small" href="{% url 'admin:catalog_source_change' suggestion.source_id %}">مدیریت تنظیمات و فعال‌بودن منبع</a>{% endif %}
+{% for run in runs %}<article class="site-run"><h3>{{ run.started_at|date:'Y/m/d H:i'|fa }} · {{ run.status|display }}</h3><p>{{ run.processed|fa }} پردازش · {{ run.failed|fa }} خطا</p>{% if run.errors %}<details><summary>جزئیات خطا</summary><ul>{% for error in run.errors %}<li class="site-notes">{{ error.error|default:error }}</li>{% endfor %}</ul></details>{% endif %}</article>{% endfor %}
+<p class="help-text">اگر اجرا آغاز نمی‌شود، وضعیت زمان‌بند و worker را در مرکز عملیات بررسی کنید. خطای استخراج یا نبود قیمت معتبر به معنی تأیید محصول نیست.</p></section>
+{% endif %}
+{% endblock %}

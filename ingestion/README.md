@@ -3,6 +3,69 @@
 Sources are administrator-configured database records. No live retailer is
 enabled by default, and the adapters do not pretend that demo prices are live.
 
+## Site proposals and approval
+
+Visitors can submit a store at `/suggest-site/` without an account. Authorized
+staff manage the queue at `/operations/sites/`, add proposals at
+`/operations/sites/add/`, and approve or reject an individual proposal. Review
+requires an active staff account with `catalog.review_sitesuggestion`; an active
+superuser qualifies. Django's `createsuperuser` and `changepassword` commands
+provide interactive account/password setup. Do not store credentials in source
+files or command arguments.
+
+`ingestion.site_suggestions` normalizes and deduplicates proposals without DNS or
+HTTP requests. Public submissions, administrative additions, and automatically
+discovered merchants all remain pending until approval. Automatic discovery may
+query public search/directory services, but it does not probe a candidate store
+or create its `Source` before review. Existing legacy sources are unchanged.
+
+Approval creates a real, active store and enabled source, sets its first crawl
+due immediately, and records the reviewer, time and note. It performs no network
+request or eager crawl in the web request. The administrator selects one product
+page, a catalog with verified CSS selectors, or a sitemap with a product-path
+pattern. The approved URL may correct the submitted domain's HTTP/HTTPS scheme
+or leading `www`; another domain or unrelated subdomain is rejected. Once
+approved, the HTTP client remains strictly bound to that selected origin.
+
+New sources have `allow_private_hosts=False`, `respect_robots=True`, bounded
+HTTP responses, and a crawl interval of 15–10080 minutes. The review UI defaults
+to 360 minutes, 10 discovery pages and 100 products; discovery bounds are
+1–100 pages and 1–1000 products per execution. Catalog/sitemap proposals use
+`bounded_refresh=True`: reaching that planned budget can finish a refresh with
+`truncated=True` and incomplete coverage, without turning the planned cap into
+a network/extraction failure. There is no persistent frontier guaranteeing
+eventual traversal of the entire store; repeated refreshes may revisit the same
+initial scope. Other actual crawl failures remain failures.
+
+Supported onboarding adapters are `jsonld` and, for phones, `phone-jsonld`.
+Missing usable structured product data requires a dedicated adapter. Currency
+is not fabricated: a blank approval field leaves it to the merchant's explicit
+data; only select IRR/IRT when supported by evidence. Approval does not guarantee
+a successful crawl, complete technical identity, a valid comparable price or
+publication of the products.
+
+For a local loop limited to approved proposals, run:
+
+```powershell
+& '.\.venv\Scripts\python.exe' -u manage.py run_site_crawls
+& '.\.venv\Scripts\python.exe' manage.py run_site_crawls --once
+```
+
+The default poll delay is 60 seconds after each cycle; `--poll-seconds` accepts
+5–3600. Only enabled, active, non-demo sources linked to approved proposals are
+eligible, and the existing scheduler still applies due times and crawl leases.
+Default local eager mode executes work in that process without Redis. With
+`CELERY_TASK_ALWAYS_EAGER=0`, dispatched tasks require a working broker/worker;
+production normally uses the configured worker and beat services. Do not assume
+that `runserver` runs a crawler. The broader `auto_crawl` command and default
+beat scheduler continue to process eligible legacy sources as well.
+
+Duplicate domains are blocked even when the previous proposal was rejected;
+there is no reopen/resubmit UI. Public controls include CSRF, a honeypot, unique
+domains and field-size limits, but no per-client submission rate limiter yet.
+See the [Persian onboarding guide](../docs/SITE_ONBOARDING.fa.md) for operator
+steps, permissions and known limits.
+
 `python manage.py crawl --source atlas-demo --dry-run` validates a configured
 source without changing any database model. Remove `--dry-run` to save page
 snapshots, variants, offers and observations. Replace `atlas-demo` with the
@@ -122,8 +185,10 @@ Limits: 1–1000 discovery pages and 1–5000 combined product URLs, at most 500
 of which may be explicitly listed. Network responses remain byte/time bounded. Missing
 links, lazy-loaded JavaScript listings, compressed sitemap files and store-only
 APIs need a dedicated adapter. No percentage of an unknown store catalog is
-invented. Plain explicit-URL mode does not retrieve robots.txt automatically;
-discovery mode does, including for additional explicit URLs.
+invented. Plain legacy explicit-URL mode checks robots.txt only when
+`config.respect_robots=True`; discovery mode checks it, including for additional
+explicit URLs. Every source created by the proposal approval workflow sets
+`respect_robots=True`, including single-product mode.
 
 `python manage.py crawl_status` reports configured sources and last persisted
 coverage without network calls. `python manage.py crawl --dry-run` checks all

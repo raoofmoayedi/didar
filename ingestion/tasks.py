@@ -245,15 +245,29 @@ def crawl_source_task(self, source_id, lease_token=None):
 
 
 @shared_task
-def crawl_due_sources():
-    """Claim due sources and recover unmatched delivery independently of recrawl."""
+def crawl_due_sources(source_ids=None):
+    """Claim due sources and recover matching, optionally within an explicit scope.
+
+    None retains the existing full scheduler. An empty scope intentionally does
+    no work; callers must not turn an empty approved-site queue into a full crawl.
+    """
+    scope = Q()
+    if source_ids is not None:
+        if not isinstance(source_ids, (list, tuple, set, frozenset)) or any(
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 1 <= value <= 9223372036854775807
+            for value in source_ids
+        ):
+            raise ValueError("source_ids must contain positive integer source IDs")
+        scope = Q(pk__in=tuple(set(source_ids)))
     now = timezone.now()
     scheduled = []
     attempted = []
     matching_scheduled = []
     errors = []
     due = Source.objects.filter(
-        live_data("store__"), enabled=True, store__is_active=True, next_crawl_at__lte=now
+        live_data("store__"), scope, enabled=True, store__is_active=True, next_crawl_at__lte=now
     ).filter(_available_lease(now))
     for source_id in list(due.values_list("pk", flat=True)):
         token = uuid.uuid4().hex
@@ -283,6 +297,7 @@ def crawl_due_sources():
     backlog = (
         Source.objects.filter(
             live_data("store__"),
+            scope,
             enabled=True,
             store__is_active=True,
             pages__variants__is_current=True,

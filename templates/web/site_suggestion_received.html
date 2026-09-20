@@ -1,0 +1,6 @@
+{% extends 'web/base.html' %}{% load static %}
+{% block title %}بررسی پیشنهاد فروشگاه · دیدار{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sites.css' %}">{% endblock %}
+{% block content %}
+<section class="panel site-panel site-receipt"><span class="eyebrow red">پیشنهاد فروشگاه</span><h1>مرحلهٔ بعد: بررسی مدیریت</h1><p>پیشنهادها پیش از اضافه‌شدن به منابع دیدار بررسی می‌شوند. دریافت محصولات فقط پس از تأیید و تنظیم محدودهٔ دریافت آغاز می‌شود.</p><div class="inline-actions"><a class="button" href="{% url 'home' %}">بازگشت به دیدار</a><a class="button secondary" href="{% url 'site_suggest' %}">پیشنهاد فروشگاه دیگر</a></div></section>
+{% endblock %}

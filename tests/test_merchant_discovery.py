@@ -9,7 +9,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.utils import timezone
 
-from catalog.models import Category, MerchantDiscoveryRun, Source, Store
+from catalog.models import Category, MerchantDiscoveryRun, SiteSuggestion, Source, Store
 from ingestion.http import CrawlError, CrossOriginRedirect, HTTPStatusError, SafeHTTPClient
 from ingestion.merchants import (
     directory_candidates,
@@ -58,55 +58,53 @@ def fake_get(client, url, **kwargs):
     return '<meta property="og:site_name" content="فروشگاه جدید"><a href="/product/alpha">گوشی موبایل آلفا</a><a href="http://127.0.0.1/product/a">گوشی</a>'
 
 
-def test_discovers_registers_and_crawls_unlisted_merchant_without_user_urls():
-    from catalog.models import BaseProduct, SourceVariant
-    from ingestion.services import crawl_source
-    from matching.services import match_variant
+def configured_phone_source(probe):
+    """A source already explicitly configured before automatic discovery."""
+    store = Store.objects.create(name="Configured shop", slug="configured-shop")
+    return Source.objects.create(
+        store=store,
+        key="configured-phone",
+        base_url=probe.base_url,
+        adapter=probe.adapter,
+        config={"defaults": {"category": "phone"}},
+    )
 
+
+def test_discovery_queues_unlisted_merchant_without_visiting_it():
     with (
         patch("ingestion.merchants.search_candidates", return_value=([], [])),
         patch(
-            "ingestion.merchants.directory_candidates", return_value=(["https://new.example/"], [])
+            "ingestion.merchants.directory_candidates", return_value=(["https://new-shop.ir/"], [])
         ),
-        patch.object(SafeHTTPClient, "get", fake_get),
+        patch.object(SafeHTTPClient, "get", side_effect=AssertionError("Unapproved crawl")),
+        patch("ingestion.merchants.inspect_merchant") as inspect,
     ):
         result = discover_merchants()
         assert result["status"] == "success"
-        source = Source.objects.get()
-        assert source.adapter == "phone-jsonld"
-        assert source.store.name == "فروشگاه جدید"
-        assert source.config["urls"] == ["https://new.example/product/alpha"]
-        assert source.config["discovery"]["catalogs"] == ["https://new.example/"]
-        crawl = crawl_source(source)
-        assert crawl["processed"] == 1, crawl
-        variant = SourceVariant.objects.get()
-        match_variant(variant, use_llm=False)
-        assert BaseProduct.objects.count() == 1
-        assert variant.offers.get().registration == "unknown"
+        suggestion = SiteSuggestion.objects.get()
+        assert suggestion.domain_key == "new-shop.ir"
+        assert suggestion.status == "pending"
+        assert suggestion.submitted_via == "discovery"
+        assert not Source.objects.exists()
+        assert not Store.objects.exists()
         assert discover_merchants()["status"] == "not_due"
+    inspect.assert_not_called()
 
 
-def test_one_unreachable_merchant_does_not_stop_other_candidates():
+def test_one_invalid_merchant_does_not_stop_other_candidates():
     with (
         patch("ingestion.merchants.search_candidates", return_value=([], [])),
         patch(
             "ingestion.merchants.directory_candidates",
-            return_value=(["https://bad.example/", "https://new.example/"], []),
+            return_value=(["http://127.0.0.1/", "https://new-shop.ir/"], []),
         ),
-        patch.object(SafeHTTPClient, "get", fake_get),
+        patch.object(SafeHTTPClient, "get", side_effect=AssertionError("Unapproved crawl")),
     ):
-        original = inspect_merchant
-
-        def inspect(urls):
-            if "bad." in urls[0]:
-                raise CrawlError("offline")
-            return original(urls)
-
-        with patch("ingestion.merchants.inspect_merchant", side_effect=inspect):
-            result = discover_merchants()
+        result = discover_merchants()
     assert result["status"] == "partial"
     assert len(result["sources"]) == 1
-    assert Store.objects.count() == 1
+    assert SiteSuggestion.objects.count() == 1
+    assert not Store.objects.exists()
 
 
 def test_search_failure_is_recorded_without_fake_store_or_silent_success():
@@ -130,6 +128,7 @@ def test_discovery_lease_does_not_start_duplicate_work():
 def test_register_is_idempotent_and_preserves_disabled_source_and_registration():
     probe = probe_source("https://new.example")
     probe.adapter = "phone-jsonld"
+    configured_phone_source(probe)
     first, _ = register_merchant(probe, "shop", ["https://new.example/product/a"], [])
     first.config["defaults"]["registration"] = "registered"
     first.save()
@@ -148,6 +147,7 @@ def test_register_is_idempotent_and_preserves_disabled_source_and_registration()
 def test_active_crawl_configuration_is_not_overwritten():
     probe = probe_source("https://new.example")
     probe.adapter = "phone-jsonld"
+    configured_phone_source(probe)
     source, _ = register_merchant(probe, "shop", ["https://new.example/product/a"], [])
     source.crawl_lease_expires_at = timezone.now() + timedelta(minutes=10)
     source.save()
@@ -160,6 +160,7 @@ def test_active_crawl_configuration_is_not_overwritten():
 def test_registration_preserves_existing_per_url_identity_overrides():
     probe = probe_source("https://new.example")
     probe.adapter = "phone-jsonld"
+    configured_phone_source(probe)
     source, _ = register_merchant(probe, "shop", ["https://new.example/product/a"], [])
     entry = {"url": "https://new.example/product/a", "attributes": {"ram_gb": 12}}
     source.config["urls"] = [entry]
@@ -173,7 +174,7 @@ def test_registration_preserves_existing_per_url_identity_overrides():
 def test_directory_sufficient_candidates_do_not_depend_on_search_engines():
     with (
         patch(
-            "ingestion.merchants.directory_candidates", return_value=(["https://new.example/"], [])
+            "ingestion.merchants.directory_candidates", return_value=(["https://new-shop.ir/"], [])
         ),
         patch("ingestion.merchants.search_candidates") as search,
         patch.object(SafeHTTPClient, "get", fake_get),
@@ -364,7 +365,8 @@ def test_canonical_redirect_loop_is_bounded():
             inspect_merchant(["https://shop.example/"])
 
 
-def test_probe_deadline_allows_next_merchant_and_does_not_ignore_failed_robots():
+def test_explicit_probe_deadline_does_not_ignore_failed_robots():
+    Category.objects.create(slug="phone", name="phone")
     clock = [100.0]
     calls = []
 
@@ -378,18 +380,13 @@ def test_probe_deadline_allows_next_merchant_and_does_not_ignore_failed_robots()
     with (
         patch("ingestion.merchants.time.monotonic", side_effect=lambda: clock[0]),
         patch.object(SafeHTTPClient, "get", get),
-        patch("ingestion.merchants.search_candidates", return_value=([], [])),
-        patch(
-            "ingestion.merchants.directory_candidates",
-            return_value=(["https://slow.example/", "https://new.example/"], []),
-        ),
     ):
-        result = discover_merchants(max_stores=2)
-    assert result["status"] == "partial"
-    assert len(result["sources"]) == 1
-    assert [url for url in calls if "slow.example" in url] == [
-        "https://slow.example/robots.txt"
-    ]
+        with pytest.raises(CrawlError, match="timed out"):
+            inspect_merchant(["https://slow.example/"])
+        _, _, products, _, errors = inspect_merchant(["https://new.example/"])
+    assert products == ["https://new.example/product/alpha"]
+    assert errors == []
+    assert [url for url in calls if "slow.example" in url] == ["https://slow.example/robots.txt"]
 
 
 def test_probe_deadline_is_shared_across_canonical_origins():

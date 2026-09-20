@@ -158,6 +158,13 @@ class JSONLDCrawler(BaseStoreCrawler):
             complete_within_configured_scope=True,
         )
         url_guard = getattr(self, "url_guard", None)
+        respect_robots = config.get("respect_robots", False)
+        if not isinstance(respect_robots, bool):
+            raise CrawlError("respect_robots must be a boolean")
+        if respect_robots and url_guard is None and "discovery" not in config:
+            from .merchants import robots_client
+
+            client, url_guard = robots_client(self.source)
         if "discovery" in config:
             from .discovery import discover_product_urls
 

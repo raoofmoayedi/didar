@@ -164,6 +164,64 @@ class Source(models.Model):
         return self.key
 
 
+class SiteSuggestion(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "در انتظار بررسی"
+        APPROVED = "approved", "تأییدشده"
+        REJECTED = "rejected", "ردشده"
+
+    name = models.CharField(max_length=150)
+    url = models.URLField(max_length=1000)
+    origin = models.URLField(max_length=200)
+    domain_key = models.CharField(max_length=253, unique=True)
+    category = models.ForeignKey(Category, on_delete=models.PROTECT, null=True, blank=True)
+    notes = models.TextField(max_length=2000, blank=True)
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="site_suggestions",
+    )
+    submitted_at = models.DateTimeField(default=timezone.now)
+    submitted_via = models.CharField(
+        max_length=20,
+        choices=[("public", "کاربر سایت"), ("admin", "مدیریت"), ("discovery", "کشف خودکار")],
+        default="public",
+    )
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_site_suggestions",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_note = models.TextField(max_length=2000, blank=True)
+    source = models.OneToOneField(
+        Source, on_delete=models.PROTECT, related_name="site_suggestion", null=True, blank=True
+    )
+
+    class Meta:
+        ordering = ["-submitted_at", "-pk"]
+        permissions = [("review_sitesuggestion", "Can approve or reject site suggestions")]
+        indexes = [models.Index(fields=["status", "submitted_at"])]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="pending", source__isnull=True, reviewed_at__isnull=True)
+                    | models.Q(status="approved", source__isnull=False, reviewed_at__isnull=False)
+                    | models.Q(status="rejected", source__isnull=True, reviewed_at__isnull=False)
+                ),
+                name="site_suggestion_review_state",
+            )
+        ]
+
+    def __str__(self):
+        return self.name
+
+
 class MerchantDiscoveryRun(models.Model):
     started_at = models.DateTimeField(default=timezone.now)
     finished_at = models.DateTimeField(null=True, blank=True)

@@ -1,0 +1,17 @@
+{% extends 'web/base.html' %}{% load static market %}
+{% block title %}مدیریت سایت‌ها و پیشنهادها · دیدار{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sites.css' %}">{% endblock %}
+{% block content %}
+<div class="section-heading site-heading"><div><span class="eyebrow red">مدیریت منابع</span><h1>سایت‌ها و پیشنهادهای جدید</h1><p class="muted">پیشنهاد را بررسی کنید؛ تأیید، سایت را وارد زمان‌بندی دریافت می‌کند.</p></div><a class="button" href="{% url 'admin_add_site' %}">افزودن سایت جدید</a></div>
+<div class="site-counts"><div class="panel"><span>در انتظار بررسی</span><strong>{{ pending_count|fa }}</strong></div><div class="panel"><span>تأییدشده</span><strong>{{ approved_count|fa }}</strong></div><div class="panel"><span>ردشده</span><strong>{{ rejected_count|fa }}</strong></div></div>
+<form method="get" class="panel site-panel site-queue-filter" aria-label="فیلتر پیشنهادهای سایت">{% for field in form %}{% include 'web/site_form_field.html' %}{% endfor %}<button type="submit" class="button secondary">اعمال فیلتر</button></form>
+<div class="site-queue">
+{% for item in page_obj %}<article class="panel site-panel site-queue-card">
+  <div><div class="inline-actions"><span class="status-chip site-status-{{ item.status }}">{{ item.get_status_display }}</span><span class="muted">{{ item.get_submitted_via_display }}</span></div><h2><a href="{% url 'site_suggestion_detail' item.pk %}">{{ item.name }}</a></h2><p class="site-domain" dir="ltr">{{ item.domain_key }}</p><p class="help-text">{{ item.category.name|default:'دسته مشخص نشده' }} · {{ item.submitted_at|date:'Y/m/d H:i'|fa }}</p>
+    {% if item.source_id %}<p class="help-text">{% if not item.source.enabled or not item.source.store.is_active %}دریافت این منبع متوقف است.{% elif item.last_crawl_status %}آخرین اجرا: {{ item.last_crawl_status|display }}{% else %}در انتظار اجرای زمان‌بند؛ هنوز دریافت انجام نشده است.{% endif %}</p>{% endif %}
+  </div><a class="button secondary small" href="{% url 'site_suggestion_detail' item.pk %}">بررسی و جزئیات ←</a>
+</article>{% empty %}<section class="panel site-panel empty-state"><h2>پیشنهادی با این فیلتر وجود ندارد</h2><p>می‌توانید سایت جدید اضافه کنید یا وضعیت دیگری را ببینید.</p></section>{% endfor %}
+</div>
+{% include 'web/pagination.html' %}
+<a class="back-link" href="{% url 'operations' %}">بازگشت به مرکز عملیات ←</a>
+{% endblock %}

@@ -1,5 +1,7 @@
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
+from django.urls import reverse
+from django.utils.html import format_html
 
 from catalog import models
 
@@ -193,3 +195,17 @@ for model in [
 class MerchantDiscoveryRunAdmin(ReadOnlyAuditAdmin):
     list_display = ["started_at", "finished_at", "status"]
     list_filter = ["status"]
+
+
+@admin.register(models.SiteSuggestion)
+class SiteSuggestionAdmin(ReadOnlyAuditAdmin):
+    list_display = ["name", "domain_key", "status", "submitted_via", "submitted_at", "review_link"]
+    list_filter = ["status", "submitted_via", "category"]
+    search_fields = ["name", "domain_key"]
+
+    @admin.display(description="بررسی پیشنهاد")
+    def review_link(self, obj):
+        return format_html(
+            '<a href="{}">بررسی و تنظیم دریافت</a>',
+            reverse("site_suggestion_detail", args=[obj.pk]),
+        )

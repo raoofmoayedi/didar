@@ -30,7 +30,7 @@
       {% else %}<a class="header-link" href="{% url 'login' %}">ورود</a>{% endif %}
     </div>
   </div>
-  <nav class="category-nav" aria-label="دسته‌بندی محصولات"><div class="container nav-scroll"><a class="all-categories" href="{% url 'search' %}">همهٔ محصولات</a>{% for category in nav_categories %}<a href="{% url 'category' category.slug %}" {% if current_category.pk == category.pk or product.category_id == category.pk %}aria-current="page"{% endif %}>{{ category.name }}</a>{% endfor %}</div></nav>
+  <nav class="category-nav" aria-label="محصولات و فروشگاه‌ها"><div class="container nav-scroll"><a class="all-categories" href="{% url 'search' %}">همهٔ محصولات</a>{% for category in nav_categories %}<a href="{% url 'category' category.slug %}" {% if current_category.pk == category.pk or product.category_id == category.pk %}aria-current="page"{% endif %}>{{ category.name }}</a>{% endfor %}{% url 'site_suggest' as site_suggest_url %}{% if site_suggest_url %}<a href="{{ site_suggest_url }}">پیشنهاد فروشگاه</a>{% endif %}</div></nav>
 </header>
 <main id="main" class="container main-content">
   {% if messages %}<div class="messages" aria-live="polite">{% for message in messages %}<div class="notice {{ message.tags }}">{{ message }}</div>{% endfor %}</div>{% endif %}
@@ -38,6 +38,6 @@
 </main>
 <aside id="compare-tray" class="compare-tray" hidden aria-label="محصولات انتخاب‌شده برای مقایسه"><div><strong>مقایسهٔ محصولات <span id="compare-count"></span></strong><p id="compare-names"></p></div><div class="tray-actions"><a id="compare-link" class="button" href="{% url 'compare' %}">مقایسه کنید</a><button id="compare-clear" class="button secondary" type="button">پاک‌کردن</button></div></aside>
 <div id="toast" class="toast" role="status" hidden></div>
-<footer class="site-footer"><div class="container footer-row"><div><strong>دیدار</strong><p>انتخاب آگاهانه، با مشخصات یکسان و قیمت قابل مقایسه.</p></div><p>قیمت‌ها به تومان‌اند. تاریخ مشاهده و شرایط هر پیشنهاد را بررسی کنید.</p><a href="{% url 'search' %}">کاتالوگ محصولات ←</a></div></footer>
+<footer class="site-footer"><div class="container footer-row"><div><strong>دیدار</strong><p>انتخاب آگاهانه، با مشخصات یکسان و قیمت قابل مقایسه.</p></div><p>قیمت‌ها به تومان‌اند. تاریخ مشاهده و شرایط هر پیشنهاد را بررسی کنید.</p><div class="footer-site-links"><a href="{% url 'search' %}">کاتالوگ محصولات ←</a>{% if site_suggest_url %}<a href="{{ site_suggest_url }}">پیشنهاد فروشگاه جدید ←</a>{% endif %}</div></div></footer>
 </body>
 </html>
