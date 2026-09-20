@@ -50,28 +50,6 @@ def _list(value):
     return value if isinstance(value, list) else [value] if value is not None else []
 
 
-def _type(node, name):
-    return name in [str(t).rsplit("/", 1)[-1] for t in _list(node.get("@type"))]
-
-
-def _name(value):
-    if isinstance(value, dict):
-        return str(value.get("name") or value.get("value") or "")
-    return str(value or "")
-
-
-def _properties(product, mapping):
-    attrs = {}
-    for prop in _list(product.get("additionalProperty")):
-        if isinstance(prop, dict) and prop.get("name") and prop.get("value") is not None:
-            key = mapping.get(str(prop["name"]), str(prop["name"]))
-            attrs[key] = prop["value"]
-    for schema_key, attribute in mapping.items():
-        if product.get(schema_key) is not None:
-            attrs[attribute] = product[schema_key]
-    return attrs
-
-
 class JSONLDCrawler(BaseStoreCrawler):
     """Read Product/ProductGroup JSON-LD from explicitly configured product URLs.
 

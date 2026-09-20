@@ -80,7 +80,30 @@ def login(page, live_server, catalog):
 
 def fits_viewport(page):
     page.evaluate("() => document.fonts.ready")
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    geometry = page.evaluate(
+        """() => ({
+            viewport: innerWidth,
+            documentWidth: document.documentElement.scrollWidth,
+            overflowing: [...document.querySelectorAll('body *')]
+                .filter(element => {
+                    if (element.closest('.nav-scroll, .table-scroll')) return false;
+                    const bounds = element.getBoundingClientRect();
+                    return bounds.width && (bounds.left < -1 || bounds.right > innerWidth + 1);
+                })
+                .slice(0, 15)
+                .map(element => {
+                    const bounds = element.getBoundingClientRect();
+                    const style = getComputedStyle(element);
+                    return {
+                        tag: element.tagName, id: element.id,
+                        classes: element.getAttribute('class'),
+                        left: bounds.left, right: bounds.right, width: bounds.width,
+                        minWidth: style.minWidth, gridColumns: style.gridTemplateColumns
+                    };
+                })
+        })"""
+    )
+    assert geometry["documentWidth"] <= geometry["viewport"] + 1, geometry
 
 
 def screenshot(page, name):

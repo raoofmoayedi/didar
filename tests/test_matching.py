@@ -461,8 +461,7 @@ def test_undo_restores_membership_preserves_history_and_deactivates_label(factor
     assert variant.product_id is None and not variant.human_verified
     assert decision.product_id == product.pk and decision.reverted_at
     assert undo.decision == "undo" and undo.previous_product_id == product.pk
-    if hasattr(MatchLabel, "is_active"):
-        assert not MatchLabel.objects.get().is_active
+    assert not MatchLabel.objects.get().is_active
     assert variant.reviews.filter(status="pending").exists()
     with pytest.raises(ValidationError):
         undo_decision(decision, actor=staff)

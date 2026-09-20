@@ -37,10 +37,9 @@ class Command(BaseCommand):
                 queryset = MatchLabel.objects.select_related(
                     "variant__category", "product__category"
                 ).order_by("pk")
-                if "is_active" in {field.name for field in MatchLabel._meta.fields}:
-                    queryset = queryset.filter(is_active=True)
                 queryset = queryset.filter(
-                    Q(decision__isnull=True) | Q(decision__reverted_at__isnull=True)
+                    Q(decision__isnull=True) | Q(decision__reverted_at__isnull=True),
+                    is_active=True,
                 )
                 latest = {}
                 for label in queryset:

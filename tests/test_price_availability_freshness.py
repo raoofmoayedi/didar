@@ -17,7 +17,7 @@ from catalog.models import (
     Store,
 )
 from web.templatetags.market import money
-from web.views import decorate, pending_replacement_products
+from web.views import decorate
 
 pytestmark = pytest.mark.django_db
 
@@ -203,7 +203,7 @@ def test_retired_same_source_item_shows_price_without_review_approval(
     review.save(update_fields=["status"])
     response = client.get(reverse("category", args=[product.category.slug]))
     item = list(response.context["page_obj"])[0]
-    assert item.empty_price_label == REPLACEMENT_REVIEW
+    assert item.empty_price_label == UNVERIFIED
     assert REPLACEMENT_REVIEW not in response.content.decode()
     assert "تطبیق مشخصات بررسی نشده" in response.content.decode()
     assert money(19_000_000) in response.content.decode()
@@ -216,63 +216,6 @@ def test_retired_same_source_item_shows_price_without_review_approval(
     previous.refresh_from_db()
     assert replacement.product_id is None
     assert previous.product_id == product.pk and not previous.is_current
-
-
-@pytest.mark.parametrize(
-    "mismatch",
-    [
-        "external_id",
-        "page",
-        "older_revision",
-        "not_current",
-        "not_in_review",
-        "resolved_review",
-        "resolved_timestamp",
-        "other_product",
-        "disabled_source",
-        "inactive_store",
-        "demo_source",
-    ],
-)
-def test_review_explanation_requires_exact_live_retired_item_lineage(replacement_review, mismatch):
-    product, previous, replacement, review, now = replacement_review
-    if mismatch == "external_id":
-        replacement.external_id = "unrelated-item"
-    elif mismatch == "page":
-        replacement.page = ProductPage.objects.create(
-            source=previous.page.source,
-            external_id="other-page",
-            url="https://stock.example/other-product",
-        )
-    elif mismatch == "older_revision":
-        previous.revision = replacement.revision + 1
-        previous.save(update_fields=["revision"])
-    elif mismatch == "not_current":
-        replacement.is_current = False
-    elif mismatch == "not_in_review":
-        replacement.status = "unmatched"
-    elif mismatch == "resolved_review":
-        review.status = "resolved"
-        review.save(update_fields=["status"])
-    elif mismatch == "resolved_timestamp":
-        review.resolved_at = now
-        review.save(update_fields=["resolved_at"])
-    elif mismatch == "other_product":
-        replacement.product = BaseProduct.objects.create(
-            category=product.category,
-            title="Different product",
-            brand="Example",
-            model="Different",
-            identity_key="different-product",
-        )
-    elif mismatch == "disabled_source":
-        Source.objects.filter(pk=previous.page.source_id).update(enabled=False)
-    elif mismatch == "inactive_store":
-        Store.objects.filter(pk=previous.page.source.store_id).update(is_active=False)
-    elif mismatch == "demo_source":
-        Store.objects.filter(pk=previous.page.source.store_id).update(is_demo=True)
-    replacement.save()
-    assert decorate([product])[0].empty_price_label == UNVERIFIED
 
 
 @pytest.mark.parametrize(
@@ -313,21 +256,6 @@ def test_current_observation_takes_precedence_over_pending_replacement(
     assert item.store_count == int(availability == "in_stock" and price is not None)
 
 
-def test_pending_replacement_lookup_batches_products_without_cross_product_leakage(
-    replacement_review, django_assert_num_queries
-):
-    product, _, _, _, _ = replacement_review
-    unrelated = BaseProduct.objects.create(
-        category=product.category,
-        title="Unrelated product",
-        brand="Example",
-        model="Unrelated",
-        identity_key="unrelated-product",
-    )
-    with django_assert_num_queries(1):
-        assert pending_replacement_products([product, unrelated]) == {product.pk}
-
-
 @pytest.mark.parametrize("same_item", [True, False])
 def test_product_detail_explains_only_its_own_pending_replacement(
     client, replacement_review, same_item
@@ -338,7 +266,6 @@ def test_product_detail_explains_only_its_own_pending_replacement(
         replacement.save(update_fields=["external_id"])
     response = client.get(reverse("product", args=[product.pk]))
     assert response.status_code == 200
-    assert response.context["price_review_pending"] == same_item
     assert REPLACEMENT_REVIEW not in response.content.decode()
     if same_item:
         assert "تطبیق مشخصات بررسی نشده" in response.content.decode()
@@ -432,7 +359,7 @@ def test_detail_filter_mismatch_is_not_reported_as_pending_revision(client, repl
     )
     response = client.get(reverse("product", args=[product.pk]), {"color": "white"})
     assert response.status_code == 200
-    assert response.context["price_review_pending"] is False
+    assert REPLACEMENT_REVIEW not in response.content.decode()
     assert response.context["display_summary"]["min_price"] is None
     assert list(response.context["offers"]) == []
     assert response.context["offer_form"].cleaned_data["color"] == "white"
@@ -444,4 +371,4 @@ def test_invalid_detail_filters_do_not_claim_revision_caused_missing_price(
     product = replacement_review[0]
     response = client.get(reverse("product", args=[product.pk]), {"condition": "invalid"})
     assert response.status_code == 400
-    assert response.context["price_review_pending"] is False
+    assert REPLACEMENT_REVIEW not in response.content.decode()

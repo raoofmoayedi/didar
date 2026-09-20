@@ -178,11 +178,7 @@ def search_products(
         if terms and score < 0.09:
             continue
         summary = summaries.get(product.pk, {"min_price": None, "store_count": 0})
-        product.min_price = summary["min_price"]
-        product.price_offer_id = summary.get("offer_id")
-        product.store_count = summary["store_count"]
-        product.registration_unconfirmed = summary.get("registration_unconfirmed", False)
-        attach_price_display(product, quotes.get(product.pk, []))
+        attach_price_display(product, quotes.get(product.pk, []), summary=summary)
         product.rank = score
         if min_price not in (None, "") and (
             product.display_price is None or product.display_price < int(min_price)

@@ -7,7 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import connection, transaction
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Count, Q
 from django.http import Http404, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -66,42 +66,12 @@ def product_rows(product):
     return [(labels.get(key, key), value) for key, value in product.attributes.items()]
 
 
-def pending_replacement_products(products):
-    """Explain retired evidence without treating its replacement as a match."""
-    awaiting_review = SourceVariant.objects.filter(
-        page_id=OuterRef("page_id"),
-        external_id=OuterRef("external_id"),
-        revision__gt=OuterRef("revision"),
-        is_current=True,
-        product__isnull=True,
-        status="review",
-        reviews__status__in=["pending", "deferred"],
-        reviews__resolved_at__isnull=True,
-    )
-    return set(
-        SourceVariant.objects.filter(
-            product_id__in=[product.pk for product in products],
-            is_current=False,
-            product__is_active=True,
-            product__is_demo=False,
-            page__source__enabled=True,
-            page__source__store__is_active=True,
-            page__source__store__is_demo=False,
-        )
-        .filter(Exists(awaiting_review))
-        .values_list("product_id", flat=True)
-        .distinct()
-    )
-
-
 def decorate(products):
     products = list(products)
     sellers = catalog_sellers(products)
     summaries = catalog_price_summaries([p for p in products if not hasattr(p, "min_price")])
     quotes = observed_price_quotes([p for p in products if not hasattr(p, "observed_quotes")])
     availability = {}
-    fresh_observations = set()
-    pending_replacements = pending_replacement_products(products)
     now = timezone.now()
     oldest_observation = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
     latest_observation = now + timedelta(minutes=5)
@@ -129,8 +99,6 @@ def decorate(products):
             if oldest_observation <= offer.last_seen_at <= latest_observation
             else "unknown"
         )
-        if oldest_observation <= offer.last_seen_at <= latest_observation:
-            fresh_observations.add(product_id)
         availability.setdefault(product_id, set()).add(stock)
         offers_by_id[offer.pk] = offer
         if not offer.seller.is_demo:
@@ -141,14 +109,13 @@ def decorate(products):
                     "name": offer.seller.name,
                 }
     for product in products:
+        summary = None
         if not hasattr(product, "min_price"):
             summary = summaries.get(product.pk, {"min_price": None, "store_count": 0})
-            product.min_price = summary["min_price"]
-            product.price_offer_id = summary.get("offer_id")
-            product.store_count = summary["store_count"]
-            product.registration_unconfirmed = summary.get("registration_unconfirmed", False)
         attach_price_display(
-            product, getattr(product, "observed_quotes", quotes.get(product.pk, []))
+            product,
+            getattr(product, "observed_quotes", quotes.get(product.pk, [])),
+            summary=summary,
         )
         product.spec_preview = product_rows(product)[:3]
         offer = product.display_offer or offers_by_id.get(getattr(product, "price_offer_id", None))
@@ -165,19 +132,11 @@ def decorate(products):
         product.catalog_sellers = sellers.get(product.pk, [])
         product.other_store_count = max(0, len(product.catalog_sellers) - product.store_count)
         product.empty_price_label = "قیمت به‌روز موجود نیست"
-        product.price_review_pending = False
         if availability.get(product.pk) and availability[product.pk] <= {
             "out_of_stock",
             "discontinued",
         }:
             product.empty_price_label = "ناموجود در فروشگاه‌های بررسی‌شده"
-        elif (
-            product.min_price is None
-            and product.pk not in fresh_observations
-            and product.pk in pending_replacements
-        ):
-            product.empty_price_label = "در انتظار بررسی مشخصات نسخهٔ جدید"
-            product.price_review_pending = True
     return products
 
 
@@ -353,10 +312,6 @@ def product_detail(request, pk):
         if alternative["min_price"] is not None:
             display_summary = alternative
             registration_unconfirmed = True
-    price_review_pending = False
-    if valid and display_summary["min_price"] is None:
-        decorate([product])
-        price_review_pending = product.price_review_pending
     other_registration_offers = []
     other_registration_stores = []
     if valid and requires_registration(product) and not filters.get("registration"):
@@ -410,7 +365,6 @@ def product_detail(request, pk):
             "display_summary": display_summary,
             "price_source": offer_source(headline_offer) if headline_offer else None,
             "registration_unconfirmed": registration_unconfirmed,
-            "price_review_pending": price_review_pending,
             "observed_headline": observed_headline,
             "observed_summary": observed_summary,
             "observed_offers": observed_offers,
@@ -496,7 +450,7 @@ def store_detail(request, slug):
     )
     page = Paginator(products, 12).get_page(request.GET.get("page"))
     decorate(page.object_list)
-    pending_products = (
+    pending_count = (
         SourceVariant.objects.filter(
             page__source__store=store,
             page__source__enabled=True,
@@ -504,9 +458,10 @@ def store_detail(request, slug):
             product__isnull=True,
             status__in=["review", "unmatched"],
         )
-        .values("page_id", "page__title", "page__url")
-        .order_by("page__title")
+        .values("page_id")
+        .order_by()
         .distinct()
+        .count()
     )
     observed_offers = (
         public_observed_offers()
@@ -518,12 +473,6 @@ def store_detail(request, slug):
     for offer in offer_page:
         offer.is_stale = offer.last_seen_at < stale_before
         offer.match_confirmed = bool(offer.variant.product_id)
-        offer.is_demo_offer = (
-            offer.seller.is_demo
-            or offer.variant.page.source.store.is_demo
-            or bool(offer.variant.product_id and offer.variant.product.is_demo)
-        )
-        offer.source_url = "" if offer.is_demo_offer else source_product_url(offer.variant.page)
     return render(
         request,
         "web/store.html",
@@ -532,8 +481,7 @@ def store_detail(request, slug):
             "page_obj": page,
             "offer_page_obj": offer_page,
             "report_form": ReportForm(initial={"store": store.pk}),
-            "pending_products": pending_products[:12],
-            "pending_count": pending_products.count(),
+            "pending_count": pending_count,
         },
     )
 
@@ -724,9 +672,8 @@ def resolve_report(request, pk):
     return redirect("operations")
 
 
-def serialize_product(product, *, prepared=False):
-    if not prepared:
-        decorate([product])
+def serialize_product(product):
+    """Serialize a product after its filtered price display has been prepared."""
     return {
         "id": product.pk,
         "title": product.title,
@@ -791,7 +738,7 @@ def api_search(request):
             "count": len(products),
             "page": page.number,
             "pages": page.paginator.num_pages,
-            "results": [serialize_product(product, prepared=True) for product in items],
+            "results": [serialize_product(product) for product in items],
         },
         json_dumps_params={"ensure_ascii": False},
     )
@@ -814,20 +761,10 @@ def api_product(request, pk):
     filters = form.cleaned_data
     filters["registration"] = filters.get("registration") or None
     summary = price_summary(product, **filters)
-    data = serialize_product(product)
-    data["min_price"] = summary["min_price"]
-    data["registration_unconfirmed"] = False
-    data["store_count"] = summary["store_count"]
     quote_filters = {key: filters[key] for key in filters if request.GET.get(key)}
     quotes = observed_price_quotes([product], **quote_filters).get(product.pk, [])
-    observed = observed_price_summary(quotes)
-    headline = next((offer for offer in quotes if offer.pk == summary["offer_id"]), None)
-    headline = headline or observed.get("preferred_offer")
-    data["display_price"] = headline.price_toman if headline else None
-    data["display_price_kind"] = "comparable" if summary["min_price"] is not None else "observed"
-    data["display_offer"] = serialize_observed_offer(headline) if headline else None
-    data["observed_offer_count"] = observed["offer_count"]
-    data["observed_store_count"] = observed["store_count"]
+    attach_price_display(product, quotes, summary=summary)
+    data = serialize_product(product)
     data["observed_offers"] = [serialize_observed_offer(offer) for offer in quotes]
     data["attributes"] = product.attributes
     data["description"] = product.description

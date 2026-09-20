@@ -163,16 +163,17 @@ def _record(
 
 
 def _label(record, label, actor):
-    fields = {field.name for field in MatchLabel._meta.fields}
-    data = {"variant": record.variant, "product": record.product, "label": label, "actor": actor}
-    if "decision" in fields:
-        data["decision"] = record
     # A fresh explicit decision supersedes older labels for this pair.
-    if "is_active" in fields:
-        MatchLabel.objects.filter(
-            variant=record.variant, product=record.product, is_active=True
-        ).update(is_active=False)
-    return MatchLabel.objects.create(**data)
+    MatchLabel.objects.filter(
+        variant=record.variant, product=record.product, is_active=True
+    ).update(is_active=False)
+    return MatchLabel.objects.create(
+        variant=record.variant,
+        product=record.product,
+        label=label,
+        actor=actor,
+        decision=record,
+    )
 
 
 def _review(variant, reason, evidence=None, suggested=None, expected=None):
@@ -585,16 +586,13 @@ def undo_decision(decision, *, actor=None, reason="", evidence=None):
         variant.save(update_fields=["product", "status", "human_verified"])
         decision.reverted_at = timezone.now()
         decision.save(update_fields=["reverted_at"])
-        if "decision" in {field.name for field in MatchLabel._meta.fields} and "is_active" in {
-            field.name for field in MatchLabel._meta.fields
-        }:
-            MatchLabel.objects.filter(decision=decision).update(is_active=False)
-            MatchLabel.objects.filter(
-                pk__in=decision.evidence.get("superseded_label_ids", []),
-                variant=variant,
-                product=decision.product,
-                decision__reverted_at__isnull=True,
-            ).update(is_active=True)
+        MatchLabel.objects.filter(decision=decision).update(is_active=False)
+        MatchLabel.objects.filter(
+            pk__in=decision.evidence.get("superseded_label_ids", []),
+            variant=variant,
+            product=decision.product,
+            decision__reverted_at__isnull=True,
+        ).update(is_active=True)
         record = MatchDecision.objects.create(
             variant=variant,
             product=previous,

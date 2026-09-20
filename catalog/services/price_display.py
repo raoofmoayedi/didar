@@ -3,7 +3,12 @@
 from catalog.services.observed_pricing import observed_price_summary
 
 
-def attach_price_display(product, quotes):
+def attach_price_display(product, quotes, *, summary=None):
+    if summary is not None:
+        product.min_price = summary["min_price"]
+        product.price_offer_id = summary.get("offer_id")
+        product.store_count = summary["store_count"]
+        product.registration_unconfirmed = summary.get("registration_unconfirmed", False)
     product.observed_quotes = quotes
     product.observed_summary = observed_price_summary(quotes)
     product.display_offer = next(

@@ -38,9 +38,6 @@ class HTTPStatusError(CrawlError):
         super().__init__(f"HTTP {status_code} for {url}")
 
 
-HTTPError = HTTPStatusError
-
-
 def bounded_gzip(payload, maximum):
     try:
         decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
