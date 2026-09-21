@@ -19,6 +19,7 @@ from catalog.profiles import (
     normalize_brand,
     normalize_text,
 )
+from catalog.services.model_search import SearchResults, model_query, query_storage
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
@@ -130,6 +131,9 @@ def search_products(
     }
     if "ram_gb" not in requested and inferred.get("ram_gb"):
         requested["ram_gb"] = inferred["ram_gb"]
+    storage = query_storage(_query_terms(query))
+    if "storage_gb" not in requested and storage is not None:
+        requested["storage_gb"] = storage
     if requested:
         matching = []
         for product in products:
@@ -143,6 +147,9 @@ def search_products(
                 matching.append(product)
         products = matching
     terms = _query_terms(query)
+    requested_model = model_query(terms, catalog_brands=[product.brand for product in products])
+    if requested_model:
+        terms = " ".join(requested_model.tokens)
     vector_scores = np.zeros(len(products))
     if products and terms and mode != "lexical":
         corpus = tuple(
@@ -175,7 +182,8 @@ def search_products(
             if mode == "vector"
             else lexical * 0.6 + float(vector_scores[i]) * 0.4
         )
-        if terms and score < 0.09:
+        exact_model = requested_model is not None and requested_model.matches(product)
+        if terms and score < 0.09 and not exact_model:
             continue
         summary = summaries.get(product.pk, {"min_price": None, "store_count": 0})
         attach_price_display(product, quotes.get(product.pk, []), summary=summary)
@@ -204,7 +212,21 @@ def search_products(
         result.sort(key=lambda p: (p.display_price is None, p.is_demo, -counts.get(p.pk, 0)))
     else:
         result.sort(key=lambda p: (-p.rank, p.display_price is None, p.is_demo, p.title))
-    return result
+    if requested_model:
+        exact = [product for product in result if requested_model.matches(product)]
+        exact_ids = {product.pk for product in exact}
+        categories = {product.category_id for product in exact}
+        alternatives = [
+            product
+            for product in result
+            if product.pk not in exact_ids
+            and requested_model.related(product)
+            and (not categories or product.category_id in categories)
+        ]
+        if sort == "relevance":
+            alternatives.sort(key=requested_model.alternative_rank)
+        return SearchResults(exact, model_query=True, alternatives=alternatives[:6])
+    return SearchResults(result)
 
 
 def record_interaction(request, product, kind):

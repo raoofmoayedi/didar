@@ -195,7 +195,7 @@ def search_data(request, category_slug=None):
     query = data.pop("q", "")
     products = search_products(query, **data)
     page = Paginator(products, 12).get_page(request.GET.get("page"))
-    decorate(page.object_list)
+    decorate([*page.object_list, *products.alternatives])
     return form, products, page
 
 
@@ -241,6 +241,8 @@ def search(request, category_slug=None):
             "form": form,
             "page_obj": page,
             "result_count": len(products),
+            "model_query": getattr(products, "model_query", False),
+            "alternatives": getattr(products, "alternatives", []),
             "current_category": current_category,
             "brands": brands,
             "brand_options": brand_options,
@@ -732,13 +734,15 @@ def api_search(request):
         return JsonResponse(
             {"error": "invalid_filters", "details": form.errors.get_json_data()}, status=400
         )
-    items = decorate(list(page))
+    items = list(page)
     return JsonResponse(
         {
             "count": len(products),
             "page": page.number,
             "pages": page.paginator.num_pages,
             "results": [serialize_product(product) for product in items],
+            "model_query": products.model_query,
+            "alternatives": [serialize_product(product) for product in products.alternatives],
         },
         json_dumps_params={"ensure_ascii": False},
     )
