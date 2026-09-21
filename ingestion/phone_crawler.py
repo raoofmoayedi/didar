@@ -1,12 +1,19 @@
 """Conservative phone extraction for merchants discovered on the public web."""
 
 import re
+from urllib.parse import unquote, urlsplit
 
 from catalog.profiles import normalize_attributes, normalize_brand, normalize_text
 
 from .crawlers import JSONLDCrawler
 from .http import CrawlError
 from .retailer_claims import NEGATION, explicit_package
+
+
+def is_product_listing_url(url):
+    """Known taxonomy paths are listings even when their anchor says 'phone'."""
+    path = unquote(urlsplit(url).path).lower()
+    return bool(re.search(r"/(?:product-category|product-tag)(?:/|$)", path))
 
 
 def is_phone_title(value):

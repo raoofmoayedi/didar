@@ -74,6 +74,44 @@ def test_phone_only_discovery_filters_accessories_before_spending_fetch_budget()
     assert not result["errors"]
 
 
+def test_legacy_phone_selector_does_not_spend_product_quota_on_category_navigation():
+    from ingestion.merchants import PRODUCT_SELECTOR
+
+    merchant = source(catalog_config(product_selector=PRODUCT_SELECTOR, max_products=1))
+    merchant.config["phone_only"] = True
+    client = MockHTTP(
+        {
+            BASE + "/catalog": """
+        <a href="/product-category/mobile/samsung/">گوشی موبایل سامسونگ</a>
+        <a href="/product-tag/mobile/">گوشی موبایل</a>
+        <a href="/product/real-phone">گوشی موبایل مدل Alpha</a>
+    """
+        }
+    )
+    result = discover_product_urls(merchant, client)
+    assert [e["url"] for e in result["entries"]] == [BASE + "/product/real-phone"]
+    assert result["coverage"]["filtered_catalog_links"] == 2
+    assert not result["errors"]
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        ("/product-category/mobile/", True),
+        ("/product-tag/mobile/", True),
+        ("/PRODUCT-CATEGORY/mobile/", True),
+        ("/product%2Dcategory/mobile/", True),
+        ("/product-1234/", False),
+        ("/product/phone/", False),
+        ("/p/phone/", False),
+    ],
+)
+def test_phone_taxonomy_path_detection(path, expected):
+    from ingestion.phone_crawler import is_product_listing_url
+
+    assert is_product_listing_url(BASE + path) is expected
+
+
 def test_catalog_product_patterns_filter_other_categories_and_guard_product_redirects():
     client = MockHTTP(
         {
@@ -141,9 +179,7 @@ def test_explicitly_blocked_pagination_is_a_reported_scope_limit_without_retry_e
             '<a class="next" href="?page=2">Repeated next link</a>',
         }
     )
-    result = discover_product_urls(
-        source(catalog_config(skip_disallowed_pagination=True)), client
-    )
+    result = discover_product_urls(source(catalog_config(skip_disallowed_pagination=True)), client)
     assert len(result["entries"]) == 1
     assert client.calls == [BASE + "/robots.txt", BASE + "/catalog"]
     assert result["coverage"]["robots_blocked_pagination"] == 1

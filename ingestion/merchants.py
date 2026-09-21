@@ -23,7 +23,7 @@ from catalog.profiles import PROFILES
 from .crawlers import CrawlerRegistry
 from .discovery import RobotsPolicy
 from .http import CrawlError, CrossOriginRedirect, SafeHTTPClient, validate_source_url
-from .phone_crawler import is_phone_title
+from .phone_crawler import is_phone_title, is_product_listing_url
 from .services import _prepare
 
 QUERIES = (
@@ -268,7 +268,7 @@ def _inspect_merchant(urls, *, max_pages=6, deadline=None):
                     continue
                 label = anchor.get_text(" ", strip=True)
                 path = urlsplit(target).path
-                if re.search(r"/product(?:/|-)|/p/", path):
+                if re.search(r"/product(?:/|-)|/p/", path) and not is_product_listing_url(target):
                     if is_phone_title(label) or (
                         not label and re.search(r"mobile|phone", path, re.I)
                     ):

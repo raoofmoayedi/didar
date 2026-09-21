@@ -377,7 +377,16 @@ class _Discovery:
                 self.error(url, "A product_selector match has no link", kind="selector")
                 continue
             if self.source.config.get("phone_only"):
-                from .phone_crawler import is_phone_title
+                from .phone_crawler import is_phone_title, is_product_listing_url
+
+                # The legacy automatic selector includes /product-, which also
+                # matches WooCommerce /product-category/ navigation. Exclude
+                # taxonomy pages before they consume the bounded product quota.
+                if is_product_listing_url(urljoin(url, link.get("href", ""))):
+                    self.coverage["filtered_catalog_links"] = (
+                        self.coverage.get("filtered_catalog_links", 0) + 1
+                    )
+                    continue
 
                 label = node.get_text(" ", strip=True)
                 if not label:

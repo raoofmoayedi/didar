@@ -346,15 +346,14 @@ def test_review_and_human_decisions_are_not_requeued_by_backlog_recovery(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_celery_retries_are_bounded_and_release_lease_between_attempts(scheduler_source):
+def test_eager_failure_defers_retry_instead_of_recursively_recrawling(scheduler_source):
     scheduler_source.adapter = "missing-adapter"
     scheduler_source.save(update_fields=["adapter"])
     result = crawl_source_task.apply(args=[scheduler_source.pk], throw=False)
     assert result.failed()
-    assert (
-        CrawlRun.objects.filter(source=scheduler_source, status="failed").count()
-        == crawl_source_task.max_retries + 1
-    )
+    # Celery's eager apply() executes retry signatures immediately, ignoring
+    # countdown. The next scheduler cycle must perform the next attempt instead.
+    assert CrawlRun.objects.filter(source=scheduler_source, status="failed").count() == 1
     scheduler_source.refresh_from_db()
     assert (
         scheduler_source.crawl_lease_token == "" and scheduler_source.crawl_lease_expires_at is None
@@ -362,6 +361,82 @@ def test_celery_retries_are_bounded_and_release_lease_between_attempts(scheduler
     assert scheduler_source.next_crawl_at < timezone.now() + timedelta(minutes=16)
     assert crawl_source_task.acks_late and crawl_source_task.reject_on_worker_lost
     assert crawl_source_task.soft_time_limit < crawl_source_task.time_limit < 1800
+
+
+@pytest.mark.django_db
+def test_late_sources_get_a_fresh_lease_after_a_long_eager_crawl(scheduler_source, monkeypatch):
+    from ingestion.tasks import LEASE_SECONDS, _claim_worker_lease, _release_lease
+
+    second = Source.objects.create(
+        store=scheduler_source.store,
+        key="second",
+        adapter="inline",
+        base_url="https://second.example",
+        next_crawl_at=timezone.now(),
+    )
+    clock = [timezone.now()]
+    monkeypatch.setattr("ingestion.tasks.timezone.now", lambda: clock[0])
+    seen = []
+
+    def execute(source_id, lease_token):
+        source, skipped = _claim_worker_lease(source_id, lease_token)
+        assert skipped is None
+        assert source.crawl_lease_expires_at == clock[0] + timedelta(seconds=LEASE_SECONDS)
+        seen.append(source_id)
+        _release_lease(source_id, source._crawl_lease_token)
+        clock[0] += timedelta(seconds=LEASE_SECONDS + 1)
+
+    monkeypatch.setattr("ingestion.tasks.crawl_source_task.delay", execute)
+    assert crawl_due_sources()["scheduled"] == [scheduler_source.pk, second.pk]
+    assert seen == [scheduler_source.pk, second.pk]
+
+
+@pytest.mark.django_db
+def test_oldest_due_source_is_dispatched_before_a_recent_retry(scheduler_source, monkeypatch):
+    older = Source.objects.create(
+        store=scheduler_source.store,
+        key="neglected",
+        adapter="inline",
+        base_url="https://neglected.example",
+        next_crawl_at=timezone.now() - timedelta(days=1),
+    )
+    dispatch = Mock()
+    monkeypatch.setattr("ingestion.tasks.crawl_source_task.delay", dispatch)
+    assert crawl_due_sources()["scheduled"] == [older.pk, scheduler_source.pk]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_async_worker_still_requests_a_delayed_retry(scheduler_source, monkeypatch):
+    from celery.exceptions import Retry
+
+    scheduler_source.adapter = "missing-adapter"
+    scheduler_source.save(update_fields=["adapter"])
+    retry = Mock(side_effect=Retry())
+    monkeypatch.setattr(crawl_source_task, "retry", retry)
+    crawl_source_task.push_request(called_directly=False, is_eager=False, retries=1)
+    try:
+        with pytest.raises(Retry):
+            crawl_source_task.run(scheduler_source.pk)
+    finally:
+        crawl_source_task.pop_request()
+    assert retry.call_args.kwargs["countdown"] == 120
+    assert CrawlRun.objects.filter(source=scheduler_source).count() == 1
+    scheduler_source.refresh_from_db()
+    assert not scheduler_source.crawl_lease_token
+
+
+@pytest.mark.django_db
+def test_retry_backoff_survives_polling_cycles_and_resets_on_success(scheduler_source):
+    from ingestion.tasks import _source_retry_at
+
+    for failures, seconds in enumerate([60, 120, 240, 480, 900, 900], 1):
+        CrawlRun.objects.create(
+            source=scheduler_source, status="failed", finished_at=timezone.now()
+        )
+        remaining = (_source_retry_at(scheduler_source.pk) - timezone.now()).total_seconds()
+        assert seconds - 1 < remaining <= seconds
+    CrawlRun.objects.create(source=scheduler_source, status="success", finished_at=timezone.now())
+    assert 59 < (_source_retry_at(scheduler_source.pk) - timezone.now()).total_seconds() <= 60
 
 
 @pytest.mark.django_db

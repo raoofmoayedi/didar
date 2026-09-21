@@ -50,7 +50,12 @@ class Command(BaseCommand):
         force = options["force_discovery"]
         try:
             while True:
-                result = discover_merchants(force=force, max_stores=options["max_stores"])
+                # Discovery is optional intake. Its failure must not prevent
+                # already configured shops from refreshing their prices.
+                try:
+                    result = discover_merchants(force=force, max_stores=options["max_stores"])
+                except Exception as error:
+                    result = {"status": "failed", "error_type": type(error).__name__}
                 self.stdout.write(json.dumps(result, ensure_ascii=True))
                 force = False
                 if not options["discover_only"]:

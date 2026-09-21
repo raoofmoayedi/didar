@@ -48,6 +48,23 @@ def _retry_at(retries=0):
     )
 
 
+def _source_retry_at(source_id, retries=0):
+    # Eager runs do not retain Celery's retry counter between polling cycles.
+    # Count consecutive recorded failures so a broken source cannot be crawled
+    # at full speed forever. A successful run resets the backoff, capped at 15m.
+    failures = 0
+    for status in (
+        CrawlRun.objects.filter(source_id=source_id)
+        .exclude(status="running")
+        .order_by("-pk")
+        .values_list("status", flat=True)[:5]
+    ):
+        if status == "success":
+            break
+        failures += 1
+    return _retry_at(max(retries, failures - 1))
+
+
 def _release_lease(source_id, token, *, retry_at=None):
     fields = {"crawl_lease_token": "", "crawl_lease_expires_at": None}
     if retry_at is not None:
@@ -193,7 +210,7 @@ def crawl_source_task(self, source_id, lease_token=None):
     try:
         source, skipped = _claim_worker_lease(source_id, lease_token)
     except Exception as error:
-        if not self.request.called_directly:
+        if not self.request.called_directly and not self.request.is_eager:
             raise self.retry(
                 exc=error,
                 args=(source_id,),
@@ -223,13 +240,17 @@ def crawl_source_task(self, source_id, lease_token=None):
         logger.warning("Stopped stale crawl worker for source %s", source_id)
         return {"source": source.key, "status": "lease_lost"}
     except Exception as error:
-        released = _release_lease(source_id, token, retry_at=_retry_at(self.request.retries))
+        released = _release_lease(
+            source_id, token, retry_at=_source_retry_at(source_id, self.request.retries)
+        )
         if not released:
             logger.warning(
                 "Failed old crawl cannot retry over the new owner of source %s", source_id
             )
             return {"source": source.key, "status": "lease_lost"}
-        if not self.request.called_directly:
+        # Eager Celery retries recurse immediately instead of waiting for the
+        # countdown. Persist the retry deadline and let polling resume it later.
+        if not self.request.called_directly and not self.request.is_eager:
             raise self.retry(
                 exc=error,
                 args=(source_id,),
@@ -269,7 +290,11 @@ def crawl_due_sources(source_ids=None):
     due = Source.objects.filter(
         live_data("store__"), scope, enabled=True, store__is_active=True, next_crawl_at__lte=now
     ).filter(_available_lease(now))
-    for source_id in list(due.values_list("pk", flat=True)):
+    for source_id in list(due.order_by("next_crawl_at", "pk").values_list("pk", flat=True)):
+        # Eager workers execute the entire crawl inside delay(). A cycle can
+        # outlast a lease: each claim needs its own clock, not the cycle's start.
+        # Oldest-due ordering also gives neglected sources a turn before retries.
+        claimed_at = timezone.now()
         token = uuid.uuid4().hex
         claimed = (
             Source.objects.filter(
@@ -277,12 +302,12 @@ def crawl_due_sources(source_ids=None):
                 pk=source_id,
                 enabled=True,
                 store__is_active=True,
-                next_crawl_at__lte=now,
+                next_crawl_at__lte=claimed_at,
             )
-            .filter(_available_lease(now))
+            .filter(_available_lease(claimed_at))
             .update(
                 crawl_lease_token=token,
-                crawl_lease_expires_at=now + timedelta(seconds=LEASE_SECONDS),
+                crawl_lease_expires_at=claimed_at + timedelta(seconds=LEASE_SECONDS),
             )
         )
         if not claimed:

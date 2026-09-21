@@ -87,3 +87,26 @@ def test_discover_only_does_not_crawl_or_report_unrelated_health(automatic_loop)
     discovery.assert_called_once()
     crawl.assert_not_called()
     health.assert_not_called()
+
+
+def test_discovery_exception_does_not_skip_existing_sources(automatic_loop):
+    discovery, crawl, health = automatic_loop
+    discovery.side_effect = RuntimeError("private discovery failure details")
+    stdout = StringIO()
+    with pytest.raises(CommandError, match="Discovery failed"):
+        call_command("auto_crawl", once=True, stdout=stdout)
+    crawl.assert_called_once()
+    health.assert_called_once()
+    assert json.loads(stdout.getvalue().splitlines()[0]) == {
+        "status": "failed",
+        "error_type": "RuntimeError",
+    }
+    assert "private discovery" not in stdout.getvalue()
+
+
+def test_discovery_exception_does_not_terminate_continuous_loop(automatic_loop, monkeypatch):
+    discovery, crawl, health = automatic_loop
+    discovery.side_effect = [RuntimeError("discovery failed"), {"status": "skipped"}]
+    monkeypatch.setattr(auto_crawl.time, "sleep", Mock(side_effect=[None, KeyboardInterrupt()]))
+    call_command("auto_crawl", stdout=StringIO())
+    assert discovery.call_count == crawl.call_count == health.call_count == 2
