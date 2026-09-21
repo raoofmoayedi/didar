@@ -4,23 +4,8 @@ import re
 from dataclasses import dataclass
 
 from catalog.profiles import BRAND_ALIASES, PROFILES, normalize_brand, normalize_text
+from catalog.services.search_aliases import MODEL_ALIASES
 
-_ALIASES = {
-    "آیفون": "iphone",
-    "ایفون": "iphone",
-    "آی فون": "iphone",
-    "گلکسی": "galaxy",
-    "گالکسی": "galaxy",
-    "ردمی": "redmi",
-    "پوکو": "poco",
-    "پرو": "pro",
-    "مکس": "max",
-    "اولترا": "ultra",
-    "پلاس": "plus",
-    "نوت": "note",
-    "پرومکس": "pro max",
-    "promax": "pro max",
-}
 _CAPACITY = re.compile(r"(?<!\w)(\d+)\s*(?:gb|گیگابایت|گیگ)(?!\w)")
 
 
@@ -31,7 +16,7 @@ def model_tokens(text, *, strip_region=False):
         text = re.sub(r"(?<!\w)a\d{4}(?!\w)", " ", text)
     text = text.replace("+", " plus ")
     text = re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", text)
-    for alias, replacement in sorted(_ALIASES.items(), key=lambda item: -len(item[0])):
+    for alias, replacement in sorted(MODEL_ALIASES.items(), key=lambda item: -len(item[0])):
         text = re.sub(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", replacement, text)
     return tuple(re.findall(r"[^\W\d_]+|\d+", text))
 

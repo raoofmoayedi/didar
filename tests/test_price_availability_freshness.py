@@ -22,7 +22,7 @@ from web.views import decorate
 pytestmark = pytest.mark.django_db
 
 UNAVAILABLE = "ناموجود در فروشگاه‌های بررسی‌شده"
-UNVERIFIED = "قیمت به‌روز موجود نیست"
+UNVERIFIED = "قیمت قابل نمایش موجود نیست"
 REPLACEMENT_REVIEW = "در انتظار بررسی مشخصات نسخهٔ جدید"
 
 

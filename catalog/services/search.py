@@ -23,6 +23,7 @@ from catalog.services.model_search import SearchResults, model_query, query_stor
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
+from catalog.services.search_aliases import CATEGORY_TERMS, normalize_search_text
 from catalog.services.source_search import search_source_offers
 from catalog.services.visibility import live_data
 
@@ -54,20 +55,13 @@ def _corpus_index(corpus):
 
 
 def parse_query(query):
-    text = normalize_text(query)
+    text = normalize_search_text(query)
     result = {}
     for slug, profile in PROFILES.items():
         if normalize_text(profile["name"]) in text:
             result["category"] = slug
-    for word, slug in {
-        "گوشی": "phone",
-        "لپ تاپ": "laptop",
-        "ایرباد": "audio",
-        "هدفون": "audio",
-        "روتر": "network",
-        "مودم": "network",
-    }.items():
-        if word in text:
+    for word, slug in CATEGORY_TERMS.items():
+        if re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text):
             result["category"] = slug
     budget = _BUDGET.search(text)
     if budget:
@@ -94,7 +88,7 @@ def parse_query(query):
 
 
 def _query_terms(query):
-    text = normalize_text(query)
+    text = normalize_search_text(query)
     text = _BUDGET.sub(" ", text)
     text = _RAM.sub(" ", text)
     for alias, brand in sorted(BRAND_ALIASES.items(), key=lambda item: -len(item[0])):
@@ -154,7 +148,7 @@ def search_products(
     vector_scores = np.zeros(len(products))
     if products and terms and mode != "lexical":
         corpus = tuple(
-            normalize_text(
+            normalize_search_text(
                 " ".join([p.title, p.brand, p.model, p.category.name, str(p.attributes)])
             )
             for p in products
@@ -171,7 +165,7 @@ def search_products(
         **{key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)},
     )
     for i, product in enumerate(products):
-        haystack = normalize_text(
+        haystack = normalize_search_text(
             f"{product.title} {product.brand} {product.model} {product.category.name}"
         )
         tokens = terms.split()

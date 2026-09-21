@@ -131,7 +131,7 @@ def decorate(products):
         ]
         product.catalog_sellers = sellers.get(product.pk, [])
         product.other_store_count = max(0, len(product.catalog_sellers) - product.store_count)
-        product.empty_price_label = "قیمت به‌روز موجود نیست"
+        product.empty_price_label = "قیمت قابل نمایش موجود نیست"
         if availability.get(product.pk) and availability[product.pk] <= {
             "out_of_stock",
             "discontinued",
