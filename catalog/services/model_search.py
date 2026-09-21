@@ -3,8 +3,12 @@
 import re
 from dataclasses import dataclass
 
-from catalog.profiles import BRAND_ALIASES, PROFILES, normalize_brand, normalize_text
-from catalog.services.search_aliases import MODEL_ALIASES
+from catalog.profiles import BRAND_ALIASES, PROFILES, normalize_text
+from catalog.services.search_aliases import (
+    BRAND_GROUPS,
+    MODEL_ALIASES,
+    normalize_search_brand,
+)
 
 _CAPACITY = re.compile(r"(?<!\w)(\d+)\s*(?:gb|گیگابایت|گیگ)(?!\w)")
 
@@ -33,7 +37,7 @@ class ModelQuery:
     network: str = ""
 
     def matches(self, product):
-        if self.brand and normalize_brand(product.brand) != self.brand:
+        if self.brand and normalize_search_brand(product.brand) != self.brand:
             return False
         if self.network and self.network not in re.sub(
             r"\s+", "", normalize_text(f"{product.model} {product.attributes.get('network', '')}")
@@ -49,10 +53,36 @@ class ModelQuery:
         tokens = model_tokens(product.model, strip_region=not region_requested)
         # Allow a missing family prefix (A57 -> Galaxy A57), but never an
         # unrequested suffix (iPhone 13 -> iPhone 13 Pro / Pro Max).
-        return len(tokens) >= len(self.tokens) and tokens[-len(self.tokens) :] == self.tokens
+        exact = len(tokens) >= len(self.tokens) and tokens[-len(self.tokens) :] == self.tokens
+        # A generation query names a family for configurable computers/consoles,
+        # whose model fields also carry edition, CPU, case size or regional codes.
+        families = {
+            "playstation",
+            "macbook",
+            "ideapad",
+            "thinkpad",
+            "vivobook",
+            "zenbook",
+            "victus",
+            "legion",
+            "nitro",
+            "aspire",
+            "watch",
+            "ipad",
+            "airpods",
+            "eos",
+            "lumix",
+            "alpha",
+        }
+        family = self.tokens[0] in families or self.tokens[:2] in {
+            ("galaxy", "buds"),
+            ("redmi", "buds"),
+            ("galaxy", "tab"),
+        }
+        return exact or (family and tokens[: len(self.tokens)] == self.tokens)
 
     def related(self, product):
-        if self.brand and normalize_brand(product.brand) != self.brand:
+        if self.brand and normalize_search_brand(product.brand) != self.brand:
             return False
         tokens = model_tokens(product.model)
         first_number = next(i for i, token in enumerate(self.tokens) if token.isdigit())
@@ -73,7 +103,11 @@ class ModelQuery:
 
 def model_query(terms, *, catalog_brands=()):
     text = _CAPACITY.sub(" ", terms)
-    brands = set(BRAND_ALIASES.values()) | {normalize_brand(brand) for brand in catalog_brands}
+    brands = (
+        set(BRAND_GROUPS)
+        | set(BRAND_ALIASES.values())
+        | {normalize_search_brand(brand) for brand in catalog_brands}
+    ) - {"poco"}
     words = text.split()
     brand = next((word for word in words if word in brands), "")
     ignored = brands | {"گوشی", "موبایل", "مدل", "phone", "smartphone", "حافظه", "ظرفیت"}

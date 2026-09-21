@@ -6,9 +6,10 @@ from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
 
-from catalog.profiles import UNKNOWN, normalize_attributes, normalize_brand, normalize_text
+from catalog.profiles import UNKNOWN, normalize_attributes, normalize_text
 from catalog.services.model_search import model_tokens
 from catalog.services.observed_pricing import public_observed_offers
+from catalog.services.search_aliases import normalize_search_brand
 
 _MODIFIERS = {"pro", "max", "plus", "mini", "ultra", "fe", "lite", "neo", "prime", "s", "t"}
 _ACCESSORY = re.compile(
@@ -18,7 +19,7 @@ _ACCESSORY = re.compile(
 
 def listing_matches(requested, variant):
     """A title hit is a search result, never evidence of cross-store identity."""
-    brand = normalize_brand(variant.brand)
+    brand = normalize_search_brand(variant.brand)
     if requested.brand and brand not in UNKNOWN and brand != requested.brand:
         return False
     if (variant.category.slug == "phone" or requested.tokens[0] in {"iphone", "galaxy"}) and (
@@ -109,7 +110,7 @@ def search_source_offers(
     stale_before = timezone.now() - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
     for offer in offers.order_by("pk"):
         variant = offer.variant
-        if brand and normalize_brand(variant.brand) != normalize_brand(brand):
+        if brand and normalize_search_brand(variant.brand) != normalize_search_brand(brand):
             continue
         if not listing_matches(requested, variant):
             continue

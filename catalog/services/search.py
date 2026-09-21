@@ -16,14 +16,18 @@ from catalog.profiles import (
     BRAND_ALIASES,
     PROFILES,
     normalize_attributes,
-    normalize_brand,
     normalize_text,
 )
 from catalog.services.model_search import SearchResults, model_query, query_storage
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
-from catalog.services.search_aliases import CATEGORY_TERMS, normalize_search_text
+from catalog.services.search_aliases import (
+    CATEGORY_TERMS,
+    FAMILY_CATEGORIES,
+    normalize_search_brand,
+    normalize_search_text,
+)
 from catalog.services.source_search import search_source_offers
 from catalog.services.visibility import live_data
 
@@ -63,6 +67,11 @@ def parse_query(query):
     for word, slug in CATEGORY_TERMS.items():
         if re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text):
             result["category"] = slug
+    if "category" not in result:
+        for family, slug in sorted(FAMILY_CATEGORIES.items(), key=lambda item: -len(item[0])):
+            if re.search(r"(?<!\w)" + re.escape(family) + r"(?!\w)", text):
+                result["category"] = slug
+                break
     budget = _BUDGET.search(text)
     if budget:
         multiplier = {"میلیون": 1_000_000, "هزار": 1000, None: 1}[budget.group(2)]
@@ -116,9 +125,11 @@ def search_products(
     )
     if category:
         qs = qs.filter(category__slug=category)
-    if brand:
-        qs = qs.filter(brand__iexact=normalize_brand(brand))
     products = list(qs.order_by("pk"))
+    if brand:
+        products = [
+            p for p in products if normalize_search_brand(p.brand) == normalize_search_brand(brand)
+        ]
     requested = {
         key: filters[key]
         for key in ("ram_gb", "storage_gb", "screen_inches", "connectivity", "edition")
@@ -221,11 +232,20 @@ def search_products(
         if sort == "relevance":
             alternatives.sort(key=requested_model.alternative_rank)
         source_offers = search_source_offers(
-            requested_model, category=category, brand=brand, attributes=requested,
-            min_price=min_price, max_price=max_price, sort=sort, **filters,
+            requested_model,
+            category=category,
+            brand=brand,
+            attributes=requested,
+            min_price=min_price,
+            max_price=max_price,
+            sort=sort,
+            **filters,
         )
         return SearchResults(
-            exact, model_query=True, alternatives=alternatives[:6], source_offers=source_offers,
+            exact,
+            model_query=True,
+            alternatives=alternatives[:6],
+            source_offers=source_offers,
         )
     return SearchResults(result)
 
