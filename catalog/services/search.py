@@ -23,6 +23,7 @@ from catalog.services.model_search import SearchResults, model_query, query_stor
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
+from catalog.services.source_search import search_source_offers
 from catalog.services.visibility import live_data
 
 _BUDGET = re.compile(
@@ -225,7 +226,13 @@ def search_products(
         ]
         if sort == "relevance":
             alternatives.sort(key=requested_model.alternative_rank)
-        return SearchResults(exact, model_query=True, alternatives=alternatives[:6])
+        source_offers = search_source_offers(
+            requested_model, category=category, brand=brand, attributes=requested,
+            min_price=min_price, max_price=max_price, sort=sort, **filters,
+        )
+        return SearchResults(
+            exact, model_query=True, alternatives=alternatives[:6], source_offers=source_offers,
+        )
     return SearchResults(result)
 
 

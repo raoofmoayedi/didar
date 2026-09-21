@@ -1,0 +1,136 @@
+"""Find merchant listings without promoting them to verified catalog products."""
+
+import re
+from datetime import timedelta
+
+from django.conf import settings
+from django.utils import timezone
+
+from catalog.profiles import UNKNOWN, normalize_attributes, normalize_brand, normalize_text
+from catalog.services.model_search import model_tokens
+from catalog.services.observed_pricing import public_observed_offers
+
+_MODIFIERS = {"pro", "max", "plus", "mini", "ultra", "fe", "lite", "neo", "prime", "s", "t"}
+_ACCESSORY = re.compile(
+    r"\b(?:case|cover|charger|cable|protector|battery)\b|قاب|کاور|گلس|شارژر|باتری|کابل|محافظ"
+)
+
+
+def listing_matches(requested, variant):
+    """A title hit is a search result, never evidence of cross-store identity."""
+    brand = normalize_brand(variant.brand)
+    if requested.brand and brand not in UNKNOWN and brand != requested.brand:
+        return False
+    if (variant.category.slug == "phone" or requested.tokens[0] in {"iphone", "galaxy"}) and (
+        _ACCESSORY.search(normalize_text(variant.title))
+    ):
+        return False
+    if requested.matches(variant):
+        return True
+    # Prefer the supplied model; titles fill missing models, not contradictions.
+    text = variant.model if normalize_text(variant.model) not in UNKNOWN else variant.title
+    tokens = model_tokens(text)
+    wanted = requested.tokens
+    for start in range(len(tokens) - len(wanted) + 1):
+        end = start + len(wanted)
+        if tokens[start:end] != wanted:
+            continue
+        if end < len(tokens) and tokens[end] in _MODIFIERS:
+            continue
+        if (
+            end < len(tokens)
+            and re.fullmatch(r"[a-z]+", tokens[end])
+            and tokens[end]
+            not in {
+                "gb",
+                "tb",
+                "ram",
+                "storage",
+                "capacity",
+                "dual",
+                "single",
+                "sim",
+                "ch",
+                "za",
+                "hn",
+                "ll",
+                "a",
+                "new",
+                "used",
+                "refurbished",
+            }
+        ):
+            continue
+        if (
+            end < len(tokens)
+            and tokens[end].isdigit()
+            and tokens[end]
+            not in {
+                "32",
+                "64",
+                "128",
+                "256",
+                "512",
+                "1024",
+                "2048",
+            }
+        ):
+            continue
+        if requested.network:
+            network_text = normalize_text(f"{text} {variant.attributes.get('network', '')}")
+            if not re.search(r"(?<!\w)" + requested.network[0] + r"\s*g(?!\w)", network_text):
+                continue
+        return True
+    return False
+
+
+def search_source_offers(
+    requested,
+    *,
+    category="",
+    brand="",
+    attributes=None,
+    min_price=None,
+    max_price=None,
+    sort="relevance",
+    **filters,
+):
+    offers = public_observed_offers().filter(variant__product__isnull=True)
+    if category:
+        offers = offers.filter(variant__category__slug=category)
+    if min_price not in (None, ""):
+        offers = offers.filter(price_toman__gte=min_price)
+    if max_price not in (None, ""):
+        offers = offers.filter(price_toman__lte=max_price)
+    for key in ("color", "condition", "registration"):
+        if filters.get(key) and filters[key] != "any":
+            offers = offers.filter(**{key: normalize_text(filters[key])})
+    result = []
+    stale_before = timezone.now() - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
+    for offer in offers.order_by("pk"):
+        variant = offer.variant
+        if brand and normalize_brand(variant.brand) != normalize_brand(brand):
+            continue
+        if not listing_matches(requested, variant):
+            continue
+        if attributes:
+            try:
+                wanted = normalize_attributes(variant.category.slug, attributes)
+                actual = normalize_attributes(variant.category.slug, variant.attributes)
+            except ValueError:
+                continue
+            if wanted.keys() != attributes.keys() or any(
+                actual.get(k) != v for k, v in wanted.items()
+            ):
+                continue
+        offer.is_stale = offer.last_seen_at < stale_before
+        offer.match_confirmed = False
+        offer.comparison_eligible = False
+        result.append(offer)
+    if sort in {"price_asc", "price_desc"}:
+        result.sort(key=lambda o: o.price_toman, reverse=sort == "price_desc")
+    elif sort == "newest":
+        result.sort(key=lambda o: o.last_seen_at, reverse=True)
+    else:
+        result.sort(key=lambda o: (o.is_stale, o.availability != "in_stock", o.price_toman, o.pk))
+    return result

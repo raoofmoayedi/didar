@@ -104,7 +104,8 @@ def model_query(terms, *, catalog_brands=()):
 
 
 class SearchResults(list):
-    def __init__(self, products=(), *, model_query=False, alternatives=()):
+    def __init__(self, products=(), *, model_query=False, alternatives=(), source_offers=()):
         super().__init__(products)
         self.model_query = model_query
         self.alternatives = list(alternatives)
+        self.source_offers = list(source_offers)

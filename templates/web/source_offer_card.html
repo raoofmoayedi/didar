@@ -1,0 +1,13 @@
+{% load market %}
+<article class="product-card">
+  <a class="product-art art-{{ offer.variant.category.slug }}" href="{% url 'offer' offer.pk %}" tabindex="-1" aria-hidden="true">{% include 'web/product_visual.html' with category_slug=offer.variant.category.slug visual_product=offer.variant %}<span class="art-brand">{{ offer.variant.brand }}</span></a>
+  <div class="card-body">
+    <a class="eyebrow" href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a>
+    <h3><a href="{% url 'offer' offer.pk %}" dir="auto">{{ offer.variant.title }}</a></h3>
+    <div class="card-price"><small>قیمت ثبت‌شده</small> <strong>{{ offer.price_toman|money }}</strong> <small>تومان</small></div>
+    {% include 'web/observed_price_status.html' %}
+    <p class="muted">آخرین دریافت: <time datetime="{{ offer.last_seen_at|date:'c' }}">{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time></p>
+    <div class="card-bottom"><a class="button secondary small" href="{% url 'offer' offer.pk %}">جزئیات پیشنهاد ←</a></div>
+    {% with source_url=offer.variant.page|source_product_url %}{% if source_url and not offer.seller.is_demo and not offer.variant.page.source.store.is_demo %}<a class="source-product-link" href="{{ source_url }}" target="_blank" rel="noopener noreferrer">مشاهده در فروشگاه ↗</a>{% endif %}{% endwith %}
+  </div>
+</article>

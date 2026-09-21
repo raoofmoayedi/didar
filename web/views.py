@@ -195,6 +195,9 @@ def search_data(request, category_slug=None):
     query = data.pop("q", "")
     products = search_products(query, **data)
     page = Paginator(products, 12).get_page(request.GET.get("page"))
+    products.source_offer_page = Paginator(products.source_offers, 12).get_page(
+        request.GET.get("offer_page")
+    )
     decorate([*page.object_list, *products.alternatives])
     return form, products, page
 
@@ -241,6 +244,8 @@ def search(request, category_slug=None):
             "form": form,
             "page_obj": page,
             "result_count": len(products),
+            "total_result_count": len(products) + len(getattr(products, "source_offers", [])),
+            "source_offer_page": getattr(products, "source_offer_page", None),
             "model_query": getattr(products, "model_query", False),
             "alternatives": getattr(products, "alternatives", []),
             "current_category": current_category,
@@ -742,6 +747,11 @@ def api_search(request):
             "pages": page.paginator.num_pages,
             "results": [serialize_product(product) for product in items],
             "model_query": products.model_query,
+            "total_count": len(products) + len(products.source_offers),
+            "source_offer_count": len(products.source_offers),
+            "source_offer_page": products.source_offer_page.number,
+            "source_offer_pages": products.source_offer_page.paginator.num_pages,
+            "source_offers": [serialize_observed_offer(o) for o in products.source_offer_page],
             "alternatives": [serialize_product(product) for product in products.alternatives],
         },
         json_dumps_params={"ensure_ascii": False},
