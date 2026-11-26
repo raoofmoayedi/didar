@@ -53,7 +53,10 @@ FARNAA_SEGMENTS = {
     "laptop": {"laptop"},
     "tablet": {"tablet"},
     "television": {"television"},
-    "audio": {"handsfree", "headphone", "headset", "headphones-headsets-and-hands-free"},
+    "audio": {
+        "handsfree", "headphone", "headset", "headphones-and-headsets",
+        "headphones-headsets-and-hands-free",
+    },
     "watch": {"smart-watch", "smartwatch", "smart-watch-and-bracelet"},
     "console": {"console", "game-console"},
 }
@@ -75,7 +78,10 @@ def category_discovery(adapter, category, *, max_pages=3, max_products=90):
         # before the retailer serves its title slug. Both shapes are in scope.
         products = ["/product-[0-9]*"]
     else:
-        selector = '.item-product .title-box a[href^="/product/"]'
+        selector = (
+            '.item-product .title-box a[href^="/product/"], '
+            'article.plp-card .plp-card__title a[href^="/product/"]'
+        )
         products = [f"/product/[0-9]*/{segment}/*" for segment in sorted(FARNAA_SEGMENTS[category])]
     return {
         "catalogs": [{"url": definition["origin"] + path, "category": category}],
@@ -229,6 +235,7 @@ class Command(BaseCommand):
                         "max_response_bytes": 10485760,
                         "timeout_seconds": 20,
                         "retries": 1,
+                        "cache_images": True,
                         "allow_structured_identity": options["auto_catalog"],
                         "selection": {
                             "catalog_url": url,

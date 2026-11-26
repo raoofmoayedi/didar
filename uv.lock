@@ -249,6 +249,7 @@ dependencies = [
     { name = "django" },
     { name = "joblib" },
     { name = "numpy" },
+    { name = "pillow" },
     { name = "psycopg", extra = ["binary"] },
     { name = "redis" },
     { name = "requests" },
@@ -259,7 +260,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "pillow" },
     { name = "playwright" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -274,6 +274,7 @@ requires-dist = [
     { name = "django", specifier = ">=5.2,<5.3" },
     { name = "joblib", specifier = ">=1.4,<2" },
     { name = "numpy", specifier = ">=2,<3" },
+    { name = "pillow", specifier = ">=11,<13" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "redis", specifier = ">=6,<7" },
     { name = "requests", specifier = ">=2.32,<3" },
@@ -284,7 +285,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "pillow", specifier = ">=11,<13" },
     { name = "playwright", specifier = ">=1.50,<2" },
     { name = "pytest", specifier = ">=8,<10" },
     { name = "pytest-cov", specifier = ">=6,<8" },

@@ -8,12 +8,12 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import connection, transaction
 from django.db.models import Count, Q
-from django.http import Http404, HttpResponseRedirect, JsonResponse
+from django.http import FileResponse, Http404, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_safe
 
 from catalog.models import (
     BaseProduct,
@@ -45,8 +45,9 @@ from catalog.services.pricing import (
 from catalog.services.search import record_interaction, search_products
 from catalog.services.visibility import compatible_authenticity, live_data, live_offers
 from ingestion.monitoring import crawl_health
+from ingestion.product_images import CONTENT_TYPES, image_file
 from web.forms import OfferFilterForm, ReportForm, ReviewQueueForm, SearchForm
-from web.url_safety import safe_http_url, source_product_url
+from web.url_safety import display_image_url, safe_http_url, source_product_url
 
 
 def staff_required(view):
@@ -155,6 +156,17 @@ def offer_source(offer):
     }
 
 
+@require_safe
+def product_image(request, key, extension):
+    try:
+        stream = image_file(key, extension).open("rb")
+    except FileNotFoundError as error:
+        raise Http404("تصویر در دسترس نیست.") from error
+    response = FileResponse(stream, content_type=CONTENT_TYPES[extension])
+    response["Cache-Control"] = "public, max-age=3600"
+    return response
+
+
 @require_GET
 def home(request):
     categories = list(
@@ -164,19 +176,35 @@ def home(request):
             )
         ).order_by("order", "pk")
     )
+    results = search_products(sort="popular")
     featured = {}
-    for product in sorted(
-        search_products(sort="popular"), key=lambda p: (p.is_demo, p.display_price is None)
-    ):
+    for product in sorted(results, key=lambda p: (p.is_demo, p.display_price is None)):
         featured.setdefault(product.category_id, product)
     products = decorate(
         [featured[category.pk] for category in categories if category.pk in featured][:10]
+    )
+    observed_by_page = {}
+    observed_by_category = {}
+    for offer in results.source_offers:
+        observed_by_page.setdefault(offer.variant.page_id, offer)
+        observed_by_category.setdefault(offer.variant.category_id, set()).add(offer.pk)
+    for category in categories:
+        category.observed_offer_count = len(observed_by_category.get(category.pk, ()))
+    featured_offers = list(observed_by_page.values())
+    featured_offers.sort(
+        key=lambda offer: (
+            offer.is_stale,
+            offer.availability != "in_stock",
+            -offer.last_seen_at.timestamp(),
+        )
     )
     return render(
         request,
         "web/home.html",
         {
             "products": products,
+            "observed_offers": featured_offers[:12],
+            "observed_offer_count": len(results.source_offers),
             "categories": categories,
             "product_count": BaseProduct.objects.filter(live_data(), is_active=True).count(),
             "store_count": Store.objects.filter(live_data(), is_active=True).count(),
@@ -545,6 +573,28 @@ def offer_detail(request, pk):
     # Extraction provenance and conflict structures belong to the review desk,
     # not the shopper's technical specification table.
     specs.extend((labels[key], value) for key, value in attributes.items() if key in labels)
+    observation = (
+        offer.observations.filter(snapshot__isnull=False)
+        .select_related("snapshot")
+        .order_by("-observed_at", "-pk")
+        .first()
+    )
+    raw = observation.snapshot.raw_data if observation else {}
+    evidence = raw.get("_retailer_evidence", {}) if isinstance(raw, dict) else {}
+    properties = evidence.get("properties", []) if isinstance(evidence, dict) else []
+    source_specs = []
+    if isinstance(properties, list):
+        source_specs = list(
+            dict.fromkeys(
+                (row["label"], str(row["value"]))
+                for row in properties
+                if isinstance(row, dict)
+                and isinstance(row.get("label"), str)
+                and row["label"].strip()
+                and isinstance(row.get("value"), (str, int, float, bool))
+                and str(row["value"]).strip()
+            )
+        )
     offer.is_stale = offer.last_seen_at < timezone.now() - timedelta(
         hours=settings.PRICE_MAX_AGE_HOURS
     )
@@ -562,6 +612,7 @@ def offer_detail(request, pk):
             "product": variant.product,
             "offer_title": variant.title or variant.page.title,
             "specs": specs,
+            "source_specs": source_specs,
             "is_demo_offer": is_demo_offer,
             "source_url": "" if is_demo_offer else source_product_url(variant.page),
         },
@@ -699,6 +750,7 @@ def serialize_product(product):
         "store_count": product.store_count,
         "is_demo": product.is_demo,
         "image_url": safe_http_url(product.image_url),
+        "display_image_url": display_image_url(product.image_url),
         "url": reverse("product", args=[product.pk]),
     }
 
@@ -710,6 +762,9 @@ def serialize_observed_offer(offer):
         "platform": offer.seller.name,
         "store_slug": offer.seller.slug,
         "source_title": offer.variant.title,
+        "image_url": safe_http_url(offer.variant.image_url),
+        "display_image_url": display_image_url(offer.variant.image_url),
+        "image_color_confirmed": offer.variant.image_color_confirmed,
         "source_url": source_product_url(offer.variant.page),
         "url": reverse("offer", args=[offer.pk]),
         "price": offer.price_toman,

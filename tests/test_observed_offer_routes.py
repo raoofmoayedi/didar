@@ -11,6 +11,8 @@ from catalog.models import (
     InteractionEvent,
     MatchDecision,
     Offer,
+    PageSnapshot,
+    PriceObservation,
     ProductPage,
     ReviewTask,
     Source,
@@ -79,6 +81,45 @@ def test_unmatched_offer_price_is_visible_without_changing_review_or_match(clien
     assert pending_offer.variant.product_id is None and pending_offer.variant.status == "review"
     assert ReviewTask.objects.get().status == "pending"
     assert not MatchDecision.objects.exists()
+
+
+def test_pending_offer_is_visible_on_home_and_category_pages(client, pending_offer):
+    for url in (reverse("home"), reverse("search"), reverse("category", args=["phone"])):
+        response = client.get(url)
+        assert response.status_code == 200
+        html = response.content.decode()
+        assert pending_offer.variant.title in html
+        assert "۲۰,۰۰۰,۰۰۰" in html
+        assert "تطبیق مشخصات بررسی نشده" in html
+    assert not BaseProduct.objects.exists()
+    pending_offer.variant.refresh_from_db()
+    assert pending_offer.variant.status == "review"
+
+
+def test_offer_shows_original_store_specifications(client, pending_offer):
+    snapshot = PageSnapshot.objects.create(
+        page=pending_offer.variant.page,
+        content_hash="source-claims",
+        raw_data={
+            "_retailer_evidence": {
+                "properties": [
+                    {"label": "نوع باتری", "value": "لیتیوم-یون", "source": "dom"},
+                    {"label": "نوع باتری", "value": "لیتیوم-یون", "source": "jsonld"},
+                ]
+            }
+        },
+    )
+    PriceObservation.objects.create(
+        offer=pending_offer,
+        snapshot=snapshot,
+        price_toman=pending_offer.price_toman,
+        availability=pending_offer.availability,
+        event_key="source-claims",
+    )
+    response = client.get(reverse("offer", args=[pending_offer.pk]))
+    assert response.status_code == 200
+    assert response.context["source_specs"] == [("نوع باتری", "لیتیوم-یون")]
+    assert "نوع باتری" in response.content.decode()
 
 
 @pytest.mark.parametrize(

@@ -27,7 +27,7 @@
 </div>{% include 'web/pagination.html' %}
 {% if source_offer_page.paginator.count %}
 <section aria-labelledby="source-search-results" id="source-results">
-  <div class="section-heading"><div><h2 id="source-search-results">پیشنهادهای فروشگاه‌ها برای «{{ form.q.value }}»</h2><p>این پیشنهادها از عنوان و مشخصات ثبت‌شدهٔ فروشگاه پیدا شده‌اند. قیمت و زمان دریافت روی هر کارت آمده است؛ تطبیق آن‌ها برای مقایسهٔ بین فروشگاه‌ها هنوز بررسی نشده است.</p></div></div>
+  <div class="section-heading"><div><h2 id="source-search-results">پیشنهادهای فروشگاه‌ها{% if form.q.value %} برای «{{ form.q.value }}»{% endif %}</h2><p>قیمت و زمان دریافت روی هر کارت آمده است؛ تطبیق آن‌ها برای مقایسهٔ بین فروشگاه‌ها هنوز بررسی نشده است.</p></div></div>
   <div class="product-grid search-grid">{% for offer in source_offer_page %}{% include 'web/source_offer_card.html' %}{% endfor %}</div>
   {% if source_offer_page.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی پیشنهادهای فروشگاه‌ها">{% if source_offer_page.has_previous %}<a href="?{% querystring offer_page=source_offer_page.previous_page_number %}#source-results">→ قبلی</a>{% endif %}<span>صفحهٔ {{ source_offer_page.number|fa }} از {{ source_offer_page.paginator.num_pages|fa }}</span>{% if source_offer_page.has_next %}<a href="?{% querystring offer_page=source_offer_page.next_page_number %}#source-results">بعدی ←</a>{% endif %}</nav>{% endif %}
 </section>

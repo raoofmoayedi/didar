@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
+from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 
 
@@ -40,3 +41,16 @@ def safe_http_url(value):
     except (ValueError, TypeError, ValidationError):
         return ""
     return value
+
+
+def display_image_url(value):
+    """Prefer the locally downloaded original photo while retaining its source URL."""
+    from ingestion.product_images import cached_image_file
+
+    url = safe_http_url(value)
+    if not url:
+        return ""
+    cached = cached_image_file(url)
+    if cached:
+        return reverse("product_image", args=[cached.stem, cached.suffix[1:]])
+    return url

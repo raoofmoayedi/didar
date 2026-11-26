@@ -10,11 +10,12 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.utils import timezone
 
-from catalog.models import Category, Source, Store
+from catalog.models import Category, CrawlRun, Source, Store
 from ingestion.crawlers import JSONLDCrawler
 from ingestion.discovery import discover_product_urls
 from ingestion.http import CrawlError, SafeHTTPClient
 from ingestion.management.commands.configure_live import category_discovery
+from ingestion.management.commands.expand_live_catalog import expanded_category_discovery
 
 
 @pytest.mark.django_db
@@ -60,6 +61,60 @@ def test_live_configuration_selects_products_deduplicates_ids_and_keeps_scope_ho
         "https://farnaa.com/product/30/mobile/old",
     ]
     assert "registration" not in source.config["defaults"]
+    assert "discovery" not in source.config
+
+
+@pytest.mark.django_db
+def test_expand_live_catalog_keeps_existing_seeds_and_adds_verified_sitemap_category():
+    Category.objects.create(slug="network", name="network")
+    store = Store.objects.create(slug="farnaa", name="Farnaa", website="https://farnaa.com")
+    seed = {"url": "https://farnaa.com/product/1/handsfree/one", "brand": "example"}
+    source = Source.objects.create(
+        key="live-farnaa-audio", adapter="farnaa", base_url=store.website, store=store,
+        config={"urls": [seed], "defaults": {"category": "audio"}, "cache_images": True},
+    )
+    now = timezone.now()
+    CrawlRun.objects.create(
+        source=source, status="success", started_at=now - timedelta(seconds=1800),
+        finished_at=now, coverage={"max_products": 5000},
+    )
+    call_command("expand_live_catalog", store="farnaa", stdout=StringIO())
+    source.refresh_from_db()
+    assert source.config["urls"] == [seed]
+    assert source.config["crawl_time_limit_seconds"] == 3000
+    discovery = source.config["discovery"]
+    assert discovery["max_products"] == 5000
+    assert discovery["sitemaps"] == [
+        {"url": "https://farnaa.com/product-sitemap.xml", "category": "audio"}
+    ]
+    assert "/product/[0-9]*/headphones-and-headsets/*" in discovery["product_url_patterns"]
+    network = Source.objects.get(key="live-farnaa-network")
+    assert network.config["defaults"]["category"] == "network"
+    assert network.config["discovery"]["product_url_patterns"] == ["/product/[0-9]*/modem/*"]
+
+
+def test_expanded_technolife_discovers_published_listing_pages_without_query_pagination():
+    discovery = expanded_category_discovery("technolife", "phone")
+    assert discovery["queryless"] is True
+    assert discovery["next_selector"] == ""
+    assert "/category/mobile/mobile-phone/*" in discovery["catalog_url_patterns"]
+    assert len(discovery["catalog_sitemaps"]) == 3
+    assert discovery["max_pages"] == 1000
+
+
+@pytest.mark.django_db
+def test_expand_live_catalog_does_not_replace_configuration_during_manual_crawl():
+    store = Store.objects.create(
+        slug="technolife", name="Technolife", website="https://www.technolife.com",
+    )
+    source = Source.objects.create(
+        key="live-technolife-phone", adapter="technolife", base_url=store.website, store=store,
+        config={"urls": [], "defaults": {"category": "phone"}},
+    )
+    CrawlRun.objects.create(source=source, status="running")
+    with pytest.raises(CommandError, match="active crawl"):
+        call_command("expand_live_catalog", store="technolife", stdout=StringIO())
+    source.refresh_from_db()
     assert "discovery" not in source.config
 
 
@@ -138,7 +193,9 @@ def test_recurring_catalog_selects_only_category_cards_and_observed_pages(adapte
         html = '<div class="item-product"><span class="title-box">' \
             '<a href="/product/10/mobile/phone">Phone</a></span></div>' \
             '<div class="item-product"><span class="title-box">' \
-            '<a href="/product/20/speaker/promo">Speaker</a></span></div>'
+            '<a href="/product/20/speaker/promo">Speaker</a></span></div>' \
+            '<article class="plp-card"><h2 class="plp-card__title">' \
+            '<a href="/product/11/mobile/new-phone">New phone</a></h2></article>'
         expected = base + "/product/10/mobile/phone"
     source = SimpleNamespace(
         base_url=base,
@@ -155,7 +212,10 @@ def test_recurring_catalog_selects_only_category_cards_and_observed_pages(adapte
 
     with patch.object(SafeHTTPClient, "get", get):
         result = discover_product_urls(source, SafeHTTPClient(source))
-    assert result["entries"] == [{"url": expected, "category": "phone"}]
+    expected_entries = [{"url": expected, "category": "phone"}]
+    if adapter == "farnaa":
+        expected_entries.append({"url": base + "/product/11/mobile/new-phone", "category": "phone"})
+    assert result["entries"] == expected_entries
     assert calls == [base + "/robots.txt", url]
     assert not result["errors"]
 

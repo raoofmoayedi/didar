@@ -247,7 +247,19 @@ def search_products(
             alternatives=alternatives[:6],
             source_offers=source_offers,
         )
-    return SearchResults(result)
+    return SearchResults(
+        result,
+        source_offers=search_source_offers(
+            terms=terms,
+            category=category,
+            brand=brand,
+            attributes=requested,
+            min_price=min_price,
+            max_price=max_price,
+            sort=sort,
+            **filters,
+        ),
+    )
 
 
 def record_interaction(request, product, kind):

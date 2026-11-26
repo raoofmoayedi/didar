@@ -131,10 +131,14 @@ class SafeHTTPClient:
         if not 0 <= self.retries <= 3:
             raise CrawlError("retries must be between 0 and 3")
 
-    def get(self, url, *, content_types=None, url_guard=None):
+    def get(self, url, *, content_types=None, url_guard=None, binary=False):
         self.last_url = None
         for attempt in range(self.retries + 1):
             try:
+                if binary:
+                    return self._get(
+                        url, content_types=content_types, url_guard=url_guard, binary=True
+                    )
                 if content_types is None and url_guard is None:
                     return self._get(url)
                 return self._get(url, content_types=content_types, url_guard=url_guard)
@@ -146,7 +150,7 @@ class SafeHTTPClient:
                 time.sleep(min(0.25 * (2**attempt), 1))
         raise AssertionError("Unreachable")
 
-    def _get(self, url, *, content_types=None, url_guard=None):
+    def _get(self, url, *, content_types=None, url_guard=None, binary=False):
         accepted_types = content_types or ("text/html", "application/xhtml+xml")
         deadline = time.monotonic() + self.timeout
         for _ in range(4):
@@ -229,6 +233,9 @@ class SafeHTTPClient:
                     parts.path.endswith(".xml.gz") and payload.startswith(b"\x1f\x8b")
                 ):
                     payload = bounded_gzip(payload, self.max_bytes)
+                if binary:
+                    self.last_url = url
+                    return payload
                 encoding = response.headers.get_content_charset() or "utf-8"
                 try:
                     text = payload.decode(encoding, errors="replace")

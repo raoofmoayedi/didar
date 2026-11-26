@@ -32,6 +32,7 @@ from .crawlers import CrawlerRegistry
 from .http import validate_source_url
 from .leases import CrawlLeaseLost, assert_crawl_lease
 from .money import RecordError, parse_money, price_terms
+from .product_images import cache_source_images
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,11 @@ def _prepare(source, record):
             "model": model,
             "attributes": attributes,
             "image_url": _text(item.get("image_url") or record.get("image_url"), "image_url", 500),
+            "image_color_confirmed": bool(
+                item.get("_image_color_confirmed") is True
+                and item.get("image_url")
+                and item.get("color")
+            ),
             "identity_hash": identity,
         }
         currency = item.get("currency", record.get("currency"))
@@ -502,6 +508,17 @@ def crawl_source(source, *, dry_run=False):
         summary["failed"] += len(crawler.errors)
         summary["errors"].extend(crawler.errors)
         summary["coverage"].update(crawler.coverage)
+    if (
+        not dry_run
+        and isinstance(source.config, dict)
+        and source.config.get("cache_images") is True
+        and not source.store.is_demo
+    ):
+        try:
+            summary["coverage"]["image_cache"] = cache_source_images(source)
+        except Exception as error:
+            logger.exception("Product image caching failed for %s", source.key)
+            summary["coverage"]["image_cache"] = {"error": type(error).__name__}
     coverage = summary["coverage"]
     expected_limits = set(coverage.get("scope_limits", []))
     completed_bounded_refresh = (
@@ -509,7 +526,10 @@ def crawl_source(source, *, dry_run=False):
         and coverage.get("scope") == "configured_catalog_discovery"
         and bool(expected_limits)
         and expected_limits
-        <= {"max_pages", "max_products", "combined_max_products", "robots_pagination"}
+        <= {
+            "max_pages", "max_products", "combined_max_products",
+            "robots_pagination", "robots_catalogs",
+        }
         and summary["processed"] > 0
         and not summary["failed"]
         and coverage.get("fetched_product_pages") == coverage.get("product_urls")

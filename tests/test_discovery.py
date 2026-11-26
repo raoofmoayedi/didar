@@ -55,6 +55,45 @@ def catalog_config(**kwargs):
     }
 
 
+def test_published_catalog_sitemaps_find_only_allowed_category_listings():
+    client = MockHTTP({
+        BASE + "/robots.txt": "User-agent: *\nDisallow: /category/phone/blocked\nDisallow: /*?",
+        BASE + "/listings.xml": (
+            "<sitemapindex><sitemap><loc>/brands.xml</loc></sitemap></sitemapindex>"
+        ),
+        BASE + "/brands.xml": """<urlset>
+            <url><loc>/category/phone/brand-a</loc></url>
+            <url><loc>/category/phone/brand-a</loc></url>
+            <url><loc>/category/laptop/brand-a</loc></url>
+            <url><loc>/category/phone?page=2</loc></url>
+            <url><loc>/category/phone/blocked</loc></url>
+        </urlset>""",
+        BASE + "/category/phone/brand-a": (
+            '<a class="product" href="/p/1">One</a>'
+            '<a class="product" href="/p/2?tracking=1">Tracked</a>'
+        ),
+    })
+    result = discover_product_urls(source({
+        "catalog_sitemaps": [{"url": BASE + "/listings.xml", "category": "phone"}],
+        "catalog_url_patterns": ["/category/phone", "/category/phone/*"],
+        "product_url_patterns": ["/p/*"],
+        "product_selector": "a.product",
+        "queryless": True,
+    }), client)
+    assert result["entries"] == [{"url": BASE + "/p/1", "category": "phone"}]
+    assert result["coverage"]["catalog_sitemap_pages"] == 2
+    assert result["coverage"]["catalog_pages"] == 1
+    assert result["coverage"]["robots_blocked_catalogs"] == 1
+    assert result["coverage"]["scope_limits"] == ["robots_catalogs"]
+    assert not result["errors"]
+    assert client.calls == [
+        BASE + "/robots.txt", BASE + "/listings.xml", BASE + "/brands.xml",
+        BASE + "/category/phone/brand-a",
+    ]
+    with pytest.raises(CrawlError, match="query URLs"):
+        result["url_guard"](BASE + "/p/1?tracking=1")
+
+
 def test_phone_only_discovery_filters_accessories_before_spending_fetch_budget():
     merchant = source(catalog_config())
     merchant.config["phone_only"] = True

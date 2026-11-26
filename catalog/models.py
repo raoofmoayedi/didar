@@ -317,6 +317,7 @@ class SourceVariant(models.Model):
     model = models.CharField(max_length=150)
     attributes = models.JSONField(default=dict)
     image_url = models.CharField(max_length=500, blank=True)
+    image_color_confirmed = models.BooleanField(default=False)
     identity_hash = models.CharField(max_length=64)
     is_current = models.BooleanField(default=True)
     product = models.ForeignKey(

@@ -182,13 +182,33 @@ Discovery is same-origin and XML DTD/entity declarations are rejected.
 **configured scope** from an entire store catalog. Reaching a configured cap is
 conservatively reported as truncated, even if the catalog happens to end there.
 Limits: 1–1000 discovery pages and 1–5000 combined product URLs, at most 500
-of which may be explicitly listed. Network responses remain byte/time bounded. Missing
-links, lazy-loaded JavaScript listings, compressed sitemap files and store-only
-APIs need a dedicated adapter. No percentage of an unknown store catalog is
-invented. Plain legacy explicit-URL mode checks robots.txt only when
+of which may be explicitly listed. Network responses, including gzip sitemap
+responses after decompression, remain byte/time bounded. Missing links,
+lazy-loaded JavaScript listings and store-only APIs need a dedicated adapter.
+No percentage of an unknown store catalog is invented. Plain legacy
+explicit-URL mode checks robots.txt only when
 `config.respect_robots=True`; discovery mode checks it, including for additional
 explicit URLs. Every source created by the proposal approval workflow sets
 `respect_robots=True`, including single-product mode.
+
+For the built-in Farnaa and Technolife sources, configure the live categories
+and then expand their recurring scope using the retailers' published sitemaps:
+
+```sh
+python manage.py configure_live --refresh-catalog
+python manage.py expand_live_catalog
+```
+
+Farnaa's product sitemap is filtered by explicit category path segments.
+Technolife's `catalog_sitemaps` are filtered by category listing paths, so the
+published brand and facet lists discover products without query-string
+pagination. Both configurations retain existing seeds and use the existing
+bounded discovery and robots checks. The crawl report records discovery limits
+and blocked listings; an entire store catalog remains unverified.
+The initial larger run can be performed with `crawl` while the periodic
+scheduler is stopped. Rerun `expand_live_catalog` after that run to set a
+bounded Celery time limit from the measured duration, before resuming the
+scheduler.
 
 `python manage.py crawl_status` reports configured sources and last persisted
 coverage without network calls. `python manage.py crawl --dry-run` checks all

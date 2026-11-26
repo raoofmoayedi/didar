@@ -628,6 +628,106 @@ def test_missing_seller_state_is_not_reported_as_known_unavailability():
         )
 
 
+def test_farnaa_ignores_computed_recommendation_variants():
+    source = SimpleNamespace(adapter="farnaa", config={})
+    html = (
+        "<script>var variants = Array.isArray(item.variants) ? item.variants : [];</script>"
+        + page("farnaa")
+    )
+    offers = next(
+        FarnaaCrawler(source).parse_html(
+            html, "https://farnaa.com/product/43540/mobile/a56", {"category": "phone"}
+        )
+    )["variants"]
+    assert offers[0]["price"] == 105999000
+
+
+@pytest.mark.django_db
+def test_farnaa_uses_first_full_size_gallery_image_for_exact_color_option():
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(slug="farnaa", name="Farnaa")
+    source = Source.objects.create(
+        key="farnaa", store=store, adapter="farnaa", base_url="https://farnaa.com"
+    )
+    soup = BeautifulSoup(page("farnaa"), "html.parser")
+    script = next(node for node in soup.find_all("script") if "var variants" in node.get_text())
+    raw = [
+        {
+            "VariantId": 1,
+            "ProductOptionId": 4,
+            "ProductOption": "green",
+            "SellerPrice": 12,
+            "Count": 1,
+        },
+        {
+            "VariantId": 2,
+            "ProductOptionId": 6,
+            "ProductOption": "white",
+            "SellerPrice": 15,
+            "Count": 1,
+        },
+        {
+            "VariantId": 3,
+            "ProductOptionId": 8,
+            "ProductOption": "gray",
+            "SellerPrice": 17,
+            "Count": 1,
+        },
+    ]
+    script.string = "var variants = " + json.dumps(raw) + ";"
+    gallery = """<div id="big-pic">
+        <div class="item"><img src="/generic.webp"></div>
+        <div class="item" data="6"><img src="/white.webp"></div>
+        <div class="item" data="4"><img src="/green.webp"></div>
+        <div class="item" data="4"><img src="/green-detail.webp"></div>
+        <div class="item" data="80"><img src="/unrelated.webp"></div>
+    </div>"""
+    record = next(
+        FarnaaCrawler(source).parse_html(
+            str(soup) + gallery,
+            "https://farnaa.com/product/43540/mobile/a56",
+            {"category": "phone"},
+        )
+    )
+    rows = ingest_record(source, record)
+    assert [(v.offers.get().color, v.image_url, v.image_color_confirmed) for v in rows] == [
+        ("green", "https://farnaa.com/green.webp", True),
+        ("white", "https://farnaa.com/white.webp", True),
+        ("gray", "https://media.farnaa.com/media/a56.webp", False),
+    ]
+    assert record["variants"][0]["_image_evidence"]["product_option_id"] == "4"
+
+
+def test_technolife_resolves_color_images_by_color_value_and_code():
+    soup = BeautifulSoup(page("technolife"), "html.parser")
+    node = soup.select_one("script#__NEXT_DATA__")
+    state = json.loads(node.string)
+    data = state["props"]["pageProps"]["dehydratedState"]["queries"][0]["state"]["data"]
+    black = {"value": "black", "code": "#000000"}
+    white = {"value": "white", "code": "#ffffff"}
+    data["seller_items_component"] = [
+        {"color": black, "seller_items": [{"_id": "black", "price": 12, "available": 1}]},
+        {"color": white, "seller_items": [{"_id": "white", "price": 15, "available": 1}]},
+    ]
+    data["product_info"]["color_items"] = [
+        {"color": black, "image": {"image": "/image/black.png"}},
+        {"color": white, "image": {"image": "/image/white.png"}},
+    ]
+    node.string = json.dumps(state)
+    source = SimpleNamespace(adapter="technolife", config={})
+    record = next(
+        TechnolifeCrawler(source).parse_html(
+            str(soup), "https://www.technolife.com/product-99485/", {"category": "phone"}
+        )
+    )
+    assert [
+        (v["color"], v["image_url"], v["_image_color_confirmed"]) for v in record["variants"]
+    ] == [
+        ("black", "https://www.technolife.com/image/black.png", True),
+        ("white", "https://www.technolife.com/image/white.png", True),
+    ]
+
+
 def _technolife_with_seller_groups(groups):
     soup = BeautifulSoup(page("technolife"), "html.parser")
     node = soup.select_one("script#__NEXT_DATA__")

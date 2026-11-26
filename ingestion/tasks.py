@@ -17,6 +17,8 @@ from .services import crawl_source
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 1800
+DEFAULT_CRAWL_SOFT_LIMIT = LEASE_SECONDS - 300
+MAX_CRAWL_SOFT_LIMIT = 7200
 RETRY_SECONDS = 60
 MAX_RETRY_SECONDS = 900
 MATCH_BATCH_SIZE = 100
@@ -32,6 +34,21 @@ def discover_phone_merchants():
 
 def _available_lease(now):
     return Q(crawl_lease_expires_at__isnull=True) | Q(crawl_lease_expires_at__lte=now)
+
+
+def _crawl_timing(config):
+    """Keep the hard deadline shorter than the corresponding source lease."""
+    soft_limit = (
+        config.get("crawl_time_limit_seconds", DEFAULT_CRAWL_SOFT_LIMIT)
+        if isinstance(config, dict)
+        else DEFAULT_CRAWL_SOFT_LIMIT
+    )
+    if (
+        type(soft_limit) is not int
+        or not DEFAULT_CRAWL_SOFT_LIMIT <= soft_limit <= MAX_CRAWL_SOFT_LIMIT
+    ):
+        soft_limit = DEFAULT_CRAWL_SOFT_LIMIT
+    return soft_limit, soft_limit + 60, soft_limit + 300
 
 
 def _raise_eager_failure(result):
@@ -155,7 +172,7 @@ def _finish_abandoned_runs(source_id, now):
         run.save(update_fields=["errors", "failed", "status", "finished_at", "coverage"])
 
 
-def _claim_worker_lease(source_id, token=None):
+def _claim_worker_lease(source_id, token=None, *, hard_time_limit=None):
     now = timezone.now()
     with transaction.atomic():
         source = (
@@ -186,7 +203,13 @@ def _claim_worker_lease(source_id, token=None):
         # the same queued message cannot both claim an already running crawl.
         token = uuid.uuid4().hex
         source.crawl_lease_token = token
-        source.crawl_lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
+        _, _, lease_seconds = _crawl_timing(source.config)
+        if (
+            type(hard_time_limit) is int
+            and DEFAULT_CRAWL_SOFT_LIMIT + 60 <= hard_time_limit <= MAX_CRAWL_SOFT_LIMIT + 60
+        ):
+            lease_seconds = max(lease_seconds, hard_time_limit + 240)
+        source.crawl_lease_expires_at = now + timedelta(seconds=lease_seconds)
         source.save(update_fields=["crawl_lease_token", "crawl_lease_expires_at"])
         source._crawl_lease_token = token
         return source, None
@@ -196,8 +219,8 @@ def _claim_worker_lease(source_id, token=None):
     bind=True,
     acks_late=True,
     reject_on_worker_lost=True,
-    soft_time_limit=1500,
-    time_limit=1560,
+    soft_time_limit=DEFAULT_CRAWL_SOFT_LIMIT,
+    time_limit=DEFAULT_CRAWL_SOFT_LIMIT + 60,
     max_retries=3,
 )
 def crawl_source_task(self, source_id, lease_token=None):
@@ -208,7 +231,10 @@ def crawl_source_task(self, source_id, lease_token=None):
     after takeover even in eager or solo workers without process time limits.
     """
     try:
-        source, skipped = _claim_worker_lease(source_id, lease_token)
+        task_limits = self.request.timelimit or (None, None)
+        source, skipped = _claim_worker_lease(
+            source_id, lease_token, hard_time_limit=task_limits[0]
+        )
     except Exception as error:
         if not self.request.called_directly and not self.request.is_eager:
             raise self.retry(
@@ -290,12 +316,13 @@ def crawl_due_sources(source_ids=None):
     due = Source.objects.filter(
         live_data("store__"), scope, enabled=True, store__is_active=True, next_crawl_at__lte=now
     ).filter(_available_lease(now))
-    for source_id in list(due.order_by("next_crawl_at", "pk").values_list("pk", flat=True)):
+    for source_id, config in list(due.order_by("next_crawl_at", "pk").values_list("pk", "config")):
         # Eager workers execute the entire crawl inside delay(). A cycle can
         # outlast a lease: each claim needs its own clock, not the cycle's start.
         # Oldest-due ordering also gives neglected sources a turn before retries.
         claimed_at = timezone.now()
         token = uuid.uuid4().hex
+        soft_limit, hard_limit, lease_seconds = _crawl_timing(config)
         claimed = (
             Source.objects.filter(
                 live_data("store__"),
@@ -307,14 +334,23 @@ def crawl_due_sources(source_ids=None):
             .filter(_available_lease(claimed_at))
             .update(
                 crawl_lease_token=token,
-                crawl_lease_expires_at=claimed_at + timedelta(seconds=LEASE_SECONDS),
+                crawl_lease_expires_at=claimed_at + timedelta(seconds=lease_seconds),
             )
         )
         if not claimed:
             continue
         attempted.append(source_id)
         try:
-            _raise_eager_failure(crawl_source_task.delay(source_id, lease_token=token))
+            if soft_limit == DEFAULT_CRAWL_SOFT_LIMIT:
+                result = crawl_source_task.delay(source_id, lease_token=token)
+            else:
+                result = crawl_source_task.apply_async(
+                    args=(source_id,),
+                    kwargs={"lease_token": token},
+                    soft_time_limit=soft_limit,
+                    time_limit=hard_limit,
+                )
+            _raise_eager_failure(result)
             scheduled.append(source_id)
         except Exception as exc:
             _release_lease(source_id, token, retry_at=_retry_at())

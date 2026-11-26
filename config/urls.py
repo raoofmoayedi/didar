@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
-from django.urls import path, reverse_lazy
+from django.urls import path, re_path, reverse_lazy
 from django.views.decorators.cache import never_cache
 
 from web import account_views, review_views, site_views, views
@@ -22,6 +22,11 @@ urlpatterns = [
     path("operations/sites/<int:pk>/approve/", site_views.approve_site, name="approve_site"),
     path("operations/sites/<int:pk>/reject/", site_views.reject_site, name="reject_site"),
     path("", views.home, name="home"),
+    re_path(
+        r"^product-images/(?P<key>[0-9a-f]{64})\.(?P<extension>jpg|png|webp|gif|avif)$",
+        views.product_image,
+        name="product_image",
+    ),
     path("search/", views.search, name="search"),
     path("category/<slug:category_slug>/", views.search, name="category"),
     path("product/<int:pk>/", views.product_detail, name="product"),

@@ -364,6 +364,40 @@ def test_eager_failure_defers_retry_instead_of_recursively_recrawling(scheduler_
 
 
 @pytest.mark.django_db
+def test_expanded_source_gets_longer_task_deadline_and_matching_lease(
+    scheduler_source, monkeypatch
+):
+    from ingestion.tasks import _claim_worker_lease
+
+    scheduler_source.config = {
+        **scheduler_source.config, "crawl_time_limit_seconds": 3600
+    }
+    scheduler_source.save(update_fields=["config"])
+    now = timezone.now()
+    monkeypatch.setattr("ingestion.tasks.timezone.now", lambda: now)
+    dispatch = Mock()
+    monkeypatch.setattr("ingestion.tasks.crawl_source_task.apply_async", dispatch)
+    assert crawl_due_sources([scheduler_source.pk])["scheduled"] == [scheduler_source.pk]
+    scheduler_source.refresh_from_db()
+    token = scheduler_source.crawl_lease_token
+    assert scheduler_source.crawl_lease_expires_at == now + timedelta(seconds=3900)
+    dispatch.assert_called_once_with(
+        args=(scheduler_source.pk,),
+        kwargs={"lease_token": token},
+        soft_time_limit=3600,
+        time_limit=3660,
+    )
+    # Even if a previously queued message carries a longer hard deadline than
+    # the current source setting, the worker lease still covers that deadline.
+    Source.objects.filter(pk=scheduler_source.pk).update(config={"records": []})
+    source, skipped = _claim_worker_lease(
+        scheduler_source.pk, token, hard_time_limit=3660
+    )
+    assert skipped is None
+    assert source.crawl_lease_expires_at == now + timedelta(seconds=3900)
+
+
+@pytest.mark.django_db
 def test_late_sources_get_a_fresh_lease_after_a_long_eager_crawl(scheduler_source, monkeypatch):
     from ingestion.tasks import LEASE_SECONDS, _claim_worker_lease, _release_lease
 

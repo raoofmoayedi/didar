@@ -1,10 +1,11 @@
 from django import template
 
+from web.url_safety import display_image_url, source_product_url
 from web.url_safety import safe_http_url as validate_http_url
-from web.url_safety import source_product_url
 
 register = template.Library()
 register.filter("source_product_url", source_product_url)
+register.filter("display_image_url", display_image_url)
 
 
 @register.filter

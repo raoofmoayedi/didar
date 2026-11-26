@@ -67,6 +67,11 @@ class VariantAdmin(MetadataOnlyAdmin):
     list_display = ["title", "category", "revision", "status", "human_verified"]
     list_filter = ["status", "category"]
 
+    def save_model(self, request, obj, form, change):
+        if "image_url" in form.changed_data:
+            obj.image_color_confirmed = False
+        super().save_model(request, obj, form, change)
+
 
 @admin.register(models.Category)
 class CategoryAdmin(MetadataOnlyAdmin):

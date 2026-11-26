@@ -9,7 +9,7 @@ from django.utils import timezone
 from catalog.profiles import UNKNOWN, normalize_attributes, normalize_text
 from catalog.services.model_search import model_tokens
 from catalog.services.observed_pricing import public_observed_offers
-from catalog.services.search_aliases import normalize_search_brand
+from catalog.services.search_aliases import normalize_search_brand, normalize_search_text
 
 _MODIFIERS = {"pro", "max", "plus", "mini", "ultra", "fe", "lite", "neo", "prime", "s", "t"}
 _ACCESSORY = re.compile(
@@ -86,8 +86,9 @@ def listing_matches(requested, variant):
 
 
 def search_source_offers(
-    requested,
+    requested=None,
     *,
+    terms="",
     category="",
     brand="",
     attributes=None,
@@ -112,8 +113,14 @@ def search_source_offers(
         variant = offer.variant
         if brand and normalize_search_brand(variant.brand) != normalize_search_brand(brand):
             continue
-        if not listing_matches(requested, variant):
+        if requested is not None and not listing_matches(requested, variant):
             continue
+        if requested is None and terms:
+            haystack = normalize_search_text(
+                f"{variant.title} {variant.brand} {variant.model} {variant.category.name}"
+            )
+            if not all(token in haystack for token in terms.split()):
+                continue
         if attributes:
             try:
                 wanted = normalize_attributes(variant.category.slug, attributes)

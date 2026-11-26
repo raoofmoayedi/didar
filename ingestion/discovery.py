@@ -179,11 +179,13 @@ class _Discovery:
             "scope": "configured_catalogs_and_sitemaps",
             "catalog_pages": 0,
             "sitemap_pages": 0,
+            "catalog_sitemap_pages": 0,
             "pages_attempted": 0,
             "pages_fetched": 0,
             "discovered_products": 0,
             "robots_blocked": 0,
             "robots_blocked_pagination": 0,
+            "robots_blocked_catalogs": 0,
             "duplicate_links": 0,
             "truncated": False,
             "scope_limits": [],
@@ -214,17 +216,21 @@ class _Discovery:
         self.coverage["bounded_refresh"] = bounded_refresh
         catalogs = config.get("catalogs", config.get("catalog_urls", []))
         sitemaps = config.get("sitemaps", [])
+        catalog_sitemaps = config.get("catalog_sitemaps", [])
         if (
             not isinstance(catalogs, list)
             or not isinstance(sitemaps, list)
-            or not (catalogs or sitemaps)
+            or not isinstance(catalog_sitemaps, list)
+            or not (catalogs or sitemaps or catalog_sitemaps)
         ):
-            raise CrawlError("Discovery requires a catalogs and/or sitemaps list")
+            raise CrawlError("Discovery requires catalogs, sitemaps, or catalog_sitemaps")
         if config.get("respect_robots", True) is not True:
             raise CrawlError("Discovery requires robots.txt compliance")
         selector = config.get("product_selector")
         next_selector = config.get("next_selector")
-        if catalogs and (not isinstance(selector, str) or not selector.strip()):
+        if (catalogs or catalog_sitemaps) and (
+            not isinstance(selector, str) or not selector.strip()
+        ):
             raise CrawlError("Catalog discovery requires an explicit product_selector")
         try:
             self.product_selector = soupsieve.compile(selector) if selector else None
@@ -235,12 +241,23 @@ class _Discovery:
             config, "product_url_patterns", config.get("product_url_pattern", [])
         )
         self.catalog_patterns = _url_patterns(config, "catalog_url_patterns")
+        self.queryless = config.get("queryless", False)
+        if not isinstance(self.queryless, bool):
+            raise CrawlError("queryless must be a boolean")
         self.skip_disallowed_pagination = config.get("skip_disallowed_pagination", False)
         if not isinstance(self.skip_disallowed_pagination, bool):
             raise CrawlError("skip_disallowed_pagination must be a boolean")
         if sitemaps and not self.patterns:
             raise CrawlError("Sitemap discovery requires explicit product_url_patterns")
-        for kind, seeds in (("catalog", catalogs), ("sitemap", sitemaps)):
+        if catalog_sitemaps and (not self.catalog_patterns or not self.patterns):
+            raise CrawlError(
+                "Catalog sitemap discovery requires explicit catalog and product URL patterns"
+            )
+        for kind, seeds in (
+            ("catalog", catalogs),
+            ("sitemap", sitemaps),
+            ("catalog_sitemap", catalog_sitemaps),
+        ):
             for seed in seeds:
                 if isinstance(seed, str):
                     seed = {"url": seed}
@@ -255,7 +272,7 @@ class _Discovery:
                     continue
                 self.enqueue(kind, seed.get("url"), overrides)
 
-    def enqueue(self, kind, value, overrides, *, base=None):
+    def enqueue(self, kind, value, overrides, *, base=None, from_catalog_sitemap=False):
         try:
             url = _canonical(self.source, value, base)
             if kind == "catalog" and not _matches_patterns(url, self.catalog_patterns):
@@ -265,17 +282,20 @@ class _Discovery:
             return
         if (
             kind == "catalog"
-            and self.skip_disallowed_pagination
+            and (self.skip_disallowed_pagination or from_catalog_sitemap)
             and self.policy is not None
             and not self.policy.allows(url)
         ):
-            # An explicitly forbidden next page is a coverage boundary, not
-            # a transient network failure that repeated worker retries fix.
+            # An explicitly forbidden discovered catalog is a coverage boundary.
             if url not in self.blocked_catalogs:
                 self.blocked_catalogs.add(url)
                 self.coverage["robots_blocked"] += 1
-                self.coverage["robots_blocked_pagination"] += 1
-                self.limit("robots_pagination", truncated=False)
+                if from_catalog_sitemap:
+                    self.coverage["robots_blocked_catalogs"] += 1
+                    self.limit("robots_catalogs", truncated=False)
+                else:
+                    self.coverage["robots_blocked_pagination"] += 1
+                    self.limit("robots_pagination", truncated=False)
             return
         key = (kind, url)
         if key in self.queued:
@@ -291,6 +311,8 @@ class _Discovery:
 
     def guard(self, url):
         canonical = _canonical(self.source, url)
+        if self.queryless and urlsplit(canonical).query:
+            raise CrawlError("Discovery scope does not allow query URLs")
         if self.policy is None:
             raise CrawlError("robots.txt policy is unavailable")
         if not self.policy.allows(canonical):
@@ -323,6 +345,11 @@ class _Discovery:
     def add_product(self, value, overrides, *, base):
         try:
             url = _canonical(self.source, value, base)
+            if self.queryless and urlsplit(url).query:
+                self.coverage["filtered_product_links"] = (
+                    self.coverage.get("filtered_product_links", 0) + 1
+                )
+                return
             self.guard(url)
             if not _matches_patterns(url, self.patterns):
                 self.coverage["filtered_product_links"] = (
@@ -407,7 +434,7 @@ class _Discovery:
                     continue
                 self.enqueue("catalog", link.get("href"), overrides, base=url)
 
-    def sitemap(self, text, url, overrides):
+    def sitemap(self, text, url, overrides, *, catalogs=False):
         if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.IGNORECASE):
             raise CrawlError("DTD/entity declarations are forbidden in sitemaps")
         try:
@@ -428,17 +455,34 @@ class _Discovery:
                 self.error(url, "Sitemap entry is missing loc")
                 continue
             if kind == "sitemapindex":
-                self.enqueue("sitemap", location, overrides, base=url)
+                self.enqueue(
+                    "catalog_sitemap" if catalogs else "sitemap", location, overrides, base=url
+                )
                 continue
             try:
                 candidate = _canonical(self.source, location, url)
             except (CrawlError, ValueError) as exc:
                 self.error(location, exc)
                 continue
-            if _matches_patterns(candidate, self.patterns):
+            if catalogs:
+                if (
+                    _matches_patterns(candidate, self.catalog_patterns)
+                    and not (self.queryless and urlsplit(candidate).query)
+                ):
+                    self.enqueue(
+                        "catalog", candidate, overrides, base=url, from_catalog_sitemap=True
+                    )
+                else:
+                    self.coverage["filtered_catalog_links"] = (
+                        self.coverage.get("filtered_catalog_links", 0) + 1
+                    )
+            elif _matches_patterns(candidate, self.patterns):
                 self.add_product(candidate, overrides, base=url)
                 if len(self.products) >= self.max_products:
                     break
+
+    def catalog_sitemap(self, text, url, overrides):
+        self.sitemap(text, url, overrides, catalogs=True)
 
     def run(self):
         try:

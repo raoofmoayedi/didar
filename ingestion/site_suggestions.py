@@ -242,6 +242,7 @@ def _crawl_config(
     config = {
         "defaults": defaults,
         "respect_robots": True,
+        "cache_images": True,
         "site_suggestion_id": suggestion.pk,
         "timeout_seconds": 8,
         "retries": 0,

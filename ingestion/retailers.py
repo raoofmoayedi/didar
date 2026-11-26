@@ -402,7 +402,7 @@ class RetailerCrawler(JSONLDCrawler):
 
 class TechnolifeCrawler(RetailerCrawler):
     host = "www.technolife.com"
-    parser_version = "technolife-4"
+    parser_version = "technolife-5"
 
     @staticmethod
     def product_image(soup, info, url):
@@ -468,11 +468,21 @@ class TechnolifeCrawler(RetailerCrawler):
             if row.get("item")
         ]
         image, image_selection = self.product_image(soup, info, url)
+        color_images = {}
+        for item in info.get("color_items") or []:
+            color = item.get("color") or {}
+            photo = (item.get("image") or {}).get("image")
+            if color.get("value") and photo:
+                key = (normalize_text(color["value"]), normalize_text(color.get("code")))
+                color_images.setdefault(key, set()).add(image_url(url, photo))
         variants = []
         seen = {}
         for group in groups:
             if not isinstance(group, dict) or not isinstance(group.get("seller_items"), list):
                 raise CrawlError("Technolife seller group is incomplete")
+            color = group.get("color") or {}
+            color_key = (normalize_text(color.get("value")), normalize_text(color.get("code")))
+            photos = color_images.get(color_key, set())
             for offer in group["seller_items"]:
                 if not isinstance(offer, dict):
                     raise CrawlError("Technolife seller item is invalid")
@@ -515,6 +525,15 @@ class TechnolifeCrawler(RetailerCrawler):
                         },
                     }
                 )
+                if len(photos) == 1:
+                    photo = next(iter(photos))
+                    variants[-1]["image_url"] = photo
+                    variants[-1]["_image_color_confirmed"] = True
+                    variants[-1]["_image_evidence"] = {
+                        "source": "product_info.color_items",
+                        "color": color,
+                        "image_url": photo,
+                    }
         if not variants:
             variants = [
                 {
@@ -551,22 +570,26 @@ class TechnolifeCrawler(RetailerCrawler):
 
 class FarnaaCrawler(RetailerCrawler):
     host = "farnaa.com"
-    parser_version = "farnaa-3"
+    parser_version = "farnaa-4"
 
     def parse_html(self, html, url, defaults=None, mapping=None):
         defaults = defaults or {}
         soup = BeautifulSoup(html, "html.parser")
         product = choose_farnaa_product(soup, url)
-        raw_offers = []
-        found_offers = False
+        raw_offers = None
         for script in soup.find_all("script"):
             text = script.string or script.get_text()
-            match = re.search(r"\bvar\s+variants\s*=\s*", text)
-            if match:
-                found_offers = True
-                raw_offers = json.JSONDecoder().raw_decode(text[match.end() :])[0]
-                break
-        if not found_offers or not isinstance(raw_offers, list):
+            for match in re.finditer(r"\bvar\s+variants\s*=\s*(?=\[)", text):
+                try:
+                    offers, end = json.JSONDecoder().raw_decode(text[match.end() :])
+                except ValueError as error:
+                    raise CrawlError("Farnaa variant state is invalid") from error
+                if not text[match.end() + end :].lstrip().startswith(";"):
+                    raise CrawlError("Farnaa variant state is invalid")
+                if raw_offers is not None and offers != raw_offers:
+                    raise CrawlError("Farnaa variant states conflict")
+                raw_offers = offers
+        if not isinstance(raw_offers, list):
             raise CrawlError("Farnaa variant state is invalid")
         properties = [
             {
@@ -593,6 +616,14 @@ class FarnaaCrawler(RetailerCrawler):
                 )
         model_node = soup.select_one("span.category > p")
         model = clean(model_node.get_text()) if model_node else ""
+        # The retailer's color picker and gallery share ProductOptionId. The
+        # first tagged full-size slide is the image selected by that color.
+        color_images = {}
+        for item in soup.select("#big-pic > .item[data]"):
+            img = item.select_one("img[src]")
+            option_id = item.get("data")
+            if option_id and img and img.get("src"):
+                color_images.setdefault(option_id, image_url(url, img["src"]))
         variants = [
             {
                 "external_id": str(offer["VariantId"]),
@@ -613,6 +644,17 @@ class FarnaaCrawler(RetailerCrawler):
             }
             for offer in raw_offers
         ]
+        for variant, offer in zip(variants, raw_offers):
+            option_id = str(offer.get("ProductOptionId", ""))
+            photo = color_images.get(option_id)
+            if photo and variant["color"]:
+                variant["image_url"] = photo
+                variant["_image_color_confirmed"] = True
+                variant["_image_evidence"] = {
+                    "source": "#big-pic > .item[data]",
+                    "product_option_id": option_id,
+                    "image_url": photo,
+                }
         if not variants:
             variants = [
                 {
