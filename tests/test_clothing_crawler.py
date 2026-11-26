@@ -107,6 +107,15 @@ def test_conflicting_variant_ui_price_is_not_used():
     assert result["variants"][0]["price"] is None
 
 
+def test_placeholder_image_is_rejected_and_page_photo_is_preserved():
+    result = parse(
+        crawler(),
+        variable(row(1, "black", "l", image={"full_src": "/woocommerce-placeholder.png"})),
+    )
+    assert result["image_url"] == "https://shop.example/hero.jpg"
+    assert result["variants"][0]["image_url"] == ""
+
+
 def test_elementor_primary_price_excludes_related_products():
     markup = variable(row(1, "black", "l")).replace(
         f'<p class="price">{price()}</p>',

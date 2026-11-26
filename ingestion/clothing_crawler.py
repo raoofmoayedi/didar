@@ -154,6 +154,20 @@ def _primary_prices(root):
     )
 
 
+def _product_photo(url, value):
+    if not isinstance(value, str) or not value:
+        return ""
+    photo = image_url(url, value)
+    path = unquote(urlsplit(photo).path).lower()
+    if (
+        len(photo) > 500
+        or "woocommerce-placeholder" in path
+        or urlsplit(photo).scheme not in {"http", "https"}
+    ):
+        return ""
+    return photo
+
+
 def _dimension(key):
     name = normalize_text(unquote(key).removeprefix("attribute_").removeprefix("pa_"))
     return {
@@ -199,12 +213,14 @@ class ClothingCrawler(JSONLDCrawler):
             raise CrawlError("Clothing page has no unique primary structured product")
         record = primary[0]
         record["url"] = url
+        record["image_url"] = _product_photo(url, record.get("image_url"))
         record["attributes"] = _title_attributes(
             record["title"], _attributes(record.get("attributes", {}))
         )
         record["_parser_version"] = self.parser_version
         record["_variants_complete"] = False
         for variant in record["variants"]:
+            variant["image_url"] = _product_photo(url, variant.get("image_url"))
             variant["attributes"] = _title_attributes(
                 variant.get("title") or record["title"], _attributes(variant.get("attributes", {}))
             )
@@ -305,18 +321,21 @@ class ClothingCrawler(JSONLDCrawler):
                 attributes.setdefault(field, value.get_text(" ", strip=True))
         attributes.pop("size", None)
         gallery = root.select_one(
+            ".woocommerce-product-gallery__image:not(.woocommerce-product-gallery__image--placeholder) img, "
             ".woocommerce-product-gallery img.wp-post-image, img.wp-post-image"
         )
-        hero = (gallery.get("data-large_image") or gallery.get("src")) if gallery else ""
+        hero = (
+            _product_photo(url, gallery.get("data-large_image") or gallery.get("src"))
+            if gallery
+            else ""
+        )
         if not hero:
             hero = product.get("image", "")
             if isinstance(hero, list):
                 hero = hero[0] if hero else ""
             if isinstance(hero, dict):
                 hero = hero.get("url", "")
-        hero = image_url(url, hero) if isinstance(hero, str) else ""
-        if len(hero) > 500:
-            hero = ""
+        hero = _product_photo(url, hero)
         labels = _option_labels(form)
         raw = form.get("data-product_variations")
         try:
@@ -376,12 +395,10 @@ class ClothingCrawler(JSONLDCrawler):
                         amount = None
                 image = row.get("image") or {}
                 photo = (
-                    image_url(url, image.get("full_src") or image.get("src"))
+                    _product_photo(url, image.get("full_src") or image.get("src"))
                     if isinstance(image, dict)
                     else ""
                 )
-                if len(photo) > 500:
-                    photo = ""
                 variants.append(
                     {
                         "external_id": variant_id,
