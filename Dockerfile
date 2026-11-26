@@ -1,5 +1,6 @@
+ARG DOCKER_LIBRARY_PREFIX=docker.io/library/
 FROM ghcr.io/astral-sh/uv:0.12.15 AS uv
-FROM python:3.12-slim
+FROM ${DOCKER_LIBRARY_PREFIX}python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

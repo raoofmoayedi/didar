@@ -1,7 +1,10 @@
 name: digital-market
 
 x-application: &application
-  build: .
+  build:
+    context: .
+    args:
+      DOCKER_LIBRARY_PREFIX: ${DOCKER_LIBRARY_PREFIX:-docker.io/library/}
   image: digital-market:local
   restart: unless-stopped
   env_file: .env
@@ -22,7 +25,7 @@ x-application: &application
 
 services:
   db:
-    image: postgres:16-alpine
+    image: ${DOCKER_LIBRARY_PREFIX:-docker.io/library/}postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-digital_market}
@@ -37,7 +40,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:7-alpine
+    image: ${DOCKER_LIBRARY_PREFIX:-docker.io/library/}redis:7-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
