@@ -4,8 +4,9 @@
   <li>
     <a class="variant-option{% if option.offer.pk == selected_offer.pk %} is-selected{% endif %}" href="?{% querystring offer=option.offer.pk %}"{% if option.offer.pk == selected_offer.pk %} aria-current="true"{% endif %}>
       <span class="variant-option-label">
-        <span class="option-attribute"><small>سایز</small> <bdi>{{ option.size|default:'اعلام نشده'|fa }}</bdi></span>
-        <span class="option-attribute"><small>رنگ</small> <bdi>{{ option.color|default:'اعلام نشده' }}</bdi></span>
+        {% if show_sizes %}<span class="option-attribute"><small>سایز</small> <bdi>{{ option.size|default:'اعلام نشده'|upper|fa }}</bdi></span>{% endif %}
+        {% if show_colors %}<span class="option-attribute"><small>رنگ</small> <bdi>{{ option.color|default:'اعلام نشده' }}</bdi></span>{% endif %}
+        {% if not show_sizes and not show_colors %}<span>سایز و رنگ اعلام نشده</span>{% endif %}
       </span>
       <span class="variant-option-price">{% if option.eligible %}{% include 'web/components/price.html' with price=option.price only %}{% else %}{% include 'web/components/price.html' with price=option.price prefix='ثبت‌شده' only %}{% endif %}</span>
       <span class="option-stock{% if option.eligible %} is-available{% endif %}">{{ option.availability|display }}{% if option.is_stale %} · نیازمند به‌روزرسانی{% endif %}{% if option.price != None and option.offer.price_kind != 'cash' %} · {{ option.offer.price_kind|display }}{% endif %}</span>

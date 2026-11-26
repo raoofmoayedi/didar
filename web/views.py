@@ -657,7 +657,9 @@ def clothing_group_detail(request, page_id, seller_id):
     ]
     if isinstance(variant.attributes, dict):
         specs.extend(
-            (labels[key], value) for key, value in variant.attributes.items() if key in labels
+            (labels[key], value)
+            for key, value in variant.attributes.items()
+            if key in labels and key != "size"
         )
     is_demo_offer = (
         offer.seller.is_demo

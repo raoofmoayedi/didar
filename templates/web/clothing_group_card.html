@@ -4,7 +4,7 @@
   <div class="card-body">
     <a class="eyebrow" href="{% url 'store' group.representative.seller.slug %}">{{ group.representative.display_seller }}</a>
     <h3><a href="{{ group.url }}" dir="auto">{{ group.title }}</a></h3>
-    {% include 'web/components/attribute_chips.html' with values=group.sizes label='سایزهای ثبت‌شده' only %}
+    {% include 'web/components/attribute_chips.html' with values=group.sizes label='سایز' size_labels=True only %}
     {% include 'web/components/attribute_chips.html' with values=group.colors label='رنگ‌های ثبت‌شده' only %}
     <div class="card-price">
       {% if group.has_eligible_price %}

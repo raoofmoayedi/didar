@@ -13,9 +13,8 @@
     <h1 dir="auto">{{ group.title }}</h1>
     {% if selected_offer.merchant_name and selected_offer.merchant_name != selected_offer.seller.name %}<p class="product-model">عرضه در {{ selected_offer.seller.name }}</p>{% endif %}
     <section class="variant-options" aria-labelledby="clothing-options-heading">
-      <h2 id="clothing-options-heading">انتخاب سایز و رنگ</h2>
-      <p class="muted variant-help">هر گزینه یک ترکیب ثبت‌شده از سایز و رنگ در این فروشگاه است.</p>
-      {% include 'web/components/clothing_option_list.html' with options=options selected_offer=selected_offer request=request only %}
+      <h2 id="clothing-options-heading">{% if group.sizes and group.colors %}انتخاب سایز و رنگ{% elif group.sizes %}انتخاب سایز{% elif group.colors %}انتخاب رنگ{% else %}گزینه‌های فروشگاه{% endif %}</h2>
+      {% include 'web/components/clothing_option_list.html' with options=options selected_offer=selected_offer show_sizes=group.sizes show_colors=group.colors request=request only %}
     </section>
     <div class="detail-price clothing-selected-price">
       {% if selected_option.eligible %}{% include 'web/components/price.html' with price=selected_option.price prefix='قیمت گزینهٔ انتخاب‌شده' only %}{% else %}{% include 'web/components/price.html' with price=selected_option.price prefix='آخرین قیمت ثبت‌شده' only %}{% endif %}
@@ -34,8 +33,8 @@
 <section class="panel section-panel" aria-labelledby="clothing-specifications-heading">
   <h2 id="clothing-specifications-heading">مشخصات گزینهٔ انتخاب‌شده</h2>
   <dl class="spec-list clothing-spec-list">
-    <div><dt>عنوان ثبت‌شده</dt><dd dir="auto">{{ offer_title }}</dd></div>
-    <div><dt>سایز</dt><dd dir="auto">{{ selected_option.size|default:'اعلام نشده'|fa }}</dd></div>
+    {% if offer_title != group.title %}<div><dt>عنوان فروشگاه</dt><dd dir="auto">{{ offer_title }}</dd></div>{% endif %}
+    <div><dt>سایز</dt><dd dir="auto">{{ selected_option.size|default:'اعلام نشده'|upper|fa }}</dd></div>
     <div><dt>رنگ</dt><dd dir="auto">{{ selected_option.color|default:'اعلام نشده' }}</dd></div>
     <div><dt>موجودی</dt><dd>{{ selected_option.availability|display }}</dd></div>
     <div><dt>نوع قیمت</dt><dd>{{ selected_offer.price_kind|display }}</dd></div>

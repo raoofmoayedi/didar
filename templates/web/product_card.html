@@ -7,7 +7,7 @@
     <a href="{% url 'category' item.category.slug %}" class="eyebrow">{{ item.category.name }}</a>
     <h3><a href="{{ card_url }}" dir="auto">{{ item.clothing_family_title|default:item.title }}</a></h3>
     {% if item.is_clothing_family %}
-      {% include 'web/components/attribute_chips.html' with values=item.clothing_family_sizes label='سایز' only %}
+      {% include 'web/components/attribute_chips.html' with values=item.clothing_family_sizes label='سایز' size_labels=True only %}
     {% else %}
       <div class="spec-chips">{% for label,value in item.spec_preview %}<span title="{{ label }}">{{ value|spec_value }}</span>{% endfor %}</div>
     {% endif %}
@@ -20,13 +20,13 @@
         {% if item.display_price != None and item.registration_unconfirmed %}<small class="block muted">رجیستری متفاوت یا اعلام‌نشده</small>{% endif %}
       {% endif %}
     </div>
-    {% if item.is_clothing_family and item.display_price != None %}<p class="muted clothing-card-note">قیمت سایز {{ item.attributes.size|fa }}</p>{% endif %}
+    {% if item.is_clothing_family and item.display_price != None %}<p class="muted clothing-card-note">قیمت سایز {{ item.attributes.size|upper|fa }}</p>{% endif %}
     {% include 'web/price_source.html' with source=item.price_source %}
     {% if item.source_links %}<div class="other-source-links">{% for source in item.source_links %}<a class="source-product-link" href="{{ source.url }}" target="_blank" rel="noopener noreferrer">صفحه محصول در {{ source.name }} ↗</a>{% endfor %}</div>{% endif %}
     <p class="card-sellers"><a href="{{ card_url }}{% if not item.is_clothing_family %}#offers{% endif %}" aria-label="مشاهدهٔ فروشندگان و قیمت‌های {{ item.clothing_family_title|default:item.title }}">{% if item.is_clothing_family %}سایزها و قیمت‌ها ←{% elif item.observed_summary.offer_count %}قیمت {{ item.observed_summary.store_count|fa }} فروشنده ←{% else %}جزئیات محصول ←{% endif %}</a></p>
     {% if item.other_store_count %}<small class="muted">{{ item.other_store_count|fa }} فروشگاه دیگر با وضعیت رجیستری متفاوت یا اعلام‌نشده</small>{% endif %}
     <div class="card-bottom">
-      <span class="store-count"><span class="status-dot"></span>{{ item.display_store_count|default:0|fa }} فروشنده{% if item.is_clothing_family %} در سایز {{ item.attributes.size|fa }}{% endif %}</span>
+      <span class="store-count"><span class="status-dot"></span>{{ item.display_store_count|default:0|fa }} فروشنده{% if item.is_clothing_family %} در سایز {{ item.attributes.size|upper|fa }}{% endif %}</span>
       {% if not item.is_clothing_family %}<label class="compare-choice"><input class="compare-checkbox" type="checkbox" data-id="{{ item.pk }}" data-category="{{ item.category.slug }}" data-title="{{ item.title }}"> مقایسه</label>{% endif %}
     </div>
   </div>
