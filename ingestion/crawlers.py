@@ -3,10 +3,11 @@
 import copy
 import hashlib
 import json
+import re
 from abc import ABC, abstractmethod
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -533,6 +534,15 @@ class JSONLDCrawler(BaseStoreCrawler):
             try:
                 product = resolved(raw_product, "Product")
                 product_url = urljoin(url, text_value(product.get("url")) or url)
+                if any(char.isspace() for char in product_url) or re.search(
+                    r"%(?![0-9a-fA-F]{2})", product_url
+                ):
+                    # Some merchant SEO plugins concatenate the page title into
+                    # Product.url. Use the fetched URL and retain the raw schema.
+                    supplied, fetched = urlsplit(product_url), urlsplit(url)
+                    if (supplied.scheme, supplied.netloc) != (fetched.scheme, fetched.netloc):
+                        raise CrawlError("Malformed product URL")
+                    product_url = url
                 product_id = (
                     identifier(product.get("productGroupID"))
                     or identifier(product.get("sku"))

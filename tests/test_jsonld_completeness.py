@@ -56,6 +56,22 @@ def all_variants(records):
     return [variant for record in records for variant in record["variants"]]
 
 
+@pytest.mark.parametrize("suffix", [" عنوان محصول % %", "%invalid"])
+def test_malformed_schema_product_url_uses_the_fetched_page(suffix):
+    declared = URL + suffix
+    records, errors = parse(sku("one", url=declared))
+    assert not errors
+    assert records[0]["url"] == URL
+    assert records[0]["external_id"] == "one"
+    assert records[0]["_jsonld"]["url"] == declared
+
+
+def test_malformed_cross_origin_schema_url_is_rejected():
+    records, errors = parse(sku("one", url="https://other.example/product/title %"))
+    assert not records
+    assert any("Malformed product URL" in error["error"] for error in errors)
+
+
 def test_nested_group_and_reference_nodes_preserve_all_child_identities():
     data = {
         "@graph": [
