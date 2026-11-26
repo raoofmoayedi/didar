@@ -53,6 +53,8 @@ def _image_origins(source):
     origins = [source.base_url.rstrip("/")]
     if source.adapter == "farnaa" and urlsplit(source.base_url).hostname == "farnaa.com":
         origins.append("https://media.farnaa.com")
+    if source.adapter == "jsonld" and urlsplit(source.base_url).hostname == "www.didnegar.com":
+        origins.append("https://static.didnegar.com")
     return [
         SimpleNamespace(base_url=origin, config=HTTP_POLICY, allow_private_hosts=False)
         for origin in origins

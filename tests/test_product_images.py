@@ -13,18 +13,25 @@ from web.url_safety import display_image_url
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("origin", "photo_origin"),
+    [
+        ("https://shop.example", "https://shop.example"),
+        ("https://www.didnegar.com", "https://static.didnegar.com"),
+    ],
+)
 def test_crawl_caches_original_photo_and_serves_it_to_shoppers(
-    client, settings, tmp_path, monkeypatch
+    client, settings, tmp_path, monkeypatch, origin, photo_origin
 ):
     settings.DATA_DIR = tmp_path
     Category.objects.create(slug="phone", name="Phone")
     store = Store.objects.create(name="Example", slug="image-shop")
-    product_url = "https://shop.example/product/1"
-    photo_url = "https://shop.example/images/phone.webp"
+    product_url = origin + "/product/1"
+    photo_url = photo_origin + "/images/phone.webp"
     source = Source.objects.create(
         store=store,
         key="image-shop",
-        base_url="https://shop.example",
+        base_url=origin,
         adapter="jsonld",
         config={
             "urls": [product_url],
