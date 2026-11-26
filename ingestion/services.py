@@ -362,7 +362,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
                 )
             result.append(current)
         if (
-            source.adapter in {"technolife", "farnaa"}
+            source.adapter in {"technolife", "farnaa", "clothing"}
             and record.get("_variants_complete") is True
             and observed_at >= page.last_seen_at
         ):

@@ -139,7 +139,8 @@ def test_live_activation_is_repeatable_and_preserves_real_data_and_history(mixed
     assert real.is_active and store.is_active and source.enabled
     assert not demo.is_active and not demo_store.is_active and not demo_source.enabled
     assert list(PriceObservation.objects.values_list("pk", flat=True)) == history_ids
-    assert Category.objects.count() == 10
+    assert Category.objects.count() == 11
+    assert Category.objects.filter(slug="clothing", name="پوشاک").exists()
 
 
 def test_seed_requires_explicit_demo_mode():

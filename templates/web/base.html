@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#faf9f7">
-  <title>{% block title %}دیدار · مقایسهٔ کالای دیجیتال{% endblock %}</title>
+  <title>{% block title %}دیدار · مقایسهٔ قیمت محصولات{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'css/site.css' %}">
   <link rel="preload" href="{% static 'fonts/Vazirmatn.woff2' %}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{% static 'css/redesign.css' %}">
@@ -16,7 +16,7 @@
 {% include 'web/icons.html' %}
 <header class="site-header">
   <div class="container header-row">
-    <a class="brand" href="{% url 'home' %}" aria-label="دیدار؛ خانه"><span class="brand-mark" aria-hidden="true"></span><span>دیدار<small>مقایسهٔ کالای دیجیتال</small></span></a>
+    <a class="brand" href="{% url 'home' %}" aria-label="دیدار؛ خانه"><span class="brand-mark" aria-hidden="true"></span><span>دیدار<small>مقایسهٔ قیمت محصولات</small></span></a>
     <form action="{% url 'search' %}" method="get" class="header-search" role="search">
       <label class="sr-only" for="global-search">جست‌وجوی محصول، مدل یا برند</label>
       <svg aria-hidden="true"><use href="#icon-search"></use></svg>

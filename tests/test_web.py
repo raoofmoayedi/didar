@@ -877,7 +877,7 @@ def test_text_technical_filters_normalize_case_and_whitespace(client, market):
     assert [item["id"] for item in response.json()["results"]] == [console.pk]
 
 
-def test_home_preserves_configured_order_across_all_ten_categories(client, market):
+def test_home_preserves_configured_order_across_all_categories(client, market):
     from catalog.profiles import PROFILES
 
     expected = list(PROFILES)

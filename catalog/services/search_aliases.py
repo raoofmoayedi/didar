@@ -2,7 +2,7 @@
 
 import re
 
-from catalog.profiles import BRAND_ALIASES, normalize_text
+from catalog.profiles import BRAND_ALIASES, CLOTHING_ATTRIBUTES, LABELS, normalize_text
 
 MODEL_ALIASES = {
     "آیفون": "iphone",
@@ -66,6 +66,17 @@ CATEGORY_ALIASES = {
     "console": "کنسول",
     "smartwatch": "ساعت هوشمند",
     "smart watch": "ساعت هوشمند",
+    "clothing": "پوشاک",
+    "apparel": "پوشاک",
+    "لباس": "پوشاک",
+    "تی شرت": "تیشرت",
+    "t-shirt": "تیشرت",
+    "tshirt": "تیشرت",
+    "t shirt": "تیشرت",
+    "shirt": "پیراهن",
+    "trousers": "شلوار",
+    "pants": "شلوار",
+    "hoodie": "هودی",
 }
 CATEGORY_TERMS = {
     "تلویزیون": "television",
@@ -81,6 +92,18 @@ CATEGORY_TERMS = {
     "ساعت هوشمند": "watch",
     "روتر": "network",
     "مودم": "network",
+    "پوشاک": "clothing",
+    "تیشرت": "clothing",
+    "پیراهن": "clothing",
+    "شلوار": "clothing",
+    "مانتو": "clothing",
+    "بلوز": "clothing",
+    "هودی": "clothing",
+    "سویشرت": "clothing",
+    "شومیز": "clothing",
+    "دامن": "clothing",
+    "کاپشن": "clothing",
+    "پالتو": "clothing",
 }
 # Groups keep Persian/Latin spellings tied to one searchable name. Unknown
 # names pass through unchanged; no transliteration guesses alter identities.
@@ -351,3 +374,15 @@ def normalize_search_text(text):
 def normalize_search_brand(value):
     value = normalize_text(value)
     return SEARCH_BRAND_ALIASES.get(value, BRAND_ALIASES.get(value, value))
+
+
+def clothing_search_text(attributes, *, color=""):
+    """Include observed clothing specifications and the selected offer color in discovery."""
+    parts = [
+        f"{LABELS[key]} {attributes[key]}"
+        for key in CLOTHING_ATTRIBUTES
+        if isinstance(attributes.get(key), (str, int, float))
+    ]
+    if color:
+        parts.append(f"رنگ {color}")
+    return " ".join(parts)

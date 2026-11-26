@@ -30,8 +30,12 @@ from catalog.models import (
     SourceVariant,
     Store,
 )
-from catalog.profiles import PROFILES, normalize_brand
-from catalog.services.observed_pricing import observed_price_quotes, observed_price_summary
+from catalog.profiles import CLOTHING_ATTRIBUTES, PROFILES, normalize_brand
+from catalog.services.observed_pricing import (
+    observed_price_quotes,
+    observed_price_summary,
+    public_observed_offers,
+)
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import (
     catalog_price_summaries,
@@ -181,7 +185,7 @@ def home(request):
     for product in sorted(results, key=lambda p: (p.is_demo, p.display_price is None)):
         featured.setdefault(product.category_id, product)
     products = decorate(
-        [featured[category.pk] for category in categories if category.pk in featured][:10]
+        [featured[category.pk] for category in categories if category.pk in featured]
     )
     observed_by_page = {}
     observed_by_category = {}
@@ -240,6 +244,15 @@ def search(request, category_slug=None):
     if current_category:
         brands = brands.filter(category=current_category)
     brands = list(brands.order_by("brand").values_list("brand", flat=True).distinct())
+    if current_category and current_category.slug == "clothing":
+        source_brands = (
+            public_observed_offers()
+            .filter(variant__category=current_category, variant__product__isnull=True)
+            .order_by()
+            .values_list("variant__brand", flat=True)
+            .distinct()
+        )
+        brands = sorted(set(brands) | set(source_brands))
     brand_options = [brand for brand in brands if brand.strip()]
     selected_brand = (form["brand"].value() or "").strip()
     selected_brand = next(
@@ -256,6 +269,8 @@ def search(request, category_slug=None):
     technical_names = {"ram_gb", "storage_gb", "screen_inches", "connectivity", "edition"}
     if current_category:
         technical_names &= set(PROFILES.get(current_category.slug, {}).get("identity", []))
+        if current_category.slug == "clothing":
+            technical_names.update((*CLOTHING_ATTRIBUTES, "color"))
     technical_fields = [form[name] for name in form.fields if name in technical_names]
     store_filters = {
         "is_active": True,

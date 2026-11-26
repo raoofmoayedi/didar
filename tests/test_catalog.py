@@ -243,12 +243,12 @@ def test_malformed_free_text_budget_does_not_crash_search(phone, query):
 
 
 @pytest.mark.django_db
-def test_complete_seed_is_repeatable_and_web_api_has_ten_categories(settings, tmp_path, client):
+def test_complete_seed_is_repeatable_and_web_api_has_configured_categories(settings, tmp_path, client):
     settings.DATA_DIR = tmp_path
     settings.DEBUG = True
     output = StringIO()
     call_command("seed_demo", demo_user=True, stdout=output)
-    assert Category.objects.count() == len(PROFILES) == 10
+    assert Category.objects.count() == len(PROFILES) == 11
     assert BaseProduct.objects.count() == 20
     assert Offer.objects.count() == 63
     assert PriceObservation.objects.count() == 423
@@ -263,7 +263,7 @@ def test_complete_seed_is_repeatable_and_web_api_has_ten_categories(settings, tm
     for slug in PROFILES:
         response = client.get("/api/search/", {"category": slug})
         assert response.status_code == 200
-        assert response.json()["count"] == 2
+        assert response.json()["count"] == (0 if slug == "clothing" else 2)
         assert all(row["is_demo"] and row["store_count"] == 3 for row in response.json()["results"])
     product = BaseProduct.objects.first()
     assert client.get(f"/product/{product.pk}/").status_code == 200

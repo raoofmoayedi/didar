@@ -31,6 +31,14 @@ LABELS = {
     "package": "بسته محصول",
     "region": "نسخه منطقه‌ای",
     "authenticity": "اصالت اعلام‌شده",
+    "garment_type": "نوع لباس",
+    "size": "سایز",
+    "material": "جنس پارچه",
+    "fit": "قواره",
+    "gender": "مناسب برای",
+    "style": "سبک",
+    "pattern": "طرح",
+    "colorway": "طرح رنگ نسخه",
 }
 
 # Explicit copy claims only. Absence of a claim never certifies authenticity.
@@ -104,7 +112,14 @@ PROFILES = {
         ["network_standard", "pack_count"],
         ["network_standard", "pack_count", "revision"],
     ),
+    "clothing": _profile(
+        "پوشاک",
+        "clothing",
+        ["garment_type", "size"],
+        ["garment_type", "size", "material", "fit", "gender", "style", "pattern", "colorway"],
+    ),
 }
+CLOTHING_ATTRIBUTES = ("garment_type", "size", "material", "fit", "gender", "style", "pattern")
 NUMERIC = {"storage_gb", "ram_gb", "screen_inches", "refresh_hz", "case_mm", "pack_count"}
 ALIASES = {
     "capacity": "storage_gb",
@@ -220,6 +235,20 @@ def normalize_attributes(category_slug, attrs):
             normalized = value
         else:
             normalized = text
+            if (
+                category_slug == "clothing"
+                and key == "garment_type"
+                and text
+                in {
+                    "تی شرت",
+                    "تی‌شرت",
+                    "تیشرت",
+                    "t-shirt",
+                    "tshirt",
+                    "t shirt",
+                }
+            ):
+                normalized = "تیشرت"
             if key == "connectivity" and text in {"wi-fi", "wi fi", "wifi only", "وای فای"}:
                 normalized = "wifi"
             if key == "anc":

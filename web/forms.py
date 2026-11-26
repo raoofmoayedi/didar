@@ -22,6 +22,14 @@ class SearchForm(forms.Form):
         required=False, max_length=50, label="نوع اتصال (wifi / cellular)"
     )
     edition = forms.CharField(required=False, max_length=100, label="نسخهٔ کنسول")
+    garment_type = forms.CharField(required=False, max_length=80, label="نوع لباس")
+    size = forms.CharField(required=False, max_length=60, label="سایز")
+    color = forms.CharField(required=False, max_length=60, label="رنگ")
+    material = forms.CharField(required=False, max_length=100, label="جنس پارچه")
+    fit = forms.CharField(required=False, max_length=80, label="قواره")
+    gender = forms.CharField(required=False, max_length=80, label="مناسب برای")
+    style = forms.CharField(required=False, max_length=80, label="سبک")
+    pattern = forms.CharField(required=False, max_length=80, label="طرح")
     mode = forms.ChoiceField(
         required=False, choices=[("hybrid", "ترکیبی"), ("lexical", "کلاسیک"), ("vector", "برداری")]
     )

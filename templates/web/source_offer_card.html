@@ -4,6 +4,7 @@
   <div class="card-body">
     <a class="eyebrow" href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a>
     <h3><a href="{% url 'offer' offer.pk %}" dir="auto">{{ offer.variant.title }}</a></h3>
+    {% if offer.variant.category.slug == 'clothing' and offer.variant.attributes.size %}<p class="muted">سایز: {{ offer.variant.attributes.size }}</p>{% endif %}
     {% if offer.color %}<p class="muted">رنگ: {{ offer.color }}{% if offer.variant.image_color_confirmed %} · عکس همین رنگ{% elif offer.variant.image_url %} · تصویر عمومی محصول{% endif %}</p>{% endif %}
     <div class="card-price"><small>قیمت ثبت‌شده</small> <strong>{{ offer.price_toman|money }}</strong> <small>تومان</small></div>
     {% include 'web/observed_price_status.html' %}

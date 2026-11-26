@@ -14,6 +14,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 from catalog.models import BaseProduct, InteractionEvent
 from catalog.profiles import (
     BRAND_ALIASES,
+    CLOTHING_ATTRIBUTES,
     PROFILES,
     normalize_attributes,
     normalize_text,
@@ -25,6 +26,7 @@ from catalog.services.pricing import catalog_price_summaries
 from catalog.services.search_aliases import (
     CATEGORY_TERMS,
     FAMILY_CATEGORIES,
+    clothing_search_text,
     normalize_search_brand,
     normalize_search_text,
 )
@@ -39,6 +41,17 @@ _RAM = re.compile(
     r"(?<!\d)(\d+)\s*(?:گیگ(?:ابایت)?|gb)?\s*رم\b"
     r"|\bرم\s*(\d+)(?:\s*(?:گیگ(?:ابایت)?|gb))?"
 )
+_CLOTHING_SIZE = re.compile(r"(?<!\w)سایز\s*[:\-]?\s*(xs|s|m|l|xl|xxl|xxxl|[2-9]xl|\d{1,3})(?!\w)")
+_CLOTHING_SIZE_RANGE = re.compile(
+    r"\s*(?:تا|یا|و|[-/])\s*(?:xs|s|m|l|xl|xxl|xxxl|[2-9]xl|\d{1,3})(?!\w)"
+)
+
+
+def _clothing_size(text):
+    matches = list(_CLOTHING_SIZE.finditer(text))
+    if len(matches) == 1 and not _CLOTHING_SIZE_RANGE.match(text, matches[0].end()):
+        return matches[0].group(1)
+    return ""
 
 
 @lru_cache(maxsize=4)
@@ -93,6 +106,8 @@ def parse_query(query):
         value = int(ram.group(1) or ram.group(2))
         if value > 0:
             result["ram_gb"] = value
+    if result.get("category") == "clothing" and (size := _clothing_size(text)):
+        result["size"] = size
     return result
 
 
@@ -119,6 +134,8 @@ def search_products(
 ):
     inferred = parse_query(query)
     category = category or inferred.get("category", "")
+    if not category and any(filters.get(key) for key in CLOTHING_ATTRIBUTES):
+        category = "clothing"
     max_price = max_price if max_price not in (None, "") else inferred.get("max_price")
     qs = BaseProduct.objects.filter(live_data(), is_active=True).select_related(
         "category", "family"
@@ -132,14 +149,24 @@ def search_products(
         ]
     requested = {
         key: filters[key]
-        for key in ("ram_gb", "storage_gb", "screen_inches", "connectivity", "edition")
+        for key in (
+            "ram_gb",
+            "storage_gb",
+            "screen_inches",
+            "connectivity",
+            "edition",
+            *CLOTHING_ATTRIBUTES,
+        )
         if filters.get(key) not in (None, "")
     }
-    if "ram_gb" not in requested and inferred.get("ram_gb"):
+    if category != "clothing" and "ram_gb" not in requested and inferred.get("ram_gb"):
         requested["ram_gb"] = inferred["ram_gb"]
-    storage = query_storage(_query_terms(query))
+    storage = query_storage(_query_terms(query)) if category != "clothing" else None
     if "storage_gb" not in requested and storage is not None:
         requested["storage_gb"] = storage
+    clothing_size = _clothing_size(normalize_search_text(query)) if category == "clothing" else ""
+    if "size" not in requested and clothing_size:
+        requested["size"] = clothing_size
     if requested:
         matching = []
         for product in products:
@@ -153,7 +180,13 @@ def search_products(
                 matching.append(product)
         products = matching
     terms = _query_terms(query)
-    requested_model = model_query(terms, catalog_brands=[product.brand for product in products])
+    if clothing_size:
+        terms = _CLOTHING_SIZE.sub(" ", terms).strip()
+    requested_model = (
+        model_query(terms, catalog_brands=[product.brand for product in products])
+        if category != "clothing"
+        else None
+    )
     if requested_model:
         terms = " ".join(requested_model.tokens)
     vector_scores = np.zeros(len(products))
@@ -178,6 +211,11 @@ def search_products(
     for i, product in enumerate(products):
         haystack = normalize_search_text(
             f"{product.title} {product.brand} {product.model} {product.category.name}"
+            + (
+                " " + clothing_search_text(product.attributes)
+                if product.category.slug == "clothing"
+                else ""
+            )
         )
         tokens = terms.split()
         lexical = sum(token in haystack for token in tokens) / max(len(tokens), 1)
@@ -193,6 +231,12 @@ def search_products(
             continue
         summary = summaries.get(product.pk, {"min_price": None, "store_count": 0})
         attach_price_display(product, quotes.get(product.pk, []), summary=summary)
+        if (
+            product.category.slug == "clothing"
+            and filters.get("color")
+            and product.display_price is None
+        ):
+            continue
         product.rank = score
         if min_price not in (None, "") and (
             product.display_price is None or product.display_price < int(min_price)
