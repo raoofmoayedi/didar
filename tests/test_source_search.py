@@ -135,6 +135,16 @@ def test_price_and_spec_filters_apply_without_guessing_unknown_values(make_offer
     assert search_products("iphone 13 256GB").source_offers == []
 
 
+def test_disputed_network_is_not_an_exact_source_match(make_offer):
+    offer = make_offer("گوشی Galaxy A17 5G Galaxy A17 4G", "galaxy a17 4g")
+    variant = offer.variant
+    variant.attributes = {"identity_conflicts": ["network"]}
+    variant.save()
+    assert [o.pk for o in search_products("galaxy a17").source_offers] == [offer.pk]
+    assert search_products("galaxy a17 4g").source_offers == []
+    assert search_products("galaxy a17 5g").source_offers == []
+
+
 def test_source_cards_replace_empty_state_and_link_to_existing_offer_detail(make_offer, client):
     offer = make_offer(last_seen_at=timezone.now() - timedelta(days=7), availability="out_of_stock")
     response = client.get(reverse("search"), {"q": "iphone 13"})

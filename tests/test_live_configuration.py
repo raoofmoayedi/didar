@@ -78,6 +78,10 @@ def test_expand_live_catalog_keeps_existing_seeds_and_adds_verified_sitemap_cate
         source=source, status="success", started_at=now - timedelta(seconds=1800),
         finished_at=now, coverage={"max_products": 5000},
     )
+    CrawlRun.objects.create(
+        source=source, status="success", started_at=now,
+        finished_at=now + timedelta(seconds=10), coverage={"scope": "configured_urls"},
+    )
     call_command("expand_live_catalog", store="farnaa", stdout=StringIO())
     source.refresh_from_db()
     assert source.config["urls"] == [seed]

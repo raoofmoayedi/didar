@@ -22,6 +22,8 @@ def listing_matches(requested, variant):
     brand = normalize_search_brand(variant.brand)
     if requested.brand and brand not in UNKNOWN and brand != requested.brand:
         return False
+    if requested.network and "network" in variant.attributes.get("identity_conflicts", []):
+        return False
     if (variant.category.slug == "phone" or requested.tokens[0] in {"iphone", "galaxy"}) and (
         _ACCESSORY.search(normalize_text(variant.title))
     ):

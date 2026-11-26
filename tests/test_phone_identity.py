@@ -49,6 +49,21 @@ from ingestion.phone_crawler import (
                 "network": "4g",
             },
         ),
+        (
+            "گوشی موبایل سامسونگ مدل Galaxy A08 4G دو سیم کارت ظرفیت 256 گیگابایت و رم 4 گیگابایت Samsung Galaxy A08 Dual SIM 256GB Storage 4GB RAM Mobile Phone",
+            "samsung",
+            {"model": "galaxy a08 4g", "storage_gb": 256, "ram_gb": 4, "network": "4g"},
+        ),
+        (
+            "mobile phone model Alpha 1TB Storage 16GB RAM",
+            "",
+            {"model": "alpha", "storage_gb": 1024, "ram_gb": 16},
+        ),
+        (
+            "mobile phone model Alpha 8GB RAM 128GB ROM",
+            "",
+            {"model": "alpha", "storage_gb": 128, "ram_gb": 8},
+        ),
     ],
 )
 def test_explicit_phone_title_identity(title, brand, expected):
@@ -69,6 +84,7 @@ def test_phone_title_requires_labels_and_does_not_invent_network_or_package():
         "گوشی موبایل مدل Alpha ظرفیت 128 گیگابایت ظرفیت 256 گیگابایت",
         "گوشی موبایل مدل Alpha رم 8 گیگابایت رم 12 گیگابایت",
         "گوشی موبایل مدل Alpha 4G / 5G",
+        "گوشی موبایل مدل Alpha ظرفیت 256 گیگابایت و رم 8 گیگابایت Alpha 128GB Storage 8GB RAM",
     ],
 )
 def test_conflicting_title_identity_fails_closed(title):
@@ -149,7 +165,7 @@ def test_numeric_merchant_mpn_is_replaced_with_explicit_model_not_published_with
     assert variant["model"] == "galaxy a57"
     assert variant["brand"] == "samsung"
     assert variant["attributes"] == {"storage_gb": 256, "ram_gb": 8}
-    assert record["_parser_version"] == "phone-jsonld-3"
+    assert record["_parser_version"] == "phone-jsonld-4"
     assert variant["price"] == "123000000" and variant["currency"] == "IRR"
     assert variant["registration"] is None
 

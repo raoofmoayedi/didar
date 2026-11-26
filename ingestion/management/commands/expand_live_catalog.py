@@ -54,13 +54,10 @@ def expanded_category_discovery(adapter, category):
 def expanded_crawl_time_limit(source):
     """Allow the measured full run to finish, with bounded headroom for growth."""
     last = source.runs.filter(
-        status__in=("success", "partial"), finished_at__isnull=False
+        status__in=("success", "partial"), finished_at__isnull=False,
+        coverage__max_products=5000,
     ).order_by("-pk").first()
-    if (
-        last is None
-        or not isinstance(last.coverage, dict)
-        or last.coverage.get("max_products") != 5000
-    ):
+    if last is None:
         return MAX_CRAWL_SOFT_LIMIT
     seconds = (last.finished_at - last.started_at).total_seconds()
     return max(DEFAULT_CRAWL_SOFT_LIMIT, min(MAX_CRAWL_SOFT_LIMIT, ceil(seconds * 1.5 + 300)))

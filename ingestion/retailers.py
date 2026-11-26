@@ -330,8 +330,21 @@ class RetailerCrawler(JSONLDCrawler):
         if category == "phone":
             from .phone_crawler import phone_title_identity
 
-            title_identity = phone_title_identity(title, brand)
+            title_identity = phone_title_identity(title, brand, preserve_conflicts=True)
             title_model = canonical_model(title_identity.pop("model", ""), brand, category)
+            title_conflicts = title_identity.pop("identity_conflicts", [])
+            for key in title_conflicts:
+                attributes.pop(key, None)
+                conflicts = attributes.setdefault("identity_conflicts", [])
+                if key not in conflicts:
+                    conflicts.append(key)
+                field = fields.setdefault(key, {"observations": []})
+                field["status"] = "conflict"
+                field.pop("value", None)
+                if not any(row["source"] == "title" for row in field["observations"]):
+                    field["observations"].append(
+                        {"source": "title", "raw": title, "normalized": None}
+                    )
             for key in ("storage_gb", "ram_gb", "network"):
                 if key not in title_identity or key in attributes.get("identity_conflicts", []):
                     continue
@@ -359,6 +372,8 @@ class RetailerCrawler(JSONLDCrawler):
             if normalized_model and title_model and normalized_model != title_model:
                 attributes.setdefault("identity_conflicts", []).append("model")
             evidence["phone_title_identity"] = {"model": title_model, **title_identity}
+            if title_conflicts:
+                evidence["phone_title_identity"]["identity_conflicts"] = title_conflicts
         if category == "laptop" and attributes.get("gpu"):
             title_gpu = re.search(
                 r"\b(?:rtx\s*)?([2345]\d{3})\s*(ti|super)\b", normalize_text(title)
@@ -402,7 +417,7 @@ class RetailerCrawler(JSONLDCrawler):
 
 class TechnolifeCrawler(RetailerCrawler):
     host = "www.technolife.com"
-    parser_version = "technolife-5"
+    parser_version = "technolife-6"
 
     @staticmethod
     def product_image(soup, info, url):
@@ -570,7 +585,7 @@ class TechnolifeCrawler(RetailerCrawler):
 
 class FarnaaCrawler(RetailerCrawler):
     host = "farnaa.com"
-    parser_version = "farnaa-4"
+    parser_version = "farnaa-5"
 
     def parse_html(self, html, url, defaults=None, mapping=None):
         defaults = defaults or {}

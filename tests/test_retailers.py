@@ -375,6 +375,38 @@ def test_retailer_phone_uses_corroborated_title_and_refuses_conflicting_storage(
     assert conflicted["attributes"]["identity_conflicts"] == ["storage_gb"]
 
 
+def test_retailer_retains_listing_with_conflicting_bilingual_title():
+    crawler = FarnaaCrawler(SimpleNamespace(adapter="farnaa", config={}))
+    title = (
+        "گوشی موبایل مدل Galaxy A17 5G ظرفیت 256 گیگابایت و رم 8 گیگابایت "
+        "Samsung Galaxy A17 4G 128GB Storage 8GB RAM Mobile Phone"
+    )
+    record = crawler.record(
+        url="https://farnaa.com/product/1/mobile/galaxy-a17/",
+        external_id="1",
+        title=title,
+        brand="Samsung",
+        model="Galaxy A17 4G",
+        category="phone",
+        properties={"حافظه داخلی": "256 گیگابایت", "شبکه اینترنت": "5G"},
+        image="",
+        variants=[],
+        evidence={},
+    )
+    assert record["title"] == title
+    attrs = record["attributes"]
+    assert attrs["ram_gb"] == 8
+    assert "storage_gb" not in attrs
+    assert "network" not in attrs
+    assert {"storage_gb", "network"} <= set(attrs["identity_conflicts"])
+    assert "source_identity_conflict" in missing_identity(
+        "phone", record["brand"], record["model"], attrs
+    )
+    fields = record["_retailer_evidence"]["field_evidence"]
+    assert fields["storage_gb"]["status"] == fields["network"]["status"] == "conflict"
+    assert any(row["raw"] == title for row in fields["storage_gb"]["observations"])
+
+
 def test_cellular_conflict_is_quarantined_and_decimal_network_is_not_5g():
     attrs = technical_attributes("phone", {"شبکه اینترنت": "4.5G"}, "Galaxy A16 4G", "")
     assert attrs["network"] == "4g"

@@ -24,12 +24,14 @@ def is_phone_title(value):
     )
 
 
-def phone_title_identity(title, brand=""):
+def phone_title_identity(title, brand="", *, preserve_conflicts=False):
     """Read labelled identity in a phone title, never an unlabelled capacity.
 
     In particular, a merchant's numeric SKU/MPN is not a handset model. Title
     evidence is retained separately so callers can reject conflicting specs.
     Missing network and package remain unknown; no manufacturer facts are used.
+    Retailer adapters that retain field evidence can preserve disputed fields
+    without losing the observed listing.
     """
     text = normalize_text(title)
     if not is_phone_title(text):
@@ -41,16 +43,35 @@ def phone_title_identity(title, brand=""):
         "storage_gb": r"(?:ظرفیت(?:\s+حافظه(?:\s+داخلی)?)?|حافظه\s+داخلی|حافظه(?!\s*(?:رم|ram))|storage|rom)",
         "ram_gb": r"(?:حافظه\s*(?:رم|ram)|رم|ram)",
     }
+    # A merchant may append the English description to a Persian title. In
+    # "256GB Storage 8GB RAM", Storage labels the preceding amount.
+    size = rf"\d+(?:\.\d+)?\s*{unit}(?![a-z])"
+    suffix_pair = re.compile(
+        rf"(?<!\w)({size})\s+(storage|rom|ram)\s+({size})\s+(storage|rom|ram)\b"
+    )
+    prefix_label = re.compile(rf"(?<!\w)(?:{'|'.join(labels.values())})\s*[:：]?\s*$")
+
+    def prefix_pair(match):
+        if prefix_label.search(text[:match.start()]):
+            return match[0]
+        return f"{match[2]} {match[1]} {match[4]} {match[3]}"
+
+    capacity_text = suffix_pair.sub(prefix_pair, text)
     for key, label in labels.items():
         values = set()
-        for match in re.finditer(rf"(?<!\w){label}\s*[:：]?\s*{amount}", text):
-            if re.match(r"\s*(?:یا|تا|/|or\b|to\b|[-–])\s*\d", text[match.end() :]):
-                raise CrawlError(f"Ambiguous phone title identity: {key}")
+        ambiguous = False
+        for match in re.finditer(rf"(?<!\w){label}\s*[:：]?\s*{amount}", capacity_text):
+            if re.match(r"\s*(?:یا|تا|/|or\b|to\b|[-–])\s*\d", capacity_text[match.end() :]):
+                ambiguous = True
+                break
             value = match[1] + " " + ("mb" if match[2] == "مگابایت" else match[2])
             values.add(normalize_attributes("phone", {key: value})[key])
-        if len(values) > 1:
-            raise CrawlError(f"Conflicting phone title identity: {key}")
-        if values:
+        if ambiguous or len(values) > 1:
+            if not preserve_conflicts:
+                reason = "Ambiguous" if ambiguous else "Conflicting"
+                raise CrawlError(f"{reason} phone title identity: {key}")
+            result.setdefault("identity_conflicts", []).append(key)
+        elif values:
             result[key] = values.pop()
 
     model = re.search(r"(?:\bمدل|\bmodel)(?:\s*[:：]\s*|\s+)(.+)", text)
@@ -103,8 +124,10 @@ def phone_title_identity(title, brand=""):
     network_text = re.sub(r"(?<![\w.])4\.5g\b", "4g", text)
     networks = set(re.findall(r"(?<![\w.])[2345]g(?!\w)", network_text))
     if len(networks) > 1:
-        raise CrawlError("Conflicting phone title identity: network")
-    if networks and not NEGATION.search(text):
+        if not preserve_conflicts:
+            raise CrawlError("Conflicting phone title identity: network")
+        result.setdefault("identity_conflicts", []).append("network")
+    elif networks and not NEGATION.search(text):
         result["network"] = networks.pop()
     package, _ = explicit_package({}, title, "")
     if package:
@@ -126,7 +149,7 @@ def title_offer_condition(title):
 
 
 class PhoneJSONLDCrawler(JSONLDCrawler):
-    parser_version = "phone-jsonld-3"
+    parser_version = "phone-jsonld-4"
 
     def records(self):
         from .merchants import robots_client
