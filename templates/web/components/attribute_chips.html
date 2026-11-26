@@ -1,0 +1,8 @@
+{% load market %}
+{% if values %}
+  <div class="attribute-chips">
+    <span class="attribute-chip-label">{{ label }}</span>
+    {% for value in values|slice:':6' %}<span class="attribute-chip" dir="auto">{{ value|fa }}</span>{% endfor %}
+    {% if values|length > 6 %}<span class="attribute-chip more" title="سایر گزینه‌ها">+{{ values|length|add:'-6'|fa }}</span>{% endif %}
+  </div>
+{% endif %}

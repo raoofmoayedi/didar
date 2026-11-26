@@ -1,12 +1,13 @@
 {% load market %}
+{% url 'offer' offer.pk as card_url %}
 <article class="product-card">
-  <a class="product-art art-{{ offer.variant.category.slug }}" href="{% url 'offer' offer.pk %}" tabindex="-1" aria-hidden="true">{% include 'web/product_visual.html' with category_slug=offer.variant.category.slug visual_product=offer.variant %}<span class="art-brand">{{ offer.variant.brand }}</span></a>
+  {% include 'web/components/card_art.html' with visual_product=offer.variant category_slug=offer.variant.category.slug card_url=card_url only %}
   <div class="card-body">
     <a class="eyebrow" href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a>
-    <h3><a href="{% url 'offer' offer.pk %}" dir="auto">{{ offer.variant.title }}</a></h3>
+    <h3><a href="{{ card_url }}" dir="auto">{{ offer.variant.title }}</a></h3>
     {% if offer.variant.category.slug == 'clothing' and offer.variant.attributes.size %}<p class="muted">سایز: {{ offer.variant.attributes.size }}</p>{% endif %}
     {% if offer.color %}<p class="muted">رنگ: {{ offer.color }}{% if offer.variant.image_color_confirmed %} · عکس همین رنگ{% elif offer.variant.image_url %} · تصویر عمومی محصول{% endif %}</p>{% endif %}
-    <div class="card-price"><small>قیمت ثبت‌شده</small> <strong>{{ offer.price_toman|money }}</strong> <small>تومان</small></div>
+    <div class="card-price">{% include 'web/components/price.html' with price=offer.price_toman prefix='قیمت ثبت‌شده' only %}</div>
     {% include 'web/observed_price_status.html' %}
     <p class="muted">آخرین دریافت: <time datetime="{{ offer.last_seen_at|date:'c' }}">{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time></p>
     <div class="card-bottom"><a class="button secondary small" href="{% url 'offer' offer.pk %}">جزئیات پیشنهاد ←</a></div>

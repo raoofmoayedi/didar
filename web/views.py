@@ -1,5 +1,6 @@
 from datetime import timedelta
 from functools import wraps
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
@@ -31,6 +32,12 @@ from catalog.models import (
     Store,
 )
 from catalog.profiles import CLOTHING_ATTRIBUTES, PROFILES, normalize_brand
+from catalog.services.clothing_groups import (
+    ClothingGroup,
+    build_clothing_group,
+    group_source_offers,
+    group_verified_clothing,
+)
 from catalog.services.observed_pricing import (
     observed_price_quotes,
     observed_price_summary,
@@ -46,7 +53,8 @@ from catalog.services.pricing import (
     price_summary,
     requires_registration,
 )
-from catalog.services.search import record_interaction, search_products
+from catalog.services.search import parse_query, record_interaction, search_products
+from catalog.services.variant_navigation import family_variants, source_variant_options
 from catalog.services.visibility import compatible_authenticity, live_data, live_offers
 from ingestion.monitoring import crawl_health
 from ingestion.product_images import CONTENT_TYPES, image_file
@@ -190,24 +198,29 @@ def home(request):
     observed_by_page = {}
     observed_by_category = {}
     for offer in results.source_offers:
-        observed_by_page.setdefault(offer.variant.page_id, offer)
         observed_by_category.setdefault(offer.variant.category_id, set()).add(offer.pk)
+    for item in group_source_offers(results.source_offers):
+        offer = item.representative if isinstance(item, ClothingGroup) else item
+        observed_by_page.setdefault(offer.variant.page_id, item)
     for category in categories:
         category.observed_offer_count = len(observed_by_category.get(category.pk, ()))
-    featured_offers = list(observed_by_page.values())
-    featured_offers.sort(
-        key=lambda offer: (
-            offer.is_stale,
-            offer.availability != "in_stock",
-            -offer.last_seen_at.timestamp(),
-        )
-    )
+
+    def featured_rank(item):
+        offer = item.representative if isinstance(item, ClothingGroup) else item
+        return (offer.is_stale, offer.availability != "in_stock", -offer.last_seen_at.timestamp())
+
+    featured_display = sorted(observed_by_page.values(), key=featured_rank)[:12]
+    featured_offers = [
+        item.representative if isinstance(item, ClothingGroup) else item
+        for item in featured_display
+    ]
     return render(
         request,
         "web/home.html",
         {
             "products": products,
             "observed_offers": featured_offers[:12],
+            "observed_display": featured_display,
             "observed_offer_count": len(results.source_offers),
             "categories": categories,
             "product_count": BaseProduct.objects.filter(live_data(), is_active=True).count(),
@@ -230,7 +243,35 @@ def search_data(request, category_slug=None):
     products.source_offer_page = Paginator(products.source_offers, 12).get_page(
         request.GET.get("offer_page")
     )
-    decorate([*page.object_list, *products.alternatives])
+    require_current_price = any(data.get(field) is not None for field in ("min_price", "max_price"))
+    require_current_price = require_current_price or parse_query(query).get("max_price") is not None
+    group_options = {
+        "sort": data.get("sort") or "relevance",
+        "require_current_price": require_current_price,
+    }
+    products.source_display_groups = group_source_offers(products.source_offers, **group_options)
+    filter_context = request.GET.copy()
+    for field in ("offer", "page", "offer_page", "source_group_page"):
+        filter_context.pop(field, None)
+    if category_slug:
+        filter_context["category"] = category_slug
+    query_string = filter_context.urlencode()
+    for group in products.source_display_groups:
+        if isinstance(group, ClothingGroup) and query_string:
+            group.url += "&" + query_string
+    products.source_display_page = Paginator(products.source_display_groups, 12).get_page(
+        request.GET.get("source_group_page") or request.GET.get("offer_page")
+    )
+    products.display_products = group_verified_clothing(products, **group_options)
+    products.display_product_page = Paginator(products.display_products, 12).get_page(
+        request.GET.get("page")
+    )
+    visible = {p.pk: p for p in [*page, *products.display_product_page, *products.alternatives]}
+    decorate(visible.values())
+    if data.get("color"):
+        query_string = urlencode({"color": data["color"]})
+        for product in visible.values():
+            product.detail_url = reverse("product", args=[product.pk]) + "?" + query_string
     return form, products, page
 
 
@@ -269,8 +310,9 @@ def search(request, category_slug=None):
     technical_names = {"ram_gb", "storage_gb", "screen_inches", "connectivity", "edition"}
     if current_category:
         technical_names &= set(PROFILES.get(current_category.slug, {}).get("identity", []))
+        technical_names.add("color")
         if current_category.slug == "clothing":
-            technical_names.update((*CLOTHING_ATTRIBUTES, "color"))
+            technical_names.update(CLOTHING_ATTRIBUTES)
     technical_fields = [form[name] for name in form.fields if name in technical_names]
     store_filters = {
         "is_active": True,
@@ -285,10 +327,14 @@ def search(request, category_slug=None):
         "web/search.html",
         {
             "form": form,
-            "page_obj": page,
-            "result_count": len(products),
+            "page_obj": getattr(products, "display_product_page", page),
+            "result_count": len(getattr(products, "display_products", products)),
             "total_result_count": len(products) + len(getattr(products, "source_offers", [])),
             "source_offer_page": getattr(products, "source_offer_page", None),
+            "source_display_page": getattr(products, "source_display_page", None),
+            "source_display_count": len(getattr(products, "source_display_groups", [])),
+            "display_total_result_count": len(getattr(products, "display_products", products))
+            + len(getattr(products, "source_display_groups", [])),
             "model_query": getattr(products, "model_query", False),
             "alternatives": getattr(products, "alternatives", []),
             "current_category": current_category,
@@ -427,6 +473,9 @@ def product_detail(request, pk):
             "chart": history_chart(history),
             "anomalies": price_anomalies(product, **filters) if valid else [],
             "related": decorate(list(siblings[:4])),
+            "family_variants": family_variants(
+                product, filters=filters, explicit_filters=request.GET, valid=valid
+            ),
             "report_form": ReportForm(initial={"product": product.pk}),
         },
         status=200 if valid else 400,
@@ -573,6 +622,65 @@ def visit_offer(request, pk):
 
 
 @require_GET
+def clothing_group_detail(request, page_id, seller_id):
+    now = timezone.now()
+    offers = public_observed_offers(now=now, include_unpriced=True).filter(
+        variant__category__slug="clothing", variant__page_id=page_id, seller_id=seller_id
+    )
+    # A public listing is established by a current recorded positive price.
+    # Its other real options remain visible even if unpriced or no longer available.
+    options = list(offers.order_by("pk"))
+    if not options:
+        raise Http404
+    selection = request.GET.get("offer")
+    if selection is None:
+        selected_offer = build_clothing_group(options, now=now).representative
+    else:
+        selected_offer = next((offer for offer in options if str(offer.pk) == selection), None)
+        if selected_offer is None:
+            raise Http404
+    options = [offer for offer in options if offer.merchant_name == selected_offer.merchant_name]
+    if not any(offer.price_toman and offer.price_toman > 0 for offer in options):
+        raise Http404
+    group = build_clothing_group(options, now=now)
+    selection = str(selected_offer.pk)
+    selected = next((option for option in group.options if str(option.offer.pk) == selection), None)
+    if selected is None:
+        raise Http404
+    offer = selected.offer
+    variant = offer.variant
+    labels = PROFILES["clothing"]["labels"]
+    specs = [
+        (label, value)
+        for label, value in (("برند", variant.brand), ("مدل", variant.model))
+        if value
+    ]
+    if isinstance(variant.attributes, dict):
+        specs.extend(
+            (labels[key], value) for key, value in variant.attributes.items() if key in labels
+        )
+    is_demo_offer = (
+        offer.seller.is_demo
+        or variant.page.source.store.is_demo
+        or bool(variant.product_id and variant.product.is_demo)
+    )
+    return render(
+        request,
+        "web/clothing_group.html",
+        {
+            "group": group,
+            "selected_offer": offer,
+            "selected_option": selected,
+            "options": group.options,
+            "offer_title": variant.title or group.title,
+            "specs": specs,
+            "is_demo_offer": is_demo_offer,
+            "source_url": "" if is_demo_offer else source_product_url(variant.page),
+        },
+    )
+
+
+@require_GET
 def offer_detail(request, pk):
     from catalog.services.observed_pricing import public_observed_offers
 
@@ -630,6 +738,13 @@ def offer_detail(request, pk):
             "source_specs": source_specs,
             "is_demo_offer": is_demo_offer,
             "source_url": "" if is_demo_offer else source_product_url(variant.page),
+            "family_variants": source_variant_options(offer),
+            "clothing_group_url": (
+                reverse("clothing_group", args=[variant.page_id, offer.seller_id])
+                + f"?offer={offer.pk}"
+                if variant.category.slug == "clothing"
+                else ""
+            ),
         },
     )
 
@@ -802,6 +917,38 @@ def serialize_observed_offer(offer):
     }
 
 
+def serialize_source_group(item):
+    if not isinstance(item, ClothingGroup):
+        return {"is_clothing_group": False, "representative": serialize_observed_offer(item)}
+    return {
+        "is_clothing_group": True,
+        "page_id": item.page_id,
+        "seller_id": item.seller_id,
+        "title": item.title,
+        "url": item.url,
+        "representative": serialize_observed_offer(item.representative),
+        "sizes": item.sizes,
+        "colors": item.colors,
+        "available_sizes": item.available_sizes,
+        "available_colors": item.available_colors,
+        "has_eligible_price": item.has_eligible_price,
+        "min_price": item.min_price,
+        "max_price": item.max_price,
+        "observed_price": item.observed_price,
+        "offer_count": item.offer_count,
+        "variants": [
+            {
+                **serialize_observed_offer(option.offer),
+                "size": option.size,
+                "effective_availability": option.availability,
+                "eligible": option.eligible,
+                "can_visit": option.can_visit,
+            }
+            for option in item.options
+        ],
+    }
+
+
 @require_GET
 def api_search(request):
     form, products, page = search_data(request)
@@ -822,6 +969,10 @@ def api_search(request):
             "source_offer_page": products.source_offer_page.number,
             "source_offer_pages": products.source_offer_page.paginator.num_pages,
             "source_offers": [serialize_observed_offer(o) for o in products.source_offer_page],
+            "source_group_count": len(products.source_display_groups),
+            "source_group_page": products.source_display_page.number,
+            "source_group_pages": products.source_display_page.paginator.num_pages,
+            "source_groups": [serialize_source_group(g) for g in products.source_display_page],
             "alternatives": [serialize_product(product) for product in products.alternatives],
         },
         json_dumps_params={"ensure_ascii": False},
@@ -852,6 +1003,7 @@ def api_product(request, pk):
     data["observed_offers"] = [serialize_observed_offer(offer) for offer in quotes]
     data["attributes"] = product.attributes
     data["description"] = product.description
+    data["variants"] = family_variants(product, filters=filters, explicit_filters=request.GET)
     data["offers"] = [
         {
             "id": offer.pk,

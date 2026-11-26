@@ -2,34 +2,39 @@
 {% block title %}{% if current_category %}{{ current_category.name }}{% else %}جست‌وجوی محصولات{% endif %} · دیدار{% endblock %}
 {% block content %}
 <nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span><span>{% if current_category %}{{ current_category.name }}{% else %}همهٔ محصولات{% endif %}</span></nav>
-<div class="section-heading search-heading"><div><h1>{% if request.GET.q %}نتایج «{{ request.GET.q }}»{% elif current_category %}{{ current_category.name }}{% else %}کاتالوگ محصولات{% endif %}</h1><p>{{ total_result_count|fa }} نتیجه {% if source_offer_page.paginator.count %}· {{ source_offer_page.paginator.count|fa }} پیشنهاد مستقیم فروشگاه{% endif %} {% if current_category %}در {{ current_category.name }}{% endif %}</p></div></div>
+<div class="section-heading search-heading"><div><h1>{% if request.GET.q %}نتایج «{{ request.GET.q }}»{% elif current_category %}{{ current_category.name }}{% else %}کاتالوگ محصولات{% endif %}</h1><p>{{ display_total_result_count|fa }} نتیجه {% if source_display_page.paginator.count %}· {{ source_display_page.paginator.count|fa }} محصول از فروشگاه‌ها{% endif %}{% if current_category %} در {{ current_category.name }}{% endif %}</p></div></div>
 {% if category_stores %}<div class="section-tabs" aria-label="فروشگاه‌های این دسته"><span>فروشگاه‌های این دسته:</span>{% for store in category_stores %}<a href="{% url 'store' store.slug %}">{{ store.name }}</a>{% endfor %}</div>{% endif %}
 <button id="filters-toggle" class="button secondary filters-toggle" type="button" hidden aria-controls="search-filters" aria-expanded="true">فیلتر و مرتب‌سازی</button><div class="search-layout"><aside id="search-filters" class="filter-panel"><div class="filter-heading"><h2>فیلترها</h2><a href="{% if current_category %}{% url 'category' current_category.slug %}{% else %}{% url 'search' %}{% endif %}">پاک‌کردن</a></div><form action="{% url 'search' %}" method="get" class="stack-form">
-  <label for="filter-q">عبارت جست‌وجو</label><input id="filter-q" name="q" maxlength="200" value="{{ form.q.value|default:'' }}" placeholder="مثلاً گوشی ۲۵۶ گیگ">
+  <label for="filter-q">عبارت جست‌وجو</label><input id="filter-q" name="q" maxlength="200" value="{{ form.q.value|default:'' }}" placeholder="نام محصول، مدل یا برند">
   <label for="filter-category">دسته‌بندی</label><select id="filter-category" name="category"><option value="">همه دسته‌ها</option>{% for category in nav_categories %}<option value="{{ category.slug }}" {% if form.category.value == category.slug %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select>
   {% include 'web/brand_filter.html' %}
   <fieldset><legend>بازهٔ قیمت (تومان)</legend><label class="sr-only" for="min-price">حداقل قیمت</label><input id="min-price" type="number" name="min_price" min="0" value="{{ form.min_price.value|default:'' }}" placeholder="از قیمت"><label class="sr-only" for="max-price">حداکثر قیمت</label><input id="max-price" type="number" name="max_price" min="0" value="{{ form.max_price.value|default:'' }}" placeholder="تا قیمت"></fieldset>
   <label for="filter-sort">مرتب‌سازی</label><select id="filter-sort" name="sort"><option value="relevance" {% if form.sort.value == 'relevance' %}selected{% endif %}>مرتبط‌ترین</option><option value="price_asc" {% if form.sort.value == 'price_asc' %}selected{% endif %}>ارزان‌ترین</option><option value="price_desc" {% if form.sort.value == 'price_desc' %}selected{% endif %}>گران‌ترین</option><option value="newest" {% if form.sort.value == 'newest' %}selected{% endif %}>جدیدترین</option><option value="popular" {% if form.sort.value == 'popular' %}selected{% endif %}>محبوب‌ترین</option></select>
   {% if technical_fields %}<details class="technical-fields"><summary>ویژگی‌های محصول</summary>{% for field in technical_fields %}<label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{% endfor %}</details>{% endif %}
   <button class="button" type="submit">اعمال فیلترها</button>
-</form><p class="filter-note">مرتب‌سازی و بازهٔ قیمت بر اساس مبلغ روی کارت است. قیمت‌های بررسی‌نشده یا قدیمی با وضعیتشان نمایش داده می‌شوند.</p></aside>
+</form><p class="filter-note">وضعیت قیمت و موجودی روی هر کارت مشخص است.</p></aside>
 <section aria-label="نتایج جست‌وجو">
 {% if form.errors %}<div class="notice error"><strong>فیلترها را اصلاح کنید.</strong>{{ form.errors }}</div>{% endif %}
-{% if model_query and result_count %}<div class="notice">نتایج مطابق مدل درخواستی شما؛ ظرفیت‌ها و مشخصات هر کالا را روی کارت بررسی کنید.</div>{% endif %}
+{% if model_query and result_count %}<div class="notice">ظرفیت و مشخصات نسخهٔ مورد نظر را در جزئیات محصول بررسی کنید.</div>{% endif %}
 {% if result_count %}<div class="results-bar"><span>نمایش {{ page_obj.start_index|fa }} تا {{ page_obj.end_index|fa }} از {{ result_count|fa }} محصول</span><span>تا ۴ محصول هم‌دسته را مقایسه کنید</span></div>{% endif %}
 <div class="product-grid search-grid">
 {% for item in page_obj %}{% include 'web/product_card.html' %}{% empty %}
-{% if not source_offer_page.paginator.count %}
+{% if not source_display_page.paginator.count %}
 <div class="empty-state"><svg aria-hidden="true"><use href="#icon-search"></use></svg>
 {% if model_query %}<h2>مدل دقیق پیدا نشد</h2><p>برای «{{ form.q.value }}» با فیلترهای فعلی کالایی در کاتالوگ پیدا نشد. املای مدل و فیلترها را بررسی کنید؛ این نتیجه به معنی ناموجود بودن در بازار نیست.</p>
 {% else %}<h2>محصولی پیدا نشد</h2><p>نام مدل را کوتاه‌تر بنویسید یا بازهٔ قیمت و برند را تغییر دهید.</p>{% endif %}
 <a class="button secondary" href="{% url 'search' %}">دیدن همهٔ محصولات</a></div>{% endif %}{% endfor %}
 </div>{% include 'web/pagination.html' %}
-{% if source_offer_page.paginator.count %}
+{% if source_display_page.paginator.count %}
 <section aria-labelledby="source-search-results" id="source-results">
-  <div class="section-heading"><div><h2 id="source-search-results">پیشنهادهای فروشگاه‌ها{% if form.q.value %} برای «{{ form.q.value }}»{% endif %}</h2><p>قیمت و زمان دریافت روی هر کارت آمده است؛ تطبیق آن‌ها برای مقایسهٔ بین فروشگاه‌ها هنوز بررسی نشده است.</p></div></div>
-  <div class="product-grid search-grid">{% for offer in source_offer_page %}{% include 'web/source_offer_card.html' %}{% endfor %}</div>
-  {% if source_offer_page.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی پیشنهادهای فروشگاه‌ها">{% if source_offer_page.has_previous %}<a href="?{% querystring offer_page=source_offer_page.previous_page_number %}#source-results">→ قبلی</a>{% endif %}<span>صفحهٔ {{ source_offer_page.number|fa }} از {{ source_offer_page.paginator.num_pages|fa }}</span>{% if source_offer_page.has_next %}<a href="?{% querystring offer_page=source_offer_page.next_page_number %}#source-results">بعدی ←</a>{% endif %}</nav>{% endif %}
+  <div class="section-heading"><div><h2 id="source-search-results">پیشنهادهای فروشگاه‌ها{% if form.q.value %} برای «{{ form.q.value }}»{% endif %}</h2><p>قیمت‌های ثبت‌شده از فروشگاه‌ها. تطبیق بین فروشگاه‌ها در انتظار بررسی است.</p></div></div>
+  <div class="product-grid search-grid">
+    {% for item in source_display_page %}
+      {% if item.is_clothing_group %}{% include 'web/clothing_group_card.html' with group=item %}
+      {% else %}{% include 'web/source_offer_card.html' with offer=item %}{% endif %}
+    {% endfor %}
+  </div>
+  {% if source_display_page.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی پیشنهادهای فروشگاه‌ها">{% if source_display_page.has_previous %}<a href="?{% querystring offer_page=source_display_page.previous_page_number source_group_page=None %}#source-results">→ قبلی</a>{% endif %}<span>صفحهٔ {{ source_display_page.number|fa }} از {{ source_display_page.paginator.num_pages|fa }}</span>{% if source_display_page.has_next %}<a href="?{% querystring offer_page=source_display_page.next_page_number source_group_page=None %}#source-results">بعدی ←</a>{% endif %}</nav>{% endif %}
 </section>
 {% endif %}
 {% if alternatives %}<section aria-labelledby="alternative-models"><div class="section-heading"><div><h2 id="alternative-models">مدل‌های نزدیک</h2><p>این پیشنهادها مدل دقیق درخواستی شما نیستند. فیلترهای انتخاب‌شده روی آن‌ها هم اعمال شده‌اند.</p></div></div><div class="product-grid search-grid">{% for item in alternatives %}{% include 'web/product_card.html' %}{% endfor %}</div></section>{% endif %}

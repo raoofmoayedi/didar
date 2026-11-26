@@ -1,0 +1,6 @@
+{% load market %}
+{% if price != None %}
+  {% if prefix %}<small>{{ prefix }}</small> {% endif %}<strong>{{ price|money }}</strong> <small>تومان</small>
+{% else %}
+  <span class="muted">{{ empty_label|default:"قیمت قابل نمایش موجود نیست" }}</span>
+{% endif %}

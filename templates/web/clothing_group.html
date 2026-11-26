@@ -1,0 +1,46 @@
+{% extends 'web/base.html' %}{% load market %}
+{% block title %}{{ group.title }} · {{ selected_offer.display_seller }} · دیدار{% endblock %}
+{% block content %}
+<nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span><a href="{% url 'category' selected_offer.variant.category.slug %}">{{ selected_offer.variant.category.name }}</a><span>/</span><span>{{ group.title }}</span></nav>
+<section class="product-overview panel clothing-overview">
+  <div class="detail-art art-{{ selected_offer.variant.category.slug }}">
+    {% include 'web/product_visual.html' with category_slug=selected_offer.variant.category.slug visual_product=selected_offer.variant %}
+    {% if selected_offer.variant.brand %}<span class="art-brand">{{ selected_offer.variant.brand }}</span>{% endif %}
+    {% if selected_option.color and selected_offer.variant.image_url %}<span class="image-option-caption">{% if selected_offer.variant.image_color_confirmed %}عکس رنگ {{ selected_option.color }}{% else %}تصویر عمومی محصول{% endif %}</span>{% endif %}
+  </div>
+  <div class="product-intro">
+    <div class="eyebrow"><a href="{% url 'store' selected_offer.seller.slug %}">{{ selected_offer.display_seller }}</a>{% if is_demo_offer %}<span class="demo-badge inline">داده نمونه</span>{% endif %}</div>
+    <h1 dir="auto">{{ group.title }}</h1>
+    {% if selected_offer.merchant_name and selected_offer.merchant_name != selected_offer.seller.name %}<p class="product-model">عرضه در {{ selected_offer.seller.name }}</p>{% endif %}
+    <section class="variant-options" aria-labelledby="clothing-options-heading">
+      <h2 id="clothing-options-heading">انتخاب سایز و رنگ</h2>
+      <p class="muted variant-help">هر گزینه یک ترکیب ثبت‌شده از سایز و رنگ در این فروشگاه است.</p>
+      {% include 'web/components/clothing_option_list.html' with options=options selected_offer=selected_offer request=request only %}
+    </section>
+    <div class="detail-price clothing-selected-price">
+      {% if selected_option.eligible %}{% include 'web/components/price.html' with price=selected_option.price prefix='قیمت گزینهٔ انتخاب‌شده' only %}{% else %}{% include 'web/components/price.html' with price=selected_option.price prefix='آخرین قیمت ثبت‌شده' only %}{% endif %}
+      <span class="option-stock{% if selected_option.eligible %} is-available{% endif %}">{{ selected_option.availability|display }}{% if selected_option.is_stale %} · نیازمند به‌روزرسانی{% endif %}{% if selected_offer.price_kind != 'cash' %} · {{ selected_offer.price_kind|display }}{% endif %}</span>
+    </div>
+    <p class="muted clothing-price-date">آخرین دریافت قیمت <time datetime="{{ selected_offer.last_seen_at|date:'c' }}">{{ selected_offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time></p>
+    {% if is_demo_offer %}<p class="demo-notice">این محصول و قیمت‌های ثبت‌شده دادهٔ نمونه‌اند.</p>{% endif %}
+    <div class="product-actions">
+      {% if selected_option.can_visit and source_url and not is_demo_offer %}
+      <form method="post" action="{% url 'visit_offer' selected_offer.pk %}">{% csrf_token %}<button class="button" type="submit">مشاهده در فروشگاه ↗</button></form>
+      {% endif %}
+      <a class="button secondary" href="{% url 'store' selected_offer.seller.slug %}">سایر محصولات فروشگاه</a>
+    </div>
+  </div>
+</section>
+<section class="panel section-panel" aria-labelledby="clothing-specifications-heading">
+  <h2 id="clothing-specifications-heading">مشخصات گزینهٔ انتخاب‌شده</h2>
+  <dl class="spec-list clothing-spec-list">
+    <div><dt>عنوان ثبت‌شده</dt><dd dir="auto">{{ offer_title }}</dd></div>
+    <div><dt>سایز</dt><dd dir="auto">{{ selected_option.size|default:'اعلام نشده'|fa }}</dd></div>
+    <div><dt>رنگ</dt><dd dir="auto">{{ selected_option.color|default:'اعلام نشده' }}</dd></div>
+    <div><dt>موجودی</dt><dd>{{ selected_option.availability|display }}</dd></div>
+    <div><dt>نوع قیمت</dt><dd>{{ selected_offer.price_kind|display }}</dd></div>
+    <div><dt>آخرین دریافت</dt><dd>{{ selected_offer.last_seen_at|date:'Y/m/d H:i'|fa }}</dd></div>
+    {% for label,value in specs %}<div><dt>{{ label }}</dt><dd dir="auto">{{ value|spec_value }}</dd></div>{% endfor %}
+  </dl>
+</section>
+{% endblock %}

@@ -24,12 +24,14 @@ from catalog.profiles import (
 from catalog.services.visibility import compatible_authenticity, live_data
 
 
-def public_observed_offers(*, now=None):
-    """Return visible current positive observations, including unlinked items.
+def public_observed_offers(*, now=None, include_unpriced=False):
+    """Return visible current observations, including unlinked items.
 
     Old, unavailable, noncash and unreviewed records remain inspectable. Future
     timestamps beyond the existing five-minute tolerance are not observations
     we can reliably present. Unlinked rows carry no claim about a BaseProduct.
+    Positive prices are required by default; include_unpriced also exposes
+    unavailable or unpriced options for a public listing's variant selector.
     """
     now = now or timezone.now()
     product_visible = Q(variant__product__isnull=True) | (
@@ -37,14 +39,13 @@ def public_observed_offers(*, now=None):
         & live_data("variant__product__")
         & compatible_authenticity()
     )
-    return Offer.objects.filter(
+    offers = Offer.objects.filter(
         live_data("seller__", "variant__page__source__store__"),
         product_visible,
         variant__is_current=True,
         variant__page__source__enabled=True,
         variant__page__source__store__is_active=True,
         seller__is_active=True,
-        price_toman__gt=0,
         last_seen_at__lte=now + timedelta(minutes=5),
     ).select_related(
         "seller",
@@ -52,6 +53,7 @@ def public_observed_offers(*, now=None):
         "variant__page__source__store",
         "variant__product__category",
     )
+    return offers if include_unpriced else offers.filter(price_toman__gt=0)
 
 
 def _compatible_lineage(variant, product, category_slug):

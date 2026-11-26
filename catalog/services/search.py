@@ -231,11 +231,7 @@ def search_products(
             continue
         summary = summaries.get(product.pk, {"min_price": None, "store_count": 0})
         attach_price_display(product, quotes.get(product.pk, []), summary=summary)
-        if (
-            product.category.slug == "clothing"
-            and filters.get("color")
-            and product.display_price is None
-        ):
+        if filters.get("color") and product.display_price is None:
             continue
         product.rank = score
         if min_price not in (None, "") and (

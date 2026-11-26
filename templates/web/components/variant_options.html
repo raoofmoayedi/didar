@@ -1,0 +1,15 @@
+{% if variant_options %}
+<section class="variant-options" aria-label="{{ heading|default:'نسخه‌های محصول' }}">
+  <h2>{{ heading|default:'نسخه‌های محصول' }}</h2>
+  <ul class="variant-option-list">
+    {% for option in variant_options %}
+    <li>
+      <a class="variant-option{% if option.selected %} is-selected{% endif %}" href="{{ option.url }}"{% if option.selected %} aria-current="true"{% endif %}>
+        <span class="variant-option-label" dir="auto">{{ option.label }}</span>
+        <span class="variant-option-price">{% include 'web/components/price.html' with price=option.price empty_label=option.stock_label only %}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}

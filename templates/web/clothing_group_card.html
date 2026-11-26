@@ -1,0 +1,22 @@
+{% load market %}
+<article class="product-card clothing-group-card">
+  {% include 'web/components/card_art.html' with visual_product=group.representative.variant category_slug=group.representative.variant.category.slug card_url=group.url only %}
+  <div class="card-body">
+    <a class="eyebrow" href="{% url 'store' group.representative.seller.slug %}">{{ group.representative.display_seller }}</a>
+    <h3><a href="{{ group.url }}" dir="auto">{{ group.title }}</a></h3>
+    {% include 'web/components/attribute_chips.html' with values=group.sizes label='سایزهای ثبت‌شده' only %}
+    {% include 'web/components/attribute_chips.html' with values=group.colors label='رنگ‌های ثبت‌شده' only %}
+    <div class="card-price">
+      {% if group.has_eligible_price %}
+        {% include 'web/components/price.html' with price=group.min_price prefix='از' only %}
+      {% elif group.observed_price != None %}
+        {% include 'web/components/price.html' with price=group.observed_price prefix='قیمت ثبت‌شده' only %}
+      {% else %}
+        {% include 'web/components/price.html' with price=group.min_price only %}
+      {% endif %}
+    </div>
+    {% if not group.has_eligible_price %}<p class="muted clothing-card-note">قیمت قابل خرید فعلی مشخص نیست.</p>{% endif %}
+    <p class="muted clothing-card-note">{{ group.offer_count|fa }} گزینهٔ ثبت‌شده در این فروشگاه</p>
+    <div class="card-bottom"><a class="button secondary small" href="{{ group.url }}">سایز، رنگ و قیمت ←</a></div>
+  </div>
+</article>

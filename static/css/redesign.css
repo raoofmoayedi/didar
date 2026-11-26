@@ -60,3 +60,101 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .detail-price .observed-price-status{font-size:13px}
 .source-quote-title{max-width:290px;min-width:160px;margin-top:8px;line-height:1.8;overflow-wrap:anywhere}
 .observed-prices{margin-top:24px}
+
+.attribute-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 7px;
+}
+.attribute-chip-label {
+  color: var(--muted);
+  font-size: 11px;
+  flex-basis: 100%;
+}
+.attribute-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 23px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.attribute-chip.more {
+  background: #f5f6f8;
+  color: var(--muted);
+}
+.clothing-group-card .card-price { flex-wrap: wrap; }
+.clothing-card-note { margin-bottom: 7px; font-size: 11px; }
+.clothing-group-card .card-bottom > a { width: 100%; }
+
+.variant-options { margin-top: 22px; }
+.variant-options h2 { font-size: 14px; font-weight: 650; margin-bottom: 10px; }
+.variant-help { font-size: 12px; margin-bottom: 11px; }
+.variant-option-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  list-style: none;
+  gap: 9px;
+  padding: 0;
+  margin: 0;
+}
+.variant-option-list > li { min-width: 0; display: flex; }
+.variant-option {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 10px;
+  color: var(--ink);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.variant-option:hover { border-color: #e6a5a6; background: #fff9f8; color: var(--ink); }
+.variant-option.is-selected { border-color: var(--red); box-shadow: inset 0 0 0 1px var(--red); background: #fff7f7; }
+.variant-option:focus-visible { outline: 3px solid #5797cd; outline-offset: 2px; }
+.variant-option-label { font-size: 12px; font-weight: 600; }
+.variant-option-price { font-size: 12px; }
+.variant-option-price strong { font-size: 14px; color: var(--ink); }
+.variant-option-price small { color: var(--muted); font-size: 10px; }
+.variant-option-price .muted { font-size: 11px; }
+.option-attribute { display: block; }
+.option-attribute small { color: var(--muted); font-weight: 400; margin-inline-end: 4px; }
+.option-stock { font-size: 11px; color: var(--muted); }
+.option-stock.is-available { color: #32764f; }
+.clothing-overview .detail-art { height: 390px; align-self: start; }
+.clothing-overview .image-option-caption {
+  position: absolute;
+  bottom: 12px;
+  inset-inline-start: 12px;
+  background: #ffffffed;
+  color: var(--muted);
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 4px 9px;
+}
+.clothing-overview .variant-options { margin-top: 17px; }
+.clothing-option-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 178px), 1fr)); }
+.clothing-selected-price { padding-top: 17px; border-top: 1px solid var(--line); margin-top: 22px; }
+.clothing-selected-price > small { color: var(--muted); }
+.clothing-selected-price .is-available { color: #32764f; }
+.clothing-price-date { font-size: 11px; margin-top: 9px; }
+.clothing-spec-list { max-width: 820px; }
+@media(max-width:760px) {
+  .attribute-chip-label, .attribute-chip, .clothing-card-note { font-size: 10px; }
+  .attribute-chip { min-height: 20px; padding: 0 5px; }
+  .clothing-group-card .card-bottom > a { padding-inline: 6px; }
+  .clothing-overview .detail-art { height: 285px; }
+  .variant-option { padding: 8px 10px; }
+  .clothing-option-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); }
+}

@@ -35,6 +35,11 @@ urlpatterns = [
     path("reports/", views.submit_report, name="report"),
     path("offers/<int:pk>/visit/", views.visit_offer, name="visit_offer"),
     path("offer/<int:pk>/", views.offer_detail, name="offer"),
+    path(
+        "clothing/<int:page_id>/<int:seller_id>/",
+        views.clothing_group_detail,
+        name="clothing_group",
+    ),
     path("operations/", views.operations, name="operations"),
     path("operations/review/<int:pk>/", review_views.review_detail, name="review_detail"),
     path("operations/reviews/<int:pk>/", review_views.review_action, name="review_action"),
