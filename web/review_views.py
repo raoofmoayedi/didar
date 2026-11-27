@@ -61,7 +61,9 @@ def review_context(request, task, *, decision_form=None):
     selected = None
     if selected_id:
         selected = get_object_or_404(candidate_products(task.variant), pk=selected_id)
-    evidence = build_review_evidence(task.variant, candidates=[selected] if selected else [])
+    evidence = build_review_evidence(
+        task.variant, candidates=[selected] if selected else [], task=task
+    )
     candidates = candidate_page(task.variant, search.get("q", ""), request.GET.get("page"))
     recommendations = ranked_candidates(task.variant) if not search.get("q") else []
     if decision_form is None:

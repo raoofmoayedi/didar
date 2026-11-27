@@ -102,6 +102,27 @@ def test_wildcard_does_not_expand_options_or_claim_specific_size():
     assert variant["price"] == 680000 and variant["availability"] == "in_stock"
 
 
+def test_selected_clothing_options_preserve_color_and_only_explicit_size_system():
+    first = row(1, "black", "l")
+    first["attributes"]["attribute_pa_size_system"] = "eu"
+    second = row(2, "red", "xl")
+    markup = variable(first, second).replace(
+        "</form>",
+        '<select name="attribute_pa_size_system"><option value="eu">EU</option></select></form>',
+    )
+    a, b = parse(crawler(), markup)["variants"]
+    assert {(fact["field"], fact["raw"]) for fact in a["_selected_identity"]} >= {
+        ("size", "L"),
+        ("size_system", "EU"),
+        ("colorway", "مشکی"),
+    }
+    assert {(fact["field"], fact["raw"]) for fact in b["_selected_identity"]} >= {
+        ("size", "XL"),
+        ("colorway", "قرمز"),
+    }
+    assert not any(fact["field"] == "size_system" for fact in b["_selected_identity"])
+
+
 def test_conflicting_variant_ui_price_is_not_used():
     result = parse(crawler(), variable(row(1, "black", "l", price_html=price(700000))))
     assert result["variants"][0]["price"] is None

@@ -10,11 +10,12 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
 
-from catalog.profiles import normalize_attributes, normalize_brand, normalize_text
+from catalog.profiles import PROFILES, normalize_attributes, normalize_brand, normalize_text
 
 from .crawlers import JSONLDCrawler
 from .discovery import RobotsPolicy
 from .http import CrawlError, SafeHTTPClient
+from .identity_evidence import PUBLIC_IDENTITY_SCOPE, property_claims, schema_claims, title_claims
 from .property_evidence import extract_property_attributes
 from .retailer_claims import (
     NEGATION,
@@ -399,6 +400,35 @@ class RetailerCrawler(JSONLDCrawler):
             "model_raw": model,
             "version": 1,
         }
+        product_facts = [
+            claim
+            for claim in property_claims(properties, "retailer.properties", category=category)
+            if claim["field"] not in PROFILES[category]["identity"]
+        ] + title_claims(category, title, "retailer.product_title")
+        for key, field in fields.items():
+            if field.get("status") != "observed" or key not in attributes:
+                continue
+            for observation in field.get("observations", []):
+                product_facts.append(
+                    {
+                        "field": key,
+                        "source": observation.get("source", "retailer.properties"),
+                        "raw": observation.get("raw"),
+                        "value": attributes[key],
+                    }
+                )
+        if len(variants) != 1:
+            # A page with several selected options may advertise a default
+            # GTIN, part number or service status belonging to only one option.
+            product_facts = [
+                fact
+                for fact in product_facts
+                if fact["field"] not in {"gtin", "part_number", "registration", "activation"}
+            ]
+        for variant in variants:
+            selected_facts = [*variant.get("_selected_identity", []), *product_facts]
+            if selected_facts:
+                variant["_selected_identity"] = selected_facts
         return {
             "external_id": str(external_id),
             "url": url,
@@ -410,6 +440,7 @@ class RetailerCrawler(JSONLDCrawler):
             "image_url": image_url(url, image),
             "variants": variants,
             "_parser_version": self.parser_version,
+            "_identity_source_scope": PUBLIC_IDENTITY_SCOPE,
             "_variants_complete": True,
             "_retailer_evidence": evidence,
         }
@@ -540,6 +571,11 @@ class TechnolifeCrawler(RetailerCrawler):
                         },
                     }
                 )
+                selected = schema_claims(
+                    offer, "technolife.seller_item", category=defaults["category"]
+                )
+                if selected:
+                    variants[-1]["_selected_identity"] = selected
                 if len(photos) == 1:
                     photo = next(iter(photos))
                     variants[-1]["image_url"] = photo
@@ -559,9 +595,20 @@ class TechnolifeCrawler(RetailerCrawler):
                     "condition": None,
                 }
             ]
-        offer_conditions(
-            variants, product_schema(soup, str(info["code"]).removeprefix("TLP-")), info["title"]
+        schema = product_schema(soup, str(info["code"]).removeprefix("TLP-"))
+        product_facts = schema_claims(
+            info, "technolife.product_info", category=defaults["category"]
         )
+        product_facts += schema_claims(
+            schema, "technolife.product_schema", category=defaults["category"]
+        )
+        if product_facts and len(variants) == 1:
+            for variant in variants:
+                variant["_selected_identity"] = [
+                    *variant.get("_selected_identity", []),
+                    *product_facts,
+                ]
+        offer_conditions(variants, schema, info["title"])
         yield self.record(
             url=urljoin(url, "/product-" + str(info["code"]).removeprefix("TLP-") + "/"),
             external_id=info["code"],
@@ -660,6 +707,9 @@ class FarnaaCrawler(RetailerCrawler):
             for offer in raw_offers
         ]
         for variant, offer in zip(variants, raw_offers):
+            selected = schema_claims(offer, "farnaa.variant", category=defaults["category"])
+            if selected:
+                variant["_selected_identity"] = selected
             option_id = str(offer.get("ProductOptionId", ""))
             photo = color_images.get(option_id)
             if photo and variant["color"]:
@@ -680,6 +730,15 @@ class FarnaaCrawler(RetailerCrawler):
                     "condition": None,
                 }
             ]
+        product_facts = schema_claims(
+            product, "farnaa.product_schema", category=defaults["category"]
+        )
+        if product_facts and len(variants) == 1:
+            for variant in variants:
+                variant["_selected_identity"] = [
+                    *variant.get("_selected_identity", []),
+                    *product_facts,
+                ]
         offer_conditions(variants, product, product["name"])
         identifier = re.search(r"/product/(\d+)/", url)
         if identifier is None:

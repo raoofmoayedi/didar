@@ -1,0 +1,326 @@
+"""Limit LLM extraction to explicit claims in one observation-linked variant."""
+
+import json
+
+from catalog.exact_identity import strict_identity
+from catalog.profiles import (
+    ALIASES,
+    EXACT_CONTRACT,
+    EXACT_FIELDS,
+    LABELS,
+    PROFILES,
+    UNKNOWN,
+    normalize_attributes,
+    normalize_brand,
+    normalize_gtin,
+    normalize_text,
+)
+from ingestion.identity_evidence import PROPERTY_LABELS
+from ingestion.property_evidence import extract_property_attributes
+from ingestion.retailer_claims import explicit_package
+from ingestion.retailers import ATTRIBUTE_LABELS
+from matching.evidence import evidence_snapshot_for_variant, source_evidence_context
+
+EXACT_VALUE_CHOICES = {
+    "registration": {"registered", "unregistered"},
+    "activation": {"active", "not_active", "not_applicable"},
+    "sim_configuration": {
+        "single_sim",
+        "dual_sim",
+        "single_physical",
+        "dual_physical",
+        "physical_esim",
+        "dual_esim",
+        "esim_only",
+    },
+    "disk_type": {"ssd", "hdd", "ssd+hdd"},
+}
+
+
+def _pointer(prefix, *segments):
+    return prefix + "".join(
+        "/" + str(key).replace("~", "~0").replace("/", "~1") for key in segments
+    )
+
+
+def _quote(raw):
+    if isinstance(raw, str):
+        return raw
+    if type(raw) in (int, float, bool):
+        return json.dumps(raw, ensure_ascii=False, allow_nan=False)
+    return ""
+
+
+def _scopes(raw, variant):
+    """Keep sibling variant data out, including parent-level descriptions."""
+    if "variants" not in raw:
+        return [("", raw)]
+    items = raw["variants"]
+    index, selected = next(
+        (index, item)
+        for index, item in enumerate(items)
+        if isinstance(item, dict)
+        and str(item.get("external_id", "default")).strip() == variant.external_id
+    )
+    specific = (_pointer("", "variants", index), selected)
+    return [specific, ("", raw)] if len(items) == 1 else [specific]
+
+
+def _rows(scopes, fields):
+    rows = []
+    for prefix, item in scopes:
+        for key in sorted(fields):
+            if key in item:
+                rows.append({"source": _pointer(prefix, key), "label": key, "value": item[key]})
+        attributes = item.get("attributes", {})
+        if isinstance(attributes, dict):
+            rows.extend(
+                {"source": _pointer(prefix, "attributes", key), "label": key, "value": value}
+                for key, value in attributes.items()
+            )
+        retailer = item.get("_retailer_evidence", {})
+        properties = retailer.get("properties") if isinstance(retailer, dict) else None
+        base = _pointer(prefix, "_retailer_evidence", "properties")
+        if isinstance(properties, dict):
+            rows.extend(
+                {"source": _pointer(base, key), "label": key, "value": value}
+                for key, value in properties.items()
+            )
+        elif isinstance(properties, list):
+            rows.extend(
+                {
+                    "source": _pointer(base, index, "value"),
+                    "label": row["label"],
+                    "value": row["value"],
+                }
+                for index, row in enumerate(properties)
+                if isinstance(row, dict) and "label" in row and "value" in row
+            )
+    return rows
+
+
+def _labels(field):
+    labels = [
+        LABELS.get(field, ""),
+        *ATTRIBUTE_LABELS.get(field, []),
+        *PROPERTY_LABELS.get(field, []),
+    ]
+    labels.extend(alias for alias, key in ALIASES.items() if key == field)
+    if field == "brand":
+        labels.extend(["برند", "نام برند", "manufacturer"])
+    if field == "model":
+        labels.extend(["مدل", "شماره مدل", "کد مدل", "model number"])
+    if field == "package":
+        labels.extend(["نوع بسته بندی", "بسته بندی", "نوع بسته"])
+    return [label for label in labels if label]
+
+
+def _disputed_fields(scopes):
+    disputed = set()
+    for _, scope in scopes:
+        retailer = scope.get("_retailer_evidence", {})
+        for fields in (
+            retailer.get("field_evidence", {}) if isinstance(retailer, dict) else {},
+            scope.get("_identity_evidence", {}),
+        ):
+            if isinstance(fields, dict):
+                disputed.update(
+                    key
+                    for key, claim in fields.items()
+                    if isinstance(claim, dict) and claim.get("status") in {"conflict", "ambiguous"}
+                )
+    return disputed
+
+
+def _package_claim(variant, scopes, observations):
+    # Apply the same explicit-package rule used by retailer ingestion. Mere
+    # absence of the word bundle or the presence of a box photo proves nothing.
+    labels = [{"label": "package", "value": row["raw"]} for row in observations]
+    titles = [
+        (field, _pointer(prefix, field), scope.get(field))
+        for prefix, scope in scopes
+        for field in ("title", "model")
+        if isinstance(scope.get(field), str)
+    ]
+    title = " ".join([variant.title, *(raw for field, _, raw in titles if field == "title")])
+    model = " ".join([variant.model, *(raw for field, _, raw in titles if field == "model")])
+    value, _ = explicit_package(labels, title, model)
+    if value is None:
+        return None
+    for row in observations:
+        if explicit_package({"package": row["raw"]}, "", "")[0] == value:
+            return value, row["source"], row["raw"]
+    for _, path, raw in titles:
+        if explicit_package({}, raw, "")[0] == value:
+            return value, path, raw
+    return None
+
+
+def _project_identity(variant, fields):
+    attrs = {
+        **variant.attributes,
+        **{key: value for key, value in fields.items() if key not in {"brand", "model"}},
+    }
+    return strict_identity(
+        variant.category.slug,
+        fields.get("brand", variant.brand),
+        fields.get("model", variant.model),
+        attrs,
+    )
+
+
+def _valid_exact_claim(variant, field, value, baseline):
+    if field in EXACT_VALUE_CHOICES and value not in EXACT_VALUE_CHOICES[field]:
+        return False
+    if field == "gtin" and not normalize_gtin(value):
+        return False
+    if field == "copy_playable" and type(value) is not bool:
+        return False
+    proposed = _project_identity(variant, {field: value})
+    # An incomplete proposal is useful to review. It must not introduce a
+    # contradiction or invalid strictly typed value relative to the current SKU.
+    normalized_value = (
+        getattr(proposed, field) if field in {"brand", "model"} else proposed.attributes.get(field)
+    )
+    return normalized_value == value and set(proposed.errors) <= set(baseline.errors)
+
+
+def _permitted_claims(variant, scopes, requested, *, exact_v2):
+    rows = _rows(scopes, requested)
+    selected_rows = _rows(scopes[:1], requested)
+    strict_only = set(EXACT_FIELDS[variant.category.slug]) - set(
+        PROFILES[variant.category.slug]["identity"]
+    )
+    baseline = (
+        strict_identity(variant.category.slug, variant.brand, variant.model, variant.attributes)
+        if exact_v2
+        else None
+    )
+    disputed = _disputed_fields(scopes)
+    claims = {}
+    for field in sorted(requested - disputed):
+        attributes, fields = extract_property_attributes(
+            variant.category.slug,
+            selected_rows if exact_v2 and field in strict_only else rows,
+            {field: _labels(field)},
+        )
+        details = fields[field]
+        if field == "package":
+            accepted = _package_claim(variant, scopes, details["observations"])
+            if accepted is None:
+                continue
+            value, path, raw = accepted
+        else:
+            if details["status"] != "observed":
+                continue
+            value = attributes[field]
+            row = next(row for row in details["observations"] if "normalized" in row)
+            path, raw = row["source"], row["raw"]
+            if field == "brand":
+                value = normalize_brand(value)
+                if len(value) > 100:
+                    continue
+            if field == "model" and len(value) > 150:
+                continue
+        quote = _quote(raw)
+        if not quote.strip() or len(quote) > 2000 or normalize_text(value) in UNKNOWN:
+            continue
+        if exact_v2 and not _valid_exact_claim(variant, field, value, baseline):
+            continue
+        # All rows for a field must be reconciled before exposing a candidate.
+        claims[(field, path)] = {
+            "field": field,
+            "value": value,
+            "source_path": path,
+            "quote": quote,
+        }
+    if exact_v2 and claims:
+        combined = _project_identity(
+            variant, {claim["field"]: claim["value"] for claim in claims.values()}
+        )
+        if set(combined.errors) - set(baseline.errors):
+            # Do not ask a model to choose which incompatible fact to preserve.
+            return {}
+    return claims
+
+
+def extraction_payload(variant, missing_fields=None):
+    """Prepare a bounded, revision-specific whitelist and its audit context."""
+    linked = evidence_snapshot_for_variant(variant)
+    source = source_evidence_context(variant, linked)
+    if not variant.is_current or linked["snapshot"] is None:
+        return {}, {}, source
+    category = variant.category.slug
+    attributes = normalize_attributes(category, variant.attributes)
+    # Live matching uses exact-v2 even when a historical source revision has
+    # not yet been enriched. Demo matching retains its legacy profile scope.
+    exact_v2 = (
+        attributes.get("identity_contract") == EXACT_CONTRACT
+        or not variant.page.source.store.is_demo
+    )
+    identity_fields = EXACT_FIELDS[category] if exact_v2 else PROFILES[category]["identity"]
+    permitted_fields = {"brand", "model", *identity_fields}
+    requested = (
+        set(permitted_fields)
+        if missing_fields is None
+        else permitted_fields.intersection(missing_fields)
+    )
+    if exact_v2 and missing_fields is not None:
+        if "article_identifier" in missing_fields:
+            requested.update(
+                permitted_fields & {"article_number", "style_code", "part_number", "gtin"}
+            )
+        if "free_size_evidence" in missing_fields:
+            requested.update(permitted_fields & {"size_range", "measurements"})
+    present = set(attributes)
+    present.update(
+        field
+        for field in ("brand", "model")
+        if normalize_text(getattr(variant, field)) not in UNKNOWN
+    )
+    conflicts = attributes.get("identity_conflicts", [])
+    if not isinstance(conflicts, list):
+        return {}, {}, source
+    requested -= present | set(conflicts)
+    if not requested:
+        return {}, {}, source
+    scopes = _scopes(linked["snapshot"].raw_data, variant)
+    claims = _permitted_claims(variant, scopes, requested, exact_v2=exact_v2)
+    payload = {
+        "category": category,
+        "variant_id": variant.pk,
+        "revision": variant.revision,
+        "identity_hash": variant.identity_hash,
+        "snapshot_content_hash": linked["snapshot"].content_hash,
+        "missing_fields": sorted(requested),
+        "permitted_evidence": list(claims.values()),
+    }
+    return payload, claims, source
+
+
+def validate_claims(result, permitted):
+    """Reject unsupported paths, quotes, types, conflicting values and extra fields."""
+    if (
+        not isinstance(result, dict)
+        or set(result) != {"claims"}
+        or not isinstance(result["claims"], list)
+    ):
+        raise ValueError("LLM extraction requires a claims list.")
+    claims = []
+    seen = set()
+    for claim in result["claims"]:
+        if not isinstance(claim, dict) or set(claim) != {"field", "value", "source_path", "quote"}:
+            raise ValueError("Invalid LLM extraction claim.")
+        field, path = claim["field"], claim["source_path"]
+        if not isinstance(field, str) or not isinstance(path, str) or field in seen:
+            raise ValueError("Duplicate or invalid LLM extraction field.")
+        expected = permitted.get((field, path))
+        if (
+            expected is None
+            or type(claim["value"]) is not type(expected["value"])
+            or claim != expected
+        ):
+            raise ValueError("LLM extraction claim does not match verified source evidence.")
+        claims.append(expected)
+        seen.add(field)
+    return {"claims": claims}

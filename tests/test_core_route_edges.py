@@ -120,13 +120,14 @@ def test_invalid_llm_endpoint_preserves_review_fallback_for_the_whole_batch(sett
     assert result == {"processed": 2, "selected": 2}
     assert (
         ReviewTask.objects.filter(
-            reason="llm_endpoint_invalid", suggested_product=product, status="pending"
+            reason="exact_identity_incomplete", suggested_product=product, status="pending"
         ).count()
         == 2
     )
     for variant in variants:
         variant.refresh_from_db()
         assert variant.status == "review" and variant.product_id is None
+        assert variant.reviews.get().evidence["llm_status"] == "llm_endpoint_invalid"
         assert not variant.decisions.exists()
 
 

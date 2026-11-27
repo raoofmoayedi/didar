@@ -6,6 +6,7 @@
   <div class="card-body">
     <a href="{% url 'category' item.category.slug %}" class="eyebrow">{{ item.category.name }}</a>
     <h3><a href="{{ card_url }}" dir="auto">{{ item.clothing_family_title|default:item.title }}</a></h3>
+    {% if item.attributes.identity_contract == 'exact-v2' %}{% if item.attributes.registration == 'registered' %}<small>رجیستر شده</small>{% elif item.attributes.registration == 'unregistered' %}<small>رجیستر نشده</small>{% endif %}{% endif %}
     {% if item.is_clothing_family %}
       {% include 'web/components/attribute_chips.html' with values=item.clothing_family_sizes label='سایز' size_labels=True only %}
     {% else %}

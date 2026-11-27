@@ -12,6 +12,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 from .http import CrawlError, SafeHTTPClient, validate_source_url
+from .identity_evidence import PUBLIC_IDENTITY_SCOPE, schema_claims, title_claims
 
 
 class BaseStoreCrawler(ABC):
@@ -571,6 +572,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                     "_jsonld": product,
                     "_model_evidence": meta["_model_evidence"],
                     "_parser_version": "jsonld-2",
+                    "_identity_source_scope": PUBLIC_IDENTITY_SCOPE,
                 }
                 leaf_nodes = list(leaves(product, initial, set(), product_id))
                 prepared_leaves = []
@@ -608,6 +610,21 @@ class JSONLDCrawler(BaseStoreCrawler):
                     if child_id in ambiguous_children:
                         continue
                     try:
+                        product_facts = (
+                            []
+                            if has_type(child, "ProductGroup")
+                            else schema_claims(
+                                child,
+                                "schema.product",
+                                category=child_meta["category"],
+                                properties=properties(child),
+                            )
+                            + title_claims(
+                                child_meta["category"],
+                                text_value(child.get("name")),
+                                "schema.product.name",
+                            )
+                        )
                         expanded = []
                         for raw_offer in _list(child.get("offers")):
                             try:
@@ -730,6 +747,24 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     or defaults.get("currency"),
                                     "price_kind": kind,
                                 }
+                                selected_facts = product_facts + (
+                                    []
+                                    if has_type(child, "ProductGroup")
+                                    else schema_claims(
+                                        offer,
+                                        "schema.offer",
+                                        category=child_meta["category"],
+                                    )
+                                )
+                                if selected_facts:
+                                    variant["_selected_identity"] = selected_facts
+                                if not has_type(child, "ProductGroup"):
+                                    variant["_selected_entity"] = {
+                                        "brand": text_value(child.get("brand")),
+                                        "model": text_value(child.get("model")),
+                                        "title": text_value(child.get("name")),
+                                        "source": "schema.product",
+                                    }
                                 if variant_id in variants and variants[variant_id] != variant:
                                     if variant_id not in ambiguous_offers:
                                         problem(

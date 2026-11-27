@@ -22,10 +22,14 @@ from ingestion.services import ingest_record
 from matching.services import match_variant
 
 
-def page(adapter, *, capacity=256, ram=8, available=True, package=None, condition=None):
+def page(
+    adapter, *, capacity=256, ram=8, available=True, package=None, condition=None, registration=None
+):
     properties = {"حافظه داخلی": f"{capacity} گیگابایت", "حافظه RAM": f"{ram} گیگابایت"}
     if package is not None:
         properties["package"] = package
+    if registration is not None:
+        properties["نوع سیم کارت"] = "dual sim"
     title = f"Samsung Galaxy A56 5G {capacity}GB"
     if adapter == "technolife":
         data = {
@@ -50,6 +54,7 @@ def page(adapter, *, capacity=256, ram=8, available=True, package=None, conditio
                             "discounted_price": 106663000,
                             "available": 5 if available else 0,
                             "guarantee": "18 months",
+                            **({"registration": registration} if registration is not None else {}),
                         }
                     ],
                 }
@@ -93,6 +98,7 @@ def page(adapter, *, capacity=256, ram=8, available=True, package=None, conditio
             "Count": 3 if available else 0,
             "ProductOption": "gray",
             "Guarantee": "18 months",
+            **({"registration": registration} if registration is not None else {}),
         }
     ]
     return (
@@ -178,7 +184,12 @@ def test_synthetic_state_shape_extracts_specs_photos_and_toman(adapter, amount):
 def test_explicit_synthetic_cross_store_match_capacity_split_images_and_registration():
     Category.objects.create(slug="phone", name="موبایل")
     variants = []
-    for adapter, capacity in [("technolife", 256), ("farnaa", 256), ("farnaa", 128)]:
+    for adapter, capacity, registration in [
+        ("technolife", 256, "registered"),
+        ("farnaa", 256, "registered"),
+        ("farnaa", 128, "registered"),
+        ("farnaa", 256, "unregistered"),
+    ]:
         store, _ = Store.objects.get_or_create(
             slug=adapter, defaults={"name": adapter, "is_demo": False}
         )
@@ -198,8 +209,9 @@ def test_explicit_synthetic_cross_store_match_capacity_split_images_and_registra
             capacity=capacity,
             package="standard",
             condition="https://schema.org/NewCondition",
+            registration=registration,
         )
-        record["external_id"] += str(capacity)
+        record["external_id"] += f"{capacity}-{registration}"
         variant = ingest_record(source, record)[0]
         decision = match_variant(variant, use_llm=False)
         assert decision.method == "catalog"
@@ -207,17 +219,21 @@ def test_explicit_synthetic_cross_store_match_capacity_split_images_and_registra
         variants.append(variant)
     assert variants[0].product_id == variants[1].product_id
     assert variants[2].product_id != variants[0].product_id
-    assert BaseProduct.objects.count() == 2
+    assert variants[3].product_id != variants[0].product_id
+    assert BaseProduct.objects.count() == 3
     product = variants[0].product
     assert product.image_url and not product.is_demo
     assert "source_identity" not in product.attributes
-    assert price_summary(product)["store_count"] == 0  # No invented registration claim.
+    assert product.attributes["registration"] == "registered"
+    assert variants[3].product.attributes["registration"] == "unregistered"
+    assert price_summary(product)["store_count"] == 1
     summary = price_summary(product, registration="any")
     # Farnaa's observed amount has no verified payment mode; identity matching
     # cannot promote it to a comparable cash price.
     assert summary["store_count"] == 1 and summary["min_price"] == 106663000
-    assert Offer.objects.filter(registration="unknown").count() == 3
-    assert Offer.objects.filter(price_kind="unknown", price_toman=105999000).count() == 2
+    assert Offer.objects.filter(registration="registered").count() == 3
+    assert Offer.objects.filter(registration="unregistered").count() == 1
+    assert Offer.objects.filter(price_kind="unknown", price_toman=105999000).count() == 3
 
 
 @pytest.mark.django_db
@@ -234,17 +250,40 @@ def test_missing_package_stays_unknown_and_requires_review(adapter):
         base_url="https://" + ("www.technolife.com" if adapter == "technolife" else "farnaa.com"),
         config={"allow_structured_identity": True},
     )
-    record = parsed(adapter, condition="https://schema.org/NewCondition")
+    record = parsed(adapter, condition="https://schema.org/NewCondition", registration="registered")
     assert "package" not in record["attributes"]
     assert record["_retailer_evidence"]["field_evidence"]["package"]["status"] == "missing"
     variant = ingest_record(source, record)[0]
     decision = match_variant(variant, use_llm=False)
     assert isinstance(decision, ReviewTask)
-    assert decision.reason == "missing_identity"
+    assert decision.reason == "exact_identity_incomplete"
     assert "package" in decision.evidence["missing"]
     variant.refresh_from_db()
     assert variant.product_id is None
     assert not BaseProduct.objects.exists()
+
+
+@pytest.mark.django_db
+def test_source_registration_default_cannot_certify_selected_phone():
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(slug="technolife", name="Technolife")
+    source = Source.objects.create(
+        key="technolife",
+        store=store,
+        adapter="technolife",
+        base_url="https://www.technolife.com",
+        config={"allow_structured_identity": True, "defaults": {"registration": "registered"}},
+    )
+    record = parsed("technolife", package="standard")
+    # Legacy adapter output may repeat a configured policy even when there is
+    # no selected seller claim. The new public observation cannot certify it.
+    record["variants"][0]["registration"] = "registered"
+    variant = ingest_record(source, record)[0]
+    assert "registration" not in variant.attributes
+    assert variant.offers.get().registration == "unknown"
+    decision = match_variant(variant, use_llm=False)
+    assert decision.reason == "exact_identity_incomplete"
+    assert "registration" in decision.evidence["missing"]
 
 
 @pytest.mark.django_db
@@ -259,7 +298,7 @@ def test_missing_condition_stays_unknown_and_is_not_a_new_offer(adapter):
         base_url="https://" + ("www.technolife.com" if adapter == "technolife" else "farnaa.com"),
         config={"allow_structured_identity": True},
     )
-    record = parsed(adapter, package="standard")
+    record = parsed(adapter, package="standard", registration="registered")
     assert record["variants"][0]["condition"] is None
     assert record["variants"][0]["_condition_evidence"] == {"status": "missing", "observations": []}
     variant = ingest_record(source, record)[0]
@@ -281,7 +320,12 @@ def test_farnaa_unverified_payment_mode_preserves_quote_but_excludes_cash_compar
         base_url="https://farnaa.com",
         config={"allow_structured_identity": True},
     )
-    record = parsed("farnaa", package="standard", condition="https://schema.org/NewCondition")
+    record = parsed(
+        "farnaa",
+        package="standard",
+        condition="https://schema.org/NewCondition",
+        registration="registered",
+    )
     assert record["variants"][0]["price_kind"] == "unknown"
     assert record["variants"][0]["price"] == 105999000
     variant = ingest_record(source, record)[0]
@@ -475,6 +519,11 @@ def test_new_conflicting_source_specs_withdraw_old_price_without_rewriting_histo
         config={"allow_structured_identity": True},
     )
     record = parsed("technolife", package="standard", condition="https://schema.org/NewCondition")
+    # Exercise a canonical created under the old identity contract; an older
+    # unobserved network could legitimately have been linked before exact-v2.
+    record.pop("_identity_source_scope", None)
+    for item in record["variants"]:
+        item.pop("_selected_identity", None)
     if not previously_known:
         record["attributes"].pop("network")
     variant = ingest_record(source, record, observed_at=timezone.now() - timedelta(hours=1))[0]

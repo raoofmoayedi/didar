@@ -3,7 +3,17 @@
 import json
 from types import SimpleNamespace
 
-from catalog.profiles import LABELS, PROFILES, UNKNOWN, normalize_attributes, normalize_text
+from catalog.exact_identity import strict_identity
+from catalog.profiles import (
+    EXACT_CONTRACT,
+    EXACT_FIELDS,
+    EXACT_REQUIRED,
+    LABELS,
+    PROFILES,
+    UNKNOWN,
+    normalize_attributes,
+    normalize_text,
+)
 from matching.evidence import evidence_snapshot_for_variant, source_evidence_context
 from matching.features import entity, hard_conflicts, missing
 from web.url_safety import source_product_url
@@ -99,6 +109,9 @@ def _field_claims(raw, item):
         ]
         if model_observations:
             claims.setdefault("model", {"observations": model_observations})
+    selected = item.get("_identity_evidence")
+    if isinstance(selected, dict):
+        claims.update(selected)
     return claims
 
 
@@ -115,11 +128,15 @@ def _fallback_observation(raw, item, key):
     return [{"source": path + key, "label": "", "raw": _plain(parent[key]), "normalized": ""}]
 
 
-def _field_rows(variant, linked):
+def _field_rows(variant, linked, *, exact=None):
     category = variant.category.slug
     profile = PROFILES.get(category, {})
     required = {"brand", "model", *profile.get("required", ())}
     keys = ["brand", "model", *profile.get("identity", ())]
+    if exact is not None:
+        required.update(EXACT_REQUIRED.get(category, ()))
+        required.update(exact.missing)
+        keys.extend(EXACT_FIELDS.get(category, ()))
     attributes = variant.attributes if isinstance(variant.attributes, dict) else {}
     conflicts = attributes.get("identity_conflicts", [])
     conflicts = set(conflicts) if isinstance(conflicts, list) else set()
@@ -218,7 +235,7 @@ def _candidate_comparison(variant, product, fields):
     }
 
 
-def build_review_evidence(variant, candidates=()):
+def build_review_evidence(variant, candidates=(), *, task=None):
     """Presentation only: callers separately enforce staff access and decisions.
 
     Returned text remains untrusted and must use normal template autoescaping.
@@ -227,7 +244,18 @@ def build_review_evidence(variant, candidates=()):
     """
     linked = evidence_snapshot_for_variant(variant)
     snapshot, observation = linked["snapshot"], linked["observation"]
-    fields = _field_rows(variant, linked)
+    exact = None
+    task_evidence = getattr(task, "evidence", {})
+    stored_attrs = variant.attributes if isinstance(variant.attributes, dict) else {}
+    if (
+        stored_attrs.get("identity_contract") == EXACT_CONTRACT
+        or isinstance(task_evidence, dict)
+        and task_evidence.get("policy") == EXACT_CONTRACT
+    ):
+        exact = strict_identity(
+            variant.category.slug, variant.brand, variant.model, variant.attributes
+        )
+    fields = _field_rows(variant, linked, exact=exact)
     warnings = []
     if snapshot is None:
         warnings.append("شاهد متصل و سازگار با این نسخه پیدا نشد؛ مقادیر ثبت‌شده تأیید منبع نیستند.")
@@ -242,6 +270,7 @@ def build_review_evidence(variant, candidates=()):
                 ("_condition_evidence", "شاهد وضعیت کالا"),
                 ("_stock_evidence", "شاهد موجودی"),
                 ("_price_evidence", "شاهد قیمت"),
+                ("_registration_evidence", "شاهد رجیستری"),
             )
             if key in item and observation and observation.offer_id == offer.pk
         ]
@@ -282,12 +311,18 @@ def build_review_evidence(variant, candidates=()):
         if snapshot
         else None,
         "fields": fields,
-        "missing": [
-            field["label"] for field in fields if field["required"] and field["value"] is None
-        ],
-        "conflicts": [
-            field["label"] for field in fields if field["status"] in {"ambiguous", "conflict"}
-        ],
+        "missing": list(
+            dict.fromkeys(
+                [field["label"] for field in fields if field["required"] and field["value"] is None]
+                + ([FIELD_LABELS.get(key, key) for key in exact.missing] if exact else [])
+            )
+        ),
+        "conflicts": list(
+            dict.fromkeys(
+                [field["label"] for field in fields if field["status"] in {"ambiguous", "conflict"}]
+                + (list(exact.errors) if exact else [])
+            )
+        ),
         "offers": offers,
         "candidates": [_candidate_comparison(variant, product, fields) for product in candidates],
         "warning": " ".join(warnings),

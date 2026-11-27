@@ -38,6 +38,12 @@ LABELS = {
     "rejected": "ردشده",
     "superseded": "نسخهٔ جایگزین‌شده",
     "missing_identity": "مشخصات هویتی کافی نیست",
+    "exact_identity_incomplete": "مشخصات دقیق نسخه ناقص یا متعارض است",
+    "exact_source_evidence_missing": "شاهد معتبر برای هویت همین نسخه کافی نیست",
+    "exact_peer_required": "نیاز به تأیید مستقل از فروشگاه دوم",
+    "exact_canonical_reverification": "نیاز به بررسی مجدد محصول کاتالوگ",
+    "exact_canonical_conflict": "تعارض با هویت یا اعضای محصول کاتالوگ",
+    "exact_source_identity": "هویت دقیق با شاهد فروشگاه",
     "hard_conflict": "تعارض در مشخصات هویتی",
     "no_candidates": "نامزد خودکار پیدا نشده",
     "replica_requires_review": "ادعای کالای کپی نیازمند بررسی",
@@ -92,6 +98,10 @@ def spec_value(value):
     if value is None or value == "":
         return "—"
     labels = {
+        "registered": "رجیسترشده",
+        "unregistered": "رجیسترنشده",
+        "active": "فعال‌شده",
+        "not_active": "فعال‌نشده",
         "replica": "کپی / غیراصل",
         "original": "اصل (طبق اعلام منبع)",
         "standard": "استاندارد",

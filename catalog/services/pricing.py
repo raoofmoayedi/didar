@@ -7,7 +7,7 @@ from django.db.models import Case, CharField, Count, F, Max, Min, OuterRef, Q, S
 from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
-from catalog.models import Offer, PriceObservation
+from catalog.models import Offer, PriceObservation, SourceVariant
 from catalog.profiles import normalize_text
 from catalog.services.visibility import compatible_authenticity, live_offers
 
@@ -20,6 +20,58 @@ def requires_registration(product):
     )
 
 
+def exact_registration(product):
+    """Registration is part of the new phone comparison identity."""
+    attrs = product.attributes if isinstance(product.attributes, dict) else {}
+    if attrs.get("identity_contract") == "exact-v2" and requires_registration(product):
+        value = normalize_text(attrs.get("registration"))
+        if value in {"registered", "unregistered"}:
+            return value
+    return ""
+
+
+def _exact_member_offers(offers, products):
+    """Defend strict catalogs against a stale or inconsistent membership."""
+    exact = {
+        p.pk: p
+        for p in products
+        if isinstance(p.attributes, dict) and p.attributes.get("identity_contract") == "exact-v2"
+    }
+    if not exact:
+        return offers
+    valid_ids = _exact_member_ids(exact, current_only=True)
+    allowed = ~Q(variant__product_id__in=list(exact)) | Q(variant_id__in=valid_ids)
+    for scope in ("registered", "unregistered"):
+        scoped_ids = [p.pk for p in exact.values() if exact_registration(p) == scope]
+        if scoped_ids:
+            allowed &= ~Q(variant__product_id__in=scoped_ids) | Q(registration=scope)
+    return offers.filter(allowed)
+
+
+def _exact_member_ids(products, *, current_only):
+    from catalog.exact_identity import strict_identity
+
+    valid = {
+        pk: product.identity_key
+        for pk, product in products.items()
+        if strict_identity(
+            product.category.slug, product.brand, product.model, product.attributes
+        ).key
+        == product.identity_key
+    }
+    variants = SourceVariant.objects.filter(product_id__in=valid).select_related("category")
+    if current_only:
+        variants = variants.filter(is_current=True)
+    return [
+        variant.pk
+        for variant in variants
+        if strict_identity(
+            variant.category.slug, variant.brand, variant.model, variant.attributes
+        ).key
+        == valid[variant.product_id]
+    ]
+
+
 def merchant_key():
     return Concat(
         Cast("seller_id", CharField()),
@@ -29,13 +81,16 @@ def merchant_key():
 
 
 def _filters(product, color="", condition="new", registration=None):
+    scope = exact_registration(product)
     return {
         "color": normalize_text(color),
         "condition": normalize_text(condition) or "unknown",
-        "registration": ""
+        "registration": scope
         if registration == "any"
         else (
-            normalize_text(registration) or ("registered" if requires_registration(product) else "")
+            normalize_text(registration)
+            or scope
+            or ("registered" if requires_registration(product) else "")
         ),
     }
 
@@ -62,6 +117,7 @@ def _current_offers(condition):
 def eligible_offers(product, *, color="", condition="new", registration=None):
     filters = _filters(product, color, condition, registration)
     offers = _current_offers(filters["condition"]).filter(variant__product=product)
+    offers = _exact_member_offers(offers, [product])
     for field in ("color", "registration"):
         if filters[field]:
             offers = offers.filter(**{field: filters[field]})
@@ -76,14 +132,16 @@ def price_summaries(products, *, color="", condition="new", registration=None):
     offers = _current_offers(normalize_text(condition) or "unknown").filter(
         variant__product_id__in=[p.pk for p in products]
     )
+    offers = _exact_member_offers(offers, products)
     if color:
         offers = offers.filter(color=normalize_text(color))
+    scoped = {p.pk: exact_registration(p) for p in products if exact_registration(p)}
     if registration == "any":
         pass
     elif normalize_text(registration):
         offers = offers.filter(registration=normalize_text(registration))
     else:
-        required = [p.pk for p in products if requires_registration(p)]
+        required = [p.pk for p in products if requires_registration(p) and p.pk not in scoped]
         offers = offers.filter(~Q(variant__product_id__in=required) | Q(registration="registered"))
     return {
         row.pop("variant__product_id"): row
@@ -122,8 +180,9 @@ def price_summary(product, **kwargs):
 def catalog_sellers(products):
     """Show all current sellers, including offers outside the price comparison."""
     sellers = {}
+    products = list(products)
     for row in (
-        _current_offers("new")
+        _exact_member_offers(_current_offers("new"), products)
         .annotate(
             display_name=Case(
                 When(merchant_name="", then=F("seller__name")), default=F("merchant_name")
@@ -149,7 +208,11 @@ def catalog_price_summaries(products, **filters):
     products = list(products)
     summaries = price_summaries(products, **filters)
     if not filters.get("registration"):
-        missing = [p for p in products if p.pk not in summaries and requires_registration(p)]
+        missing = [
+            p
+            for p in products
+            if p.pk not in summaries and requires_registration(p) and not exact_registration(p)
+        ]
         for pk, summary in price_summaries(missing, **{**filters, "registration": "any"}).items():
             summaries[pk] = {**summary, "registration_unconfirmed": True}
     return summaries
@@ -157,6 +220,9 @@ def catalog_price_summaries(products, **filters):
 
 def price_history(product, *, color="", condition="new", registration=None):
     filters = _filters(product, color, condition, registration)
+    scope = exact_registration(product)
+    if scope and filters["registration"] != scope:
+        return []
     observations = PriceObservation.objects.filter(
         live_offers("offer__"),
         compatible_authenticity("offer__"),
@@ -165,6 +231,10 @@ def price_history(product, *, color="", condition="new", registration=None):
         availability="in_stock",
         observed_at__lte=timezone.now() + timedelta(minutes=5),
     ).order_by("observed_at", "pk")
+    if product.attributes.get("identity_contract") == "exact-v2":
+        observations = observations.filter(
+            offer__variant_id__in=_exact_member_ids({product.pk: product}, current_only=False)
+        )
     days = {}
     for observation in observations:
         conditions = observation.conditions

@@ -9,6 +9,8 @@ from django.utils import timezone
 
 from catalog.models import BaseProduct
 from catalog.profiles import (
+    EXACT_CONTRACT,
+    EXACT_FIELDS,
     LABELS,
     PROFILES,
     UNKNOWN,
@@ -38,9 +40,15 @@ def _same_model(left, right):
 
 def _distinct_fields(entities):
     attributes = [_attributes(entity) for entity in entities]
+    category = entities[0].category.slug
+    fields = (
+        EXACT_FIELDS[category]
+        if any(row.get("identity_contract") == EXACT_CONTRACT for row in attributes)
+        else PROFILES.get(category, {}).get("identity", ())
+    )
     return [
         key
-        for key in PROFILES.get(entities[0].category.slug, {}).get("identity", ())
+        for key in fields
         if any(row.get(key) != attributes[0].get(key) for row in attributes[1:])
     ]
 
@@ -54,6 +62,12 @@ def _label(entity, fields):
             parts.append(f"حافظه {value} گیگابایت" if value != "نامشخص" else "حافظه نامشخص")
         elif key == "ram_gb":
             parts.append(f"رم {value} گیگابایت" if value != "نامشخص" else "رم نامشخص")
+        elif key == "registration":
+            parts.append(
+                {"registered": "رجیستر شده", "unregistered": "رجیستر نشده"}.get(
+                    value, "رجیستری نامشخص"
+                )
+            )
         else:
             parts.append(f"{LABELS.get(key, key)} {value}")
     return " · ".join(parts) or entity.title

@@ -56,6 +56,7 @@ def catalog(db):
         "title": "هندزفری انکر R50i NC A3959",
         "attributes": {
             "connection": "bluetooth",
+            "anc": True,
             "package": "standard",
             "source_identity": {
                 "adapter": "technolife",

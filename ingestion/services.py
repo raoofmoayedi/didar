@@ -21,15 +21,19 @@ from catalog.models import (
     SourceVariant,
 )
 from catalog.profiles import (
-    authenticity_attributes,
+    EXACT_CONTRACT,
     identity_key,
-    normalize_attributes,
     normalize_brand,
     normalize_text,
 )
 
 from .crawlers import CrawlerRegistry
 from .http import validate_source_url
+from .identity_evidence import (
+    PUBLIC_IDENTITY_SCOPE,
+    snapshot_identity_evidence,
+    source_identity_attributes,
+)
 from .leases import CrawlLeaseLost, assert_crawl_lease
 from .money import RecordError, parse_money, price_terms
 from .product_images import cache_source_images
@@ -114,7 +118,9 @@ def _prepare(source, record):
         raise RecordError("variants must be a nonempty list")
     prepared = []
     seen_ids = set()
-    for item in variants:
+    public_identity = record.get("_identity_source_scope") == PUBLIC_IDENTITY_SCOPE
+    raw_items = raw.get("variants", [raw])
+    for index, item in enumerate(variants):
         if not isinstance(item, dict):
             raise RecordError("Each variant must be an object")
         category_slug = _text(
@@ -137,15 +143,18 @@ def _prepare(source, record):
         attrs = item.get("attributes") or {}
         if not isinstance(attrs, dict):
             raise RecordError("Variant attributes must be an object")
-        attributes = normalize_attributes(
+        attributes, identity_evidence = source_identity_attributes(
             category_slug,
-            authenticity_attributes(
-                {**common_attrs, **attrs},
-                page_data["title"],
-                item.get("title", ""),
-                model,
-            ),
+            record,
+            item,
+            enrich=public_identity
+            or bool(item.get("_selected_identity"))
+            or attrs.get("identity_contract") == EXACT_CONTRACT
+            or common_attrs.get("identity_contract") == EXACT_CONTRACT,
         )
+        if attributes.get("identity_contract") == EXACT_CONTRACT:
+            raw_items[index]["_identity_contract"] = EXACT_CONTRACT
+            raw_items[index]["_identity_evidence"] = identity_evidence
         identity = identity_key(category_slug, brand, model, attributes)
         variant_data = {
             "external_id": external_id,
@@ -168,17 +177,30 @@ def _prepare(source, record):
         price, kind = price_terms(item.get("price"), currency, item.get("price_kind", "cash"))
         shipping = parse_money(item.get("shipping"), currency)
         registration = item.get("registration")
-        if not registration:
-            connectivity = normalize_text(attributes.get("connectivity", ""))
-            registration = (
-                "unknown"
-                if category_slug == "phone"
-                or (
-                    category_slug == "tablet"
-                    and connectivity not in {"wifi", "wi-fi", "wi fi", "wifi only"}
-                )
-                else "not_applicable"
+        connectivity = normalize_text(attributes.get("connectivity", ""))
+        registry_required = category_slug == "phone" or (
+            category_slug == "tablet"
+            and connectivity not in {"wifi", "wi-fi", "wi fi", "wifi only"}
+        )
+        if attributes.get("identity_contract") == EXACT_CONTRACT:
+            if "registration" in attributes.get("identity_conflicts", []):
+                registration = "unknown"
+            elif attributes.get("registration") in {"registered", "unregistered"}:
+                registration = attributes["registration"]
+        if public_identity and registry_required:
+            registration_evidence = identity_evidence.get(
+                "registration", {"status": "missing", "observations": []}
             )
+            raw_items[index]["_registration_evidence"] = registration_evidence
+            # A merchant-wide policy or inherited ProductGroup field is not an
+            # observed registry status of this exact selected offer.
+            registration = (
+                registration_evidence["value"]
+                if registration_evidence.get("status") == "observed"
+                else "unknown"
+            )
+        if not registration:
+            registration = "unknown" if registry_required else "not_applicable"
         offer_data = {
             "merchant_name": _text(item.get("marketplace_seller"), "marketplace seller", 150),
             "price_toman": price,
@@ -218,6 +240,15 @@ def _check_observation(current, existing_offer, variant_data, offer_data, observ
         return
     if existing_offer:
         event = existing_offer.observations.filter(observed_at=observed_at).first()
+        if (
+            event
+            and observed_at >= existing_offer.last_seen_at
+            and (
+                current.attributes.get("identity_contract")
+                != variant_data["attributes"].get("identity_contract")
+            )
+        ):
+            raise RecordError("New identity evidence requires a newer observation time")
         if event and _observation_payload(offer_data) != {
             "price_toman": event.price_toman,
             "availability": event.availability,
@@ -294,6 +325,9 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
             )
             current = revisions.filter(is_current=True).order_by("-revision").first()
             existing_offer = current.offers.filter(seller=source.store).first() if current else None
+            had_exact_evidence = bool(
+                current and current.attributes.get("identity_contract") == EXACT_CONTRACT
+            )
             _check_observation(current, existing_offer, variant_data, offer_data, observed_at)
             if current and current.identity_hash != variant_data["identity_hash"]:
                 current.is_current = False
@@ -349,7 +383,22 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
                     "conditions": latest.conditions,
                 }
             )
-            if explicit_time or latest_payload != payload:
+            exact_evidence_changed = False
+            if (
+                (
+                    had_exact_evidence
+                    or variant_data["attributes"].get("identity_contract") == EXACT_CONTRACT
+                )
+                and latest
+                and latest.snapshot_id != snapshot.pk
+            ):
+                old_evidence = snapshot_identity_evidence(
+                    latest.snapshot.raw_data if latest.snapshot_id else None,
+                    variant_data["external_id"],
+                )
+                new_evidence = snapshot_identity_evidence(raw, variant_data["external_id"])
+                exact_evidence_changed = old_evidence != new_evidence
+            if explicit_time or latest_payload != payload or exact_evidence_changed:
                 event_key = _hash({"offer": offer.pk, "at": observed_at.isoformat(), **payload})
                 PriceObservation.objects.get_or_create(
                     event_key=event_key,
@@ -527,8 +576,11 @@ def crawl_source(source, *, dry_run=False):
         and bool(expected_limits)
         and expected_limits
         <= {
-            "max_pages", "max_products", "combined_max_products",
-            "robots_pagination", "robots_catalogs",
+            "max_pages",
+            "max_products",
+            "combined_max_products",
+            "robots_pagination",
+            "robots_catalogs",
         }
         and summary["processed"] > 0
         and not summary["failed"]

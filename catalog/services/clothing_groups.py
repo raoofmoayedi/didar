@@ -9,6 +9,8 @@ from django.utils import timezone
 
 from catalog.models import Offer
 from catalog.profiles import (
+    EXACT_CONTRACT,
+    EXACT_FIELDS,
     PROFILES,
     UNKNOWN,
     authenticity_attributes,
@@ -184,10 +186,15 @@ def _family_key(product):
             return ("product", product.pk)
     except (TypeError, ValueError):
         return ("product", product.pk)
+    fields = (
+        EXACT_FIELDS["clothing"]
+        if attrs.get("identity_contract") == EXACT_CONTRACT
+        else PROFILES["clothing"]["identity"]
+    )
     return (
         "family",
         family.pk,
-        *(attrs.get(field) for field in PROFILES["clothing"]["identity"] if field != "size"),
+        *(str(attrs.get(field)) for field in fields if field != "size"),
     )
 
 

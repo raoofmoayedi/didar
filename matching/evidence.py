@@ -1,7 +1,16 @@
 """Read immutable source evidence belonging to one exact variant revision."""
 
 from catalog.models import PriceObservation
-from catalog.profiles import authenticity_attributes, identity_key
+from catalog.profiles import (
+    EXACT_CONTRACT,
+    EXACT_FIELDS,
+    authenticity_attributes,
+    identity_key,
+    normalize_attributes,
+    normalize_brand,
+    normalize_text,
+)
+from ingestion.identity_evidence import source_identity_attributes
 
 
 def _snapshot_item(snapshot, variant):
@@ -29,14 +38,57 @@ def _snapshot_item(snapshot, variant):
         return None
     model = item.get("model", raw.get("model", ""))
     brand = item.get("brand", raw.get("brand", ""))
+    exact = item.get("_identity_contract") == EXACT_CONTRACT
+    if exact != (variant.attributes.get("identity_contract") == EXACT_CONTRACT):
+        return None
     try:
-        attrs = authenticity_attributes(
-            {**common, **specific}, raw.get("title", ""), item.get("title", ""), model
-        )
+        attrs, evidence = source_identity_attributes(category, raw, item, enrich=exact)
+        if exact and item.get("_identity_evidence") != evidence:
+            return None
         key = identity_key(category, brand, model, attrs)
     except (KeyError, TypeError, ValueError):
         return None
     return item if key == variant.identity_hash else None
+
+
+def selected_scope_gaps(variant, item):
+    """Fields of a strict identity not certified by its selected source item.
+
+    The caller supplies the already verified immutable snapshot item. Configured
+    defaults, inherited ProductGroup properties and another SKU's claims never
+    provide evidence for a generic source's exact membership.
+    """
+    if not isinstance(item, dict):
+        return ["selected_item"]
+    category = variant.category.slug
+    try:
+        attrs = normalize_attributes(category, variant.attributes)
+    except (TypeError, ValueError, KeyError):
+        return ["invalid_identity"]
+    entity = item.get("_selected_entity")
+    entity = entity if isinstance(entity, dict) and entity.get("source") else {}
+    gaps = []
+    if not entity.get("brand") or normalize_brand(entity["brand"]) != normalize_brand(
+        variant.brand
+    ):
+        gaps.append("brand")
+    if not entity.get("model") or normalize_text(entity["model"]) != normalize_text(variant.model):
+        gaps.append("model")
+    if entity.get("unresolved_options"):
+        gaps.append("unresolved_options")
+    evidence = item.get("_identity_evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    for field in EXACT_FIELDS[category]:
+        if field not in attrs:
+            continue
+        proof = evidence.get(field)
+        if (
+            not isinstance(proof, dict)
+            or proof.get("status") != "observed"
+            or proof.get("value") != attrs[field]
+        ):
+            gaps.append(field)
+    return gaps
 
 
 def evidence_snapshot_for_variant(variant):

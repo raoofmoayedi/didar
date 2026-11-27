@@ -297,7 +297,12 @@ def test_seed_metadata_merges_compatible_attributes_without_losing_defaults(disc
     variant = SourceVariant.objects.get(page__external_id="sku-1")
     assert variant.attributes["region"] == "global"
     assert variant.attributes["network"] == "5g"
-    assert variant.attributes["revision"] == 2026 or variant.attributes["revision"] == "2026"
+    assert "revision" not in variant.attributes
+    assert str(variant.attributes["unverified_identity_attributes"]["revision"]) == "2026"
+    snapshot = variant.offers.get().observations.get().snapshot.raw_data
+    item = snapshot["variants"][0]
+    assert "revision" not in item["_identity_evidence"]
+    assert str(item["attributes"]["revision"]) == "2026"
 
 
 def test_conflicting_explicit_and_discovered_category_quarantines_url(discovered_source):

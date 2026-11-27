@@ -1,0 +1,269 @@
+import json
+from io import StringIO
+
+import pytest
+from django.core.management import call_command
+
+from catalog.models import (
+    BaseProduct,
+    Category,
+    MatchDecision,
+    MatchLabel,
+    Offer,
+    ReviewTask,
+    Source,
+    Store,
+)
+from catalog.services.observed_pricing import observed_price_quotes
+from catalog.services.pricing import price_history, price_summaries, price_summary
+from ingestion.identity_evidence import selected_claim
+from ingestion.services import ingest_record
+from matching.exact_catalog import exact_identity_for
+from matching.services import match_variant
+from matching.tasks import match_pending_variants
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def make_variant():
+    Category.objects.create(slug="phone", name="Phone")
+    Category.objects.create(slug="clothing", name="Clothing")
+
+    def make(
+        store_key,
+        *,
+        sku="sku",
+        category="phone",
+        registration="registered",
+        omit=(),
+        price=1500000,
+        **changes,
+    ):
+        store, _ = Store.objects.get_or_create(slug=store_key, defaults={"name": store_key})
+        source, _ = Source.objects.get_or_create(
+            key=store_key,
+            defaults={
+                "store": store,
+                "adapter": "jsonld",
+                "base_url": f"https://{store_key}.example",
+            },
+        )
+        if category == "phone":
+            brand, model = "samsung", "galaxy a17 4g"
+            attrs = {
+                "storage_gb": 128,
+                "ram_gb": 6,
+                "network": "4g",
+                "package": "standard",
+                "sim_configuration": "dual_physical",
+                "registration": registration,
+            }
+        else:
+            brand, model = "example", "article 3928"
+            attrs = {
+                "garment_type": "tshirt",
+                "size": "L",
+                "size_system": "alpha",
+                "colorway": "black",
+                "article_number": "ART-3928",
+                "pack_count": 1,
+                "package": "standard",
+            }
+        attrs.update(changes)
+        for field in omit:
+            attrs.pop(field, None)
+        record = {
+            "external_id": sku,
+            "url": f"{source.base_url}/{sku}",
+            "title": model,
+            "category": category,
+            "brand": brand,
+            "model": model,
+            "attributes": {},
+            "variants": [
+                {
+                    "external_id": sku,
+                    "price": price,
+                    "currency": "IRT",
+                    "availability": "in_stock",
+                    "condition": "new",
+                    "_selected_entity": {
+                        "brand": brand,
+                        "model": model,
+                        "title": model,
+                        "source": "fixture.selected_sku",
+                    },
+                    "_selected_identity": [
+                        selected_claim(field, value, "fixture.selected_sku")
+                        for field, value in attrs.items()
+                    ],
+                }
+            ],
+        }
+        return ingest_record(source, record)[0]
+
+    return make
+
+
+def test_independent_exact_peers_form_one_canonical_and_remain_idempotent(make_variant):
+    left = make_variant("left")
+    assert match_variant(left, use_llm=False).reason == "exact_peer_required"
+    right = make_variant("right")
+    decision = match_variant(right, use_llm=False)
+    assert isinstance(decision, MatchDecision)
+    left.refresh_from_db()
+    right.refresh_from_db()
+    assert left.product_id == right.product_id == decision.product_id
+    product = decision.product
+    assert product.identity_key == exact_identity_for(left).key
+    assert product.attributes["identity_contract"] == "exact-v2"
+    assert price_summary(product)["store_count"] == 2
+    assert not MatchLabel.objects.exists()
+    assert match_variant(left, use_llm=False).product_id == product.pk
+    assert BaseProduct.objects.count() == 1
+    assert MatchDecision.objects.count() == 2
+    third = make_variant("third")
+    assert match_variant(third, use_llm=False).product_id == product.pk
+    assert price_summary(product)["store_count"] == 3
+
+
+def test_registration_is_identity_and_price_scope(make_variant):
+    registered = make_variant("left")
+    make_variant("right")
+    p1 = match_variant(registered, use_llm=False).product
+    unregistered = make_variant("left", sku="different", registration="unregistered")
+    make_variant("right", sku="different", registration="unregistered")
+    p2 = match_variant(unregistered, use_llm=False).product
+    assert p1.pk != p2.pk and p1.family_id == p2.family_id
+    assert p1.attributes["registration"] == "registered"
+    assert p2.attributes["registration"] == "unregistered"
+    assert price_summary(p1)["store_count"] == price_summary(p2)["store_count"] == 2
+    Offer.objects.filter(variant=unregistered).update(registration="registered", price_toman=1)
+    assert price_summary(p2, registration="any")["min_price"] == 1500000
+    assert price_summaries([p1, p2], registration="any")[p2.pk]["offer_count"] == 1
+    assert len(observed_price_quotes([p1, p2])[p2.pk]) == 1
+    assert price_summary(p2, registration="registered")["offer_count"] == 0
+
+    # A corrupt legacy assignment must not pollute the current or historical price.
+    registered.product = p2
+    type(registered).objects.filter(pk=registered.pk).update(product=p2)
+    assert price_summary(p2, registration="any")["offer_count"] == 1
+    assert price_history(p2, registration="any")[0]["price"] == 1500000
+    assert price_history(p2, registration="registered") == []
+
+
+def test_inconsistent_historical_member_cannot_contribute_price(make_variant):
+    left = make_variant("left")
+    make_variant("right")
+    product = match_variant(left, use_llm=False).product
+    other_capacity = make_variant("third", storage_gb=256, price=1)
+    type(other_capacity).objects.filter(pk=other_capacity.pk).update(product=product)
+    assert price_summary(product)["min_price"] == 1500000
+    assert price_summaries([product])[product.pk]["min_price"] == 1500000
+    assert len(observed_price_quotes([product])[product.pk]) == 2
+    assert price_history(product)[0]["price"] == 1500000
+
+
+@pytest.mark.parametrize("field", ["ram_gb", "sim_configuration", "registration"])
+def test_missing_required_phone_identity_never_auto_merges(make_variant, field):
+    left = make_variant("left", omit=(field,))
+    make_variant("right", omit=(field,))
+    review = match_variant(left, use_llm=False)
+    assert review.reason == "exact_identity_incomplete"
+    assert field in review.evidence["missing"]
+    assert not BaseProduct.objects.exists()
+
+
+def test_same_source_store_is_not_independent_corroboration(make_variant):
+    left = make_variant("left")
+    make_variant("left", sku="other")
+    review = match_variant(left, use_llm=False)
+    assert review.reason == "exact_peer_required"
+    assert review.evidence["independent_store_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "change", [{"size": "M"}, {"colorway": "white"}, {"article_number": "ART-9999"}]
+)
+def test_clothing_variants_remain_distinct(make_variant, change):
+    left = make_variant("left", category="clothing")
+    make_variant("right", category="clothing", **change)
+    assert match_variant(left, use_llm=False).reason == "exact_peer_required"
+    make_variant("third", category="clothing")
+    product = match_variant(left, use_llm=False).product
+    assert product.variants.count() == 2
+    assert product.attributes["colorway"] == "black"
+    assert product.attributes["size"] == "l"
+
+
+def test_deferred_peer_cannot_be_reassigned_by_another_store(make_variant):
+    left = make_variant("left")
+    review = match_variant(left, use_llm=False)
+    review.status = "deferred"
+    review.save(update_fields=["status"])
+    right = make_variant("right")
+    assert match_variant(right, use_llm=False).reason == "exact_peer_required"
+    assert match_variant(left, use_llm=False).pk == review.pk
+    assert not BaseProduct.objects.exists()
+
+
+def test_llm_extracted_identity_is_review_evidence_only(make_variant, monkeypatch):
+    variant = make_variant("left", omit=("registration",))
+    extraction = {
+        "fields": {"registration": "registered"},
+        "evidence": {"registration": {"quote": "registered"}},
+    }
+    monkeypatch.setattr(
+        "matching.exact_catalog.extract_identity_evidence", lambda *_: (extraction, "fixture")
+    )
+    review = match_variant(variant)
+    assert review.evidence["llm_extracted_evidence"] == extraction
+    variant.refresh_from_db()
+    assert "registration" not in variant.attributes
+    assert variant.product_id is None and not BaseProduct.objects.exists()
+
+
+def test_complete_identity_without_snapshot_cannot_auto_merge(make_variant, monkeypatch):
+    variant = make_variant("left")
+    make_variant("right")
+    monkeypatch.setattr(
+        "matching.exact_catalog.evidence_snapshot_for_variant", lambda *_: {"status": "missing"}
+    )
+    assert match_variant(variant, use_llm=False).reason == "exact_source_evidence_missing"
+    assert not BaseProduct.objects.exists()
+
+
+def test_audit_and_review_recheck_are_bounded_and_audit_is_read_only(make_variant):
+    variant = make_variant("left")
+    match_variant(variant, use_llm=False)
+    make_variant("right")
+    output = StringIO()
+    call_command("audit_exact_catalog", stdout=output)
+    data = json.loads(output.getvalue())
+    assert data["complete_independent_groups"] == 1
+    assert data["source_evidence_verified"] == 2
+    assert not BaseProduct.objects.exists()
+    assert ReviewTask.objects.filter(status="pending").count() == 1
+    result = match_pending_variants(limit=1, use_llm=False, include_reviewed=True)
+    assert result == {"processed": 1, "selected": 1}
+    assert BaseProduct.objects.count() == 1
+    assert MatchDecision.objects.count() == 2
+
+
+def test_rate_limit_finishes_batch_without_repeating_model_calls(make_variant, monkeypatch):
+    from matching.llm import AdjudicationUnavailable
+
+    make_variant("left", omit=("registration",))
+    make_variant("right", omit=("registration",))
+    calls = []
+
+    def rate_limited(*args):
+        calls.append(args)
+        raise AdjudicationUnavailable("llm_rate_limited")
+
+    monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", rate_limited)
+    assert match_pending_variants(limit=2) == {"processed": 2, "selected": 2}
+    assert len(calls) == 1
+    assert ReviewTask.objects.filter(reason="exact_identity_incomplete").count() == 2
+    assert not BaseProduct.objects.exists()

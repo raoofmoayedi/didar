@@ -48,6 +48,7 @@ from catalog.services.pricing import (
     catalog_price_summaries,
     catalog_sellers,
     eligible_offers,
+    exact_registration,
     price_anomalies,
     price_history,
     price_summary,
@@ -402,6 +403,7 @@ def product_detail(request, pk):
         valid
         and summary["min_price"] is None
         and requires_registration(product)
+        and not exact_registration(product)
         and not filters.get("registration")
     ):
         alternative = price_summary(product, **{**filters, "registration": "any"})
@@ -410,7 +412,12 @@ def product_detail(request, pk):
             registration_unconfirmed = True
     other_registration_offers = []
     other_registration_stores = []
-    if valid and requires_registration(product) and not filters.get("registration"):
+    if (
+        valid
+        and requires_registration(product)
+        and not exact_registration(product)
+        and not filters.get("registration")
+    ):
         other_registration_offers = eligible_offers(
             product, **{**filters, "registration": "any"}
         ).exclude(registration="registered")

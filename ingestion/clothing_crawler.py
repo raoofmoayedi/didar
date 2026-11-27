@@ -10,6 +10,7 @@ from catalog.profiles import normalize_text
 
 from .crawlers import JSONLDCrawler
 from .http import CrawlError
+from .identity_evidence import PUBLIC_IDENTITY_SCOPE, property_claims, schema_claims, selected_claim
 from .money import DIGITS, RecordError, normalize_currency, parse_money
 from .retailer_claims import _product_nodes
 from .retailers import image_url
@@ -24,6 +25,13 @@ ATTRIBUTES = {
     "pattern",
     "colorway",
     "package",
+    "size_system",
+    "size_range",
+    "age_group",
+    "age_range",
+    "article_number",
+    "style_code",
+    "pack_count",
 }
 PROPERTY_MAP = {
     "size": "size",
@@ -38,6 +46,21 @@ PROPERTY_MAP = {
     "طرح": "pattern",
     "style": "style",
     "استایل": "style",
+    "size system": "size_system",
+    "سیستم سایزبندی": "size_system",
+    "نظام سایزبندی": "size_system",
+    "age group": "age_group",
+    "گروه سنی": "age_group",
+    "نوع لباس": "garment_type",
+    "جنسیت": "gender",
+    "package": "package",
+    "نوع بسته بندی": "package",
+    "pack_count": "pack_count",
+    "تعداد در بسته": "pack_count",
+    "article number": "article_number",
+    "کد مدل سازنده": "article_number",
+    "style code": "style_code",
+    "کد طرح سازنده": "style_code",
 }
 
 
@@ -178,7 +201,26 @@ def _dimension(key):
         "sizes": "size",
         "سایز": "size",
         "اندازه": "size",
+        "size_system": "size_system",
+        "size system": "size_system",
+        "سیستم سایزبندی": "size_system",
+        "material": "material",
+        "جنس": "material",
+        "fit": "fit",
+        "قواره": "fit",
+        "pattern": "pattern",
+        "طرح": "pattern",
+        "pack_count": "pack_count",
+        "تعداد در بسته": "pack_count",
     }.get(name)
+
+
+def _discard_size_claims(variant):
+    variant["_selected_identity"] = [
+        claim
+        for claim in variant.get("_selected_identity", [])
+        if claim.get("field") not in {"size", "size_system", "size_range", "measurements"}
+    ]
 
 
 class ClothingCrawler(JSONLDCrawler):
@@ -219,11 +261,35 @@ class ClothingCrawler(JSONLDCrawler):
         )
         record["_parser_version"] = self.parser_version
         record["_variants_complete"] = False
+        schema = record.get("_jsonld", {})
+        types = schema.get("@type", [])
+        types = [types] if isinstance(types, str) else types
+        grouped = bool(schema.get("hasVariant")) or any(
+            str(value).rsplit("/", 1)[-1] == "ProductGroup" for value in types
+        )
+        if grouped:
+            # A group may advertise a size/color chosen in its default display.
+            # Only a selected leaf/offer can supply those facts.
+            record["attributes"].pop("size", None)
         for variant in record["variants"]:
             variant["image_url"] = _product_photo(url, variant.get("image_url"))
             variant["attributes"] = _title_attributes(
                 variant.get("title") or record["title"], _attributes(variant.get("attributes", {}))
             )
+            selected_title = variant.get("_selected_entity", {}).get("title")
+            if selected_title:
+                variant.setdefault("_selected_identity", []).extend(
+                    selected_claim(key, value, "schema.product.name")
+                    for key, value in _title_attributes(selected_title, {}).items()
+                )
+            if grouped:
+                selected_fields = {
+                    claim["field"] for claim in variant.get("_selected_identity", [])
+                }
+                if "size" not in selected_fields:
+                    variant["attributes"].pop("size", None)
+                if "colorway" not in selected_fields:
+                    variant["color"] = ""
             if self.source.config.get("page_level_offers") is True:
                 status = (
                     str(variant.get("availability", "")).rsplit("/", 1)[-1].lower().replace("_", "")
@@ -233,6 +299,12 @@ class ClothingCrawler(JSONLDCrawler):
                 variant["attributes"].pop("size", None)
                 record["attributes"].pop("size", None)
                 variant["color"] = ""
+                _discard_size_claims(variant)
+                variant["_selected_identity"] = [
+                    claim
+                    for claim in variant["_selected_identity"]
+                    if claim.get("field") != "colorway"
+                ]
                 variant["availability"] = "unknown"
                 variant["_offer_scope"] = "page_quote_only"
         roots = [root for root in soup.select("[id^='product-'].product") if root.select_one("h1")]
@@ -288,6 +360,7 @@ class ClothingCrawler(JSONLDCrawler):
         # Woo product attribute tables may enumerate sizes without inventory.
         record["attributes"].pop("size", None)
         variant["attributes"].pop("size", None)
+        _discard_size_claims(variant)
         record.update(external_id=number[1], title=variant["title"], _variants_complete=True)
 
     def _woocommerce(self, soup, form, url, defaults):
@@ -311,6 +384,7 @@ class ClothingCrawler(JSONLDCrawler):
         attributes = _title_attributes(title, _attributes(defaults.get("attributes", {})))
         # Only labeled, single-valued descriptive properties are copied. A
         # table of all offered sizes is never applied to individual variants.
+        product_properties = []
         for row in root.select(".woocommerce-product-attributes-item"):
             label = row.select_one("th")
             value = row.select_one("td")
@@ -319,6 +393,9 @@ class ClothingCrawler(JSONLDCrawler):
             )
             if field and field != "size" and value:
                 attributes.setdefault(field, value.get_text(" ", strip=True))
+                product_properties.append(
+                    {"label": field, "value": value.get_text(" ", strip=True)}
+                )
         attributes.pop("size", None)
         gallery = root.select_one(
             ".woocommerce-product-gallery__image:not(.woocommerce-product-gallery__image--placeholder) img, "
@@ -337,6 +414,23 @@ class ClothingCrawler(JSONLDCrawler):
                 hero = hero.get("url", "")
         hero = _product_photo(url, hero)
         labels = _option_labels(form)
+        variable_fields = {_dimension(key) for key in labels}
+        variable_fields.discard(None)
+        for field in variable_fields:
+            attributes.pop("colorway" if field == "color" else field, None)
+        product_facts = [
+            claim
+            for claim in property_claims(
+                product_properties, "woocommerce.product_properties", category="clothing"
+            )
+            if claim["field"]
+            not in variable_fields | {"size", "measurements", "size_range", "colorway"}
+        ]
+        product_facts.extend(
+            selected_claim(key, value, "woocommerce.product_heading")
+            for key, value in _title_attributes(title, {}).items()
+            if key not in variable_fields
+        )
         raw = form.get("data-product_variations")
         try:
             state = json.loads(raw) if raw else None
@@ -361,6 +455,17 @@ class ClothingCrawler(JSONLDCrawler):
                 }
                 color = choices.get("color", "")
                 size = choices.get("size", "")
+                selected_facts = schema_claims(row, "woocommerce.variation", category="clothing")
+                for dimension, selected in choices.items():
+                    if selected:
+                        selected_facts.append(
+                            selected_claim(
+                                "colorway" if dimension == "color" else dimension,
+                                selected,
+                                f"woocommerce.option.{dimension}",
+                            )
+                        )
+                selected_facts.extend(product_facts)
                 stock = "unknown"
                 if row.get("is_in_stock") is False:
                     stock = "out_of_stock"
@@ -411,6 +516,18 @@ class ClothingCrawler(JSONLDCrawler):
                         "availability": stock,
                         "condition": product.get("itemCondition"),
                         "_option_evidence": row["attributes"],
+                        "_selected_identity": selected_facts,
+                        "_selected_entity": {
+                            "brand": brand,
+                            "model": model,
+                            "title": title,
+                            "source": "woocommerce.product_schema",
+                            "unresolved_options": [
+                                key
+                                for key, value in row["attributes"].items()
+                                if value and _dimension(key) is None
+                            ],
+                        },
                         "_image_evidence": {"source": "merchant_variation", "url": photo},
                         "_price_evidence": {
                             "display_price": row.get("display_price"),
@@ -441,6 +558,7 @@ class ClothingCrawler(JSONLDCrawler):
             "image_url": hero,
             "variants": variants,
             "_parser_version": self.parser_version,
+            "_identity_source_scope": PUBLIC_IDENTITY_SCOPE,
             "_variants_complete": bool(isinstance(state, list) and state),
             "_retailer_evidence": {"product_id": identifier, "option_labels": labels},
         }

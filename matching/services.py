@@ -56,17 +56,34 @@ def _latest_human_record(variant):
 
 def _validate_cluster(values):
     """Accumulate known fields so unknown values cannot mask member conflicts."""
+    from catalog.exact_identity import EXACT_CONTRACT, strict_identity
+
+    values = list(values)
+    exact_keys = []
+    exact_contract = any(
+        isinstance(value.attributes, dict)
+        and value.attributes.get("identity_contract") == EXACT_CONTRACT
+        for value in values
+    )
     aggregate = None
     for value in values:
         current = entity(value)
         if missing(current):
             raise ValidationError("A cluster member is missing required identity fields.")
+        if exact_contract:
+            exact_keys.append(
+                strict_identity(
+                    current["category"], current["brand"], current["model"], current["attributes"]
+                ).key
+            )
         if aggregate is None:
             aggregate = current
             continue
         if hard_conflicts(aggregate, current):
             raise ValidationError("Conflicting technical identities exist in this cluster.")
         aggregate["attributes"] = {**aggregate["attributes"], **current["attributes"]}
+    if exact_contract and (None in exact_keys or len(set(exact_keys)) != 1):
+        raise ValidationError("Exact identity is incomplete or inconsistent in this cluster.")
 
 
 def _locked(variant):
@@ -94,6 +111,20 @@ def _validate_pair(variant, product, *, cluster=True):
     conflicts = hard_conflicts(variant, product)
     if conflicts:
         raise ValidationError("تعارض مشخصات هویتی: " + ", ".join(conflicts))
+    # New exact products cannot accept a partially identified legacy member.
+    if any(
+        isinstance(value.attributes, dict)
+        and value.attributes.get("identity_contract") == "exact-v2"
+        for value in (variant, product)
+    ):
+        from catalog.exact_identity import strict_identity
+
+        left, right = (
+            strict_identity(value.category.slug, value.brand, value.model, value.attributes)
+            for value in (variant, product)
+        )
+        if not left.eligible or left.key != right.key:
+            raise ValidationError("Exact identity is incomplete or differs between variants.")
     if cluster:
         # Compare against every current member too: an incomplete canonical must
         # never act as an unknown bridge between incompatible known variants.
@@ -253,7 +284,7 @@ def match_variant(variant, *, use_llm=True):
             {"error": "Invalid category or technical attributes."},
             expected=expected,
         )
-    if absent:
+    if absent and variant.page.source.store.is_demo:
         return _review(variant, "missing_identity", {"missing": absent}, expected=expected)
     if entity(variant)["attributes"].get("authenticity") == "replica":
         return _review(
@@ -262,6 +293,10 @@ def match_variant(variant, *, use_llm=True):
             {"authenticity": "replica", "policy": "copies_are_not_original_product_offers"},
             expected=expected,
         )
+    if not variant.page.source.store.is_demo:
+        from matching.exact_catalog import match_exact_live
+
+        return match_exact_live(variant, expected, use_llm=use_llm)
     provenance = variant.attributes.get("source_identity", {})
     source = variant.page.source
     if (
@@ -437,6 +472,43 @@ def approve_match(variant, product, *, actor=None, reason="", evidence=None):
         return record
 
 
+def _catalog_product(variant, brand, model, attrs, key):
+    family_key = hashlib.sha256(
+        json.dumps(
+            [variant.category.slug, brand, model], ensure_ascii=False, separators=(",", ":")
+        ).encode()
+    ).hexdigest()
+    family = ProductFamily.objects.filter(
+        category=variant.category, brand=brand, model=model
+    ).first()
+    if family is None:
+        family, _ = ProductFamily.objects.get_or_create(
+            key=family_key,
+            defaults={
+                "category": variant.category,
+                "brand": brand,
+                "model": model,
+                "title": (variant.brand + " " + variant.model).strip(),
+            },
+        )
+    product, created = BaseProduct.objects.get_or_create(
+        identity_key=key,
+        defaults={
+            "category": variant.category,
+            "family": family,
+            "title": variant.title[:255],
+            "brand": brand,
+            "model": model,
+            "attributes": attrs,
+            "image_url": variant.image_url,
+            "is_demo": variant.page.source.store.is_demo,
+        },
+    )
+    return BaseProduct.objects.select_for_update(of=("self",)).select_related("category").get(
+        pk=product.pk
+    ), created
+
+
 def create_product_from_variant(variant, *, actor=None, reason="", evidence=None):
     with transaction.atomic():
         variant = _locked(variant)
@@ -448,52 +520,31 @@ def create_product_from_variant(variant, *, actor=None, reason="", evidence=None
         if absent:
             raise ValidationError("برای ساخت کالا مشخصات را کامل کنید: " + ", ".join(absent))
         attrs = entity(variant)["attributes"]
-        # Offer conditions never enter canonical identity or its technical attributes.
-        attrs = {
-            key: value
-            for key, value in attrs.items()
-            if key not in ("color", "warranty", "condition", "registration", "source_identity")
-        }
         brand, model = normalize_brand(variant.brand), normalize_text(variant.model)
-        key = identity_key(variant.category.slug, brand, model, attrs)
-        family_key = hashlib.sha256(
-            json.dumps(
-                [variant.category.slug, brand, model], ensure_ascii=False, separators=(",", ":")
-            ).encode()
-        ).hexdigest()
-        # Reuse existing canonical families created before the unambiguous key
-        # encoding, without reusing a colliding legacy key from another family.
-        family = ProductFamily.objects.filter(
-            category=variant.category, brand=brand, model=model
-        ).first()
-        if family is None:
-            family, _ = ProductFamily.objects.get_or_create(
-                key=family_key,
-                defaults={
-                    "category": variant.category,
-                    "brand": brand,
-                    "model": model,
-                    "title": (variant.brand + " " + variant.model).strip(),
-                },
+        if attrs.get("identity_contract") == "exact-v2":
+            from catalog.exact_identity import strict_identity
+
+            exact = strict_identity(
+                variant.category.slug, variant.brand, variant.model, variant.attributes
             )
-        product, created = BaseProduct.objects.get_or_create(
-            identity_key=key,
-            defaults={
-                "category": variant.category,
-                "family": family,
-                "title": variant.title[:255],
-                "brand": brand,
-                "model": model,
-                "attributes": attrs,
-                "image_url": variant.image_url,
-                "is_demo": variant.page.source.store.is_demo,
-            },
-        )
-        product = (
-            BaseProduct.objects.select_for_update(of=("self",))
-            .select_related("category")
-            .get(pk=product.pk)
-        )
+            if not exact.eligible:
+                raise ValidationError(
+                    "Exact identity is incomplete: " + ", ".join([*exact.missing, *exact.errors])
+                )
+            attrs = {
+                k: v
+                for k, v in exact.attributes.items()
+                if k not in ("color", "warranty", "condition", "source_identity")
+            }
+            key = exact.key
+        else:
+            attrs = {
+                k: v
+                for k, v in attrs.items()
+                if k not in ("color", "warranty", "condition", "registration", "source_identity")
+            }
+            key = identity_key(variant.category.slug, brand, model, attrs)
+        product, created = _catalog_product(variant, brand, model, attrs, key)
         _validate_pair(variant, product)
         record = _record(
             variant,

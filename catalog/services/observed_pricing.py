@@ -21,6 +21,7 @@ from catalog.profiles import (
     normalize_brand,
     normalize_text,
 )
+from catalog.services.pricing import exact_registration
 from catalog.services.visibility import compatible_authenticity, live_data
 
 
@@ -110,6 +111,15 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
             pk__in={product.category_id for product in visible.values()}
         ).values_list("pk", "slug")
     )
+    from catalog.exact_identity import strict_identity
+
+    exact_keys = {
+        pk: strict_identity(
+            category_slugs[product.category_id], product.brand, product.model, product.attributes
+        ).key
+        for pk, product in visible.items()
+        if product.attributes.get("identity_contract") == "exact-v2"
+    }
     prior_assignment = SourceVariant.objects.filter(
         page_id=OuterRef("variant__page_id"),
         external_id=OuterRef("variant__external_id"),
@@ -153,6 +163,19 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
         product_id = variant.product_id if confirmed else offer._observed_previous_product_id
         product = visible[product_id]
         category_slug = category_slugs[product.category_id]
+        scope = exact_registration(product)
+        if scope and offer.registration != scope:
+            continue
+        if product_id in exact_keys:
+            source_key = strict_identity(
+                category_slug, variant.brand, variant.model, variant.attributes
+            ).key
+            if (
+                source_key is None
+                or source_key != product.identity_key
+                or exact_keys[product_id] != source_key
+            ):
+                continue
         if not confirmed and not _compatible_lineage(variant, product, category_slug):
             continue
         offer.observed_product_id = product_id
@@ -168,7 +191,7 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
             and offer.condition == "new"
             and (
                 not _registration_required(product, category_slug)
-                or offer.registration == "registered"
+                or offer.registration == (scope or "registered")
             )
         )
         result[product_id].append(offer)

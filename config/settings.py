@@ -109,6 +109,7 @@ CELERY_BEAT_SCHEDULE = {
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "")
+LLM_RESPONSE_FORMAT = os.getenv("LLM_RESPONSE_FORMAT", "json_object")
 LLM_TIMEOUT = 20
 LLM_AUTO_MATCH_ENABLED = os.getenv("LLM_AUTO_MATCH_ENABLED", "0") == "1"
 MODEL_PATH = DATA_DIR / "matching_model.joblib"
