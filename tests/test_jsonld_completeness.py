@@ -412,6 +412,242 @@ def test_quantitative_values_and_property_references_preserve_capacity_units():
     assert all_variants(records)[0]["attributes"]["storage_gb"] == "1 TB"
 
 
+def test_property_value_unit_codes_and_direct_quantities_certify_exact_fields():
+    data = sku(
+        "one",
+        additionalProperty=[
+            {"name": "Capacity", "value": 128, "unitCode": "E34"},
+            {"name": "RAM", "value": 8, "unitText": "GB"},
+        ],
+        storage_gb={"@type": "QuantitativeValue", "value": 128, "unitCode": "E34"},
+    )
+    records, errors = parse(data)
+    assert not errors
+    item = all_variants(records)[0]
+    assert item["attributes"]["storage_gb"] == "128 GB"
+    assert item["attributes"]["ram_gb"] == "8 GB"
+    assert any(
+        row["raw_label"] == "Capacity" and row["value"] == "128 GB"
+        for row in item["_selected_properties"]
+    )
+    assert any(
+        claim["field"] == "storage_gb"
+        and claim["raw"] == "128 GB"
+        and claim["source"] == "schema.product.storage_gb"
+        for claim in item["_selected_identity"]
+    )
+    assert records[0]["_parser_version"] == "jsonld-3"
+
+
+def test_conflicting_explicit_quantity_units_are_not_interpreted_as_one_capacity():
+    bad = sku(
+        "bad",
+        additionalProperty=[
+            {"name": "Capacity", "value": 128, "unitCode": "E34", "unitText": "TB"}
+        ],
+    )
+    records, errors = parse([bad, sku("good")])
+    assert [record["external_id"] for record in records] == ["good"]
+    assert any("Conflicting units" in error["error"] for error in errors)
+
+
+@pytest.mark.parametrize(
+    "field,left,right",
+    [
+        ("registration", "registered", "unregistered"),
+        ("storage_gb", 128, 256),
+        ("gtin13", "123", "456"),
+    ],
+)
+def test_conflicting_selected_identity_fields_in_one_reference_are_quarantined(field, left, right):
+    first = {"@id": "#duplicate", **sku("ambiguous"), field: left}
+    second = {"@id": "#duplicate", "@type": "Product", field: right}
+    records, errors = parse({"@graph": [first, second, sku("safe")]})
+    assert [record["external_id"] for record in records] == ["safe"]
+    assert any("Conflicting definitions" in error["error"] for error in errors)
+
+
+def test_visible_specs_and_descriptions_require_one_identifiable_product_scope():
+    data = sku("one", brand="", model="", description="This is the selected SKU description.")
+    suffix = """
+      <main><h1>Phone one</h1>
+        <section><h2>Technical specifications</h2><table>
+          <tr><th>Brand</th><td>NOVA</td></tr>
+          <tr><th>Model</th><td>N1</td></tr>
+          <tr><th>RAM</th><td>8 GB</td></tr>
+          <tr hidden><th>RAM</th><td>256 GB</td></tr>
+        </table><dl><dt>network</dt><dd>5g</dd></dl></section>
+        <section class="related-products"><h2>Technical specifications</h2>
+          <table><tr><th>RAM</th><td>512 GB</td></tr></table>
+          <div class="product-description">Unrelated product description.</div>
+        </section>
+        <table><tr><th>RAM</th><td>1024 GB</td></tr></table>
+        <section class="product-description"><p>Selected product first paragraph.</p>
+          <p>Selected product second paragraph.</p></section>
+      </main>
+    """
+    records, errors = parse(data, suffix=suffix)
+    assert not errors
+    item = all_variants(records)[0]
+    assert (records[0]["brand"], records[0]["model"]) == ("NOVA", "N1")
+    assert item["_selected_entity"]["brand_source"].startswith("html.product.")
+    assert item["_selected_entity"]["model_source"].startswith("html.product.")
+    assert {claim["raw"] for claim in item["_selected_identity"] if claim["field"] == "ram_gb"} == {
+        "8 GB"
+    }
+    assert any(
+        claim["field"] == "network" and claim["raw"] == "5g" for claim in item["_selected_identity"]
+    )
+    assert [text["text"] for text in item["_selected_text"]] == [
+        "This is the selected SKU description.",
+        "Selected product first paragraph.\nSelected product second paragraph.",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["group", "multiple", "unresolved", "wrong_sku", "dom_group"])
+def test_page_only_evidence_cannot_leak_into_unresolved_or_other_products(kind):
+    product = sku("one", description="Unscoped description.")
+    suffix = """
+      <main><h1>Phone one</h1><section class="specifications">
+        <table><tr><th>RAM</th><td>16 GB</td></tr></table>
+      </section></main>
+    """
+    if kind == "group":
+        data = {"@type": "ProductGroup", "name": "Phone group", "hasVariant": [product]}
+    elif kind == "multiple":
+        data = [product, sku("two")]
+    elif kind == "unresolved":
+        data = product
+        suffix = suffix.replace(
+            "</main>",
+            '<select name="capacity"><option value="128">128</option><option value="256">256</option></select></main>',
+        )
+    elif kind == "wrong_sku":
+        data = product
+        suffix = suffix.replace(
+            "<main>",
+            '<main itemscope itemtype="https://schema.org/Product"><meta itemprop="sku" content="other">',
+        )
+    else:
+        data = product
+        suffix = suffix.replace(
+            "<main>",
+            '<main itemscope itemtype="https://schema.org/ProductGroup"><meta itemprop="sku" content="one">',
+        )
+    records, errors = parse(data, suffix=suffix)
+    assert not errors
+    for item in all_variants(records):
+        assert not any(
+            row["source"].startswith("html.product.") for row in item["_selected_properties"]
+        )
+        assert not any(claim["field"] == "ram_gb" for claim in item["_selected_identity"])
+        assert "_selected_text" not in item
+        if kind in {"unresolved", "wrong_sku", "dom_group"}:
+            assert item["_selected_entity"]["unresolved_options"] is True
+
+
+def test_visible_conflicting_model_does_not_certify_the_selected_entity():
+    data = sku("one")
+    suffix = """
+      <main><h1>Phone one</h1><section class="specifications">
+        <table><tr><th>Model</th><td>Different model</td></tr></table>
+      </section></main>
+    """
+    records, errors = parse(data, suffix=suffix)
+    assert not errors
+    item = all_variants(records)[0]
+    assert item["model"] == "N1"
+    assert not item["_selected_entity"]["model"]
+    assert item["_selected_entity"]["unresolved_options"] is True
+
+
+def test_explicit_microdata_sku_scope_ignores_nested_product_properties():
+    suffix = """
+      <div itemscope itemtype="https://schema.org/Product"><meta itemprop="sku" content="one">
+        <section class="specifications"><table><tr><th>RAM</th><td>8 GB</td></tr></table>
+          <div itemscope itemtype="https://schema.org/Product"><meta itemprop="sku" content="other">
+            <table><tr><th>RAM</th><td>64 GB</td></tr></table>
+          </div>
+        </section>
+      </div>
+    """
+    records, errors = parse(sku("one"), suffix=suffix)
+    assert not errors
+    assert {
+        claim["raw"]
+        for claim in all_variants(records)[0]["_selected_identity"]
+        if claim["field"] == "ram_gb"
+    } == {"8 GB"}
+
+
+def test_offer_labeled_registration_stays_with_its_own_offer():
+    data = sku(
+        "one",
+        offers=[
+            offer(
+                **{
+                    "@id": "#reg",
+                    "additionalProperty": [{"name": "registration", "value": "registered"}],
+                }
+            ),
+            offer(
+                **{
+                    "@id": "#unreg",
+                    "additionalProperty": [{"name": "registration", "value": "unregistered"}],
+                }
+            ),
+        ],
+    )
+    records, errors = parse(data)
+    assert not errors
+    items = all_variants(records)
+    assert len(items) == 2
+    assert {
+        tuple(
+            claim["raw"] for claim in item["_selected_identity"] if claim["field"] == "registration"
+        )
+        for item in items
+    } == {("registered",), ("unregistered",)}
+
+
+def test_oversized_selected_description_is_not_truncated_into_a_claim():
+    records, errors = parse(sku("one", description="selected text " * 500))
+    assert not errors
+    assert "_selected_text" not in all_variants(records)[0]
+
+
+@pytest.mark.django_db
+def test_scoped_generic_specs_supply_observed_exact_identity_without_defaults():
+    from catalog.exact_identity import strict_identity
+    from matching.evidence import evidence_snapshot_for_variant, selected_scope_gaps
+
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(
+        slug="scoped-specs", name="Scoped specs", website="https://shop.example"
+    )
+    source = Source.objects.create(
+        store=store, key="scoped-specs", base_url=store.website, adapter="jsonld"
+    )
+    suffix = """
+        <main><h1>Phone one</h1><section class="specifications"><dl>
+          <dt>RAM</dt><dd>8 GB</dd>
+          <dt>network</dt><dd>5g</dd>
+          <dt>package</dt><dd>standard</dd>
+          <dt>registration</dt><dd>registered</dd>
+          <dt>sim_configuration</dt><dd>dual_physical</dd>
+        </dl></section></main>
+    """
+    records, errors = parse(sku("one"), defaults={"category": "phone"}, suffix=suffix)
+    assert not errors
+    variant = ingest_record(source, records[0])[0]
+    exact = strict_identity("phone", variant.brand, variant.model, variant.attributes)
+    assert exact.eligible, (exact.missing, exact.errors)
+    assert variant.offers.get().registration == "registered"
+    linked = evidence_snapshot_for_variant(variant)
+    assert linked["status"] == "linked"
+    assert not selected_scope_gaps(variant, linked["item"])
+
+
 def test_default_page_id_does_not_collide_for_multiple_top_level_products():
     records, errors = parse(
         [sku("one"), sku("two", 256)], defaults={**DEFAULTS, "external_id": "configured-page"}

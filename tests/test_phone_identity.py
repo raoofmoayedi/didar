@@ -165,7 +165,7 @@ def test_numeric_merchant_mpn_is_replaced_with_explicit_model_not_published_with
     assert variant["model"] == "galaxy a57"
     assert variant["brand"] == "samsung"
     assert variant["attributes"] == {"storage_gb": 256, "ram_gb": 8}
-    assert record["_parser_version"] == "phone-jsonld-4"
+    assert record["_parser_version"] == "phone-jsonld-5"
     assert variant["price"] == "123000000" and variant["currency"] == "IRR"
     assert variant["registration"] is None
 
@@ -319,3 +319,11 @@ def test_new_condition_and_unknown_registration_are_not_guessed_from_title():
     record = parse_product("گوشی موبایل مدل Alpha ظرفیت 128 گیگابایت")
     assert record["variants"][0]["condition"] == "https://schema.org/NewCondition"
     assert record["variants"][0]["registration"] is None
+
+
+def test_explicit_phone_service_terms_are_not_part_of_model():
+    result = phone_title_identity(
+        "گوشی موبایل مدل Alpha Not Active بدون رجیستری ظرفیت 128 گیگابایت"
+    )
+    assert result["model"] == "alpha"
+    assert result["storage_gb"] == 128

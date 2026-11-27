@@ -11,8 +11,22 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from catalog.profiles import EXACT_FIELDS, normalize_text
+
 from .http import CrawlError, SafeHTTPClient, validate_source_url
-from .identity_evidence import PUBLIC_IDENTITY_SCOPE, schema_claims, title_claims
+from .identity_evidence import (
+    PUBLIC_IDENTITY_SCOPE,
+    SCHEMA_FIELDS,
+    description_claims,
+    schema_claims,
+    title_claims,
+)
+from .public_product_evidence import (
+    bounded_property_rows,
+    schema_description,
+    selected_entity,
+    selected_html_evidence,
+)
 
 
 class BaseStoreCrawler(ABC):
@@ -60,7 +74,7 @@ class JSONLDCrawler(BaseStoreCrawler):
     known metadata with config.defaults or per-URL overrides.
     """
 
-    parser_version = "jsonld-2"
+    parser_version = "jsonld-3"
 
     def fetched_entries(self, entries, client, url_guard):
         """Bounded prefetch; parsing and all database writes remain sequential."""
@@ -253,8 +267,9 @@ class JSONLDCrawler(BaseStoreCrawler):
             value = str(value)
             return value if len(value) <= 190 else value[:120] + "~" + digest(value)
 
+        soup = BeautifulSoup(html, "html.parser")
         nodes = []
-        for number, script in enumerate(BeautifulSoup(html, "html.parser").find_all("script"), 1):
+        for number, script in enumerate(soup.find_all("script"), 1):
             if (
                 str(script.get("type", "")).lower().split(";", 1)[0].strip()
                 != "application/ld+json"
@@ -287,6 +302,8 @@ class JSONLDCrawler(BaseStoreCrawler):
 
         index = {}
         conflicting_ids = set()
+        description_conflicts = set()
+        identity_fields = set(SCHEMA_FIELDS) | set().union(*EXACT_FIELDS.values())
         for node in nodes:
             key = iri(node.get("@id"))
             if not key:
@@ -302,6 +319,13 @@ class JSONLDCrawler(BaseStoreCrawler):
                 "priceCurrency",
                 "itemCondition",
                 "color",
+                "name",
+                "value",
+                "@value",
+                "unitText",
+                "unitCode",
+                "propertyID",
+                *identity_fields,
             )
             if any(
                 field in previous and field in node and previous[field] != node[field]
@@ -314,6 +338,12 @@ class JSONLDCrawler(BaseStoreCrawler):
                         variant_id=key,
                     )
                 conflicting_ids.add(key)
+            if (
+                "description" in previous
+                and "description" in node
+                and previous["description"] != node["description"]
+            ):
+                description_conflicts.add(key)
             merged = {**previous, **node}
             for field in ("hasVariant", "offers", "additionalProperty"):
                 if field in previous and field in node and previous[field] != node[field]:
@@ -346,31 +376,88 @@ class JSONLDCrawler(BaseStoreCrawler):
                 value = value.get("name", value.get("value", value.get("@value", "")))
             return identifier(value)
 
-        def properties(node):
-            attrs = {}
-            for raw in _list(node.get("additionalProperty")):
+        def property_value(raw, container=None):
+            value = deref(raw)
+            unit_container = container or {}
+            unit_sources = [unit_container]
+            if isinstance(value, dict) and ("value" in value or "@value" in value):
+                unit_sources.append(value)
+                unit_container = {**unit_container, **value}
+                value = value.get("value", value.get("@value"))
+            unit = unit_container.get("unitText") or unit_container.get("unitCode")
+            # UNECE Recommendation 20 supplies explicit gigabyte/terabyte codes.
+            known_units = {
+                "e34": "gb",
+                "gb": "gb",
+                "gigabyte": "gb",
+                "gigabytes": "gb",
+                "گیگابایت": "gb",
+                "e35": "tb",
+                "tb": "tb",
+                "terabyte": "tb",
+                "terabytes": "tb",
+                "ترابایت": "tb",
+                "mb": "mb",
+                "megabyte": "mb",
+                "megabytes": "mb",
+                "مگابایت": "mb",
+            }
+            observed_units = {
+                known_units[normalize_text(observed)]
+                for source in unit_sources
+                for observed in (source.get("unitText"), source.get("unitCode"))
+                if normalize_text(observed) in known_units
+            }
+            if len(observed_units) > 1:
+                raise CrawlError("Conflicting units in JSON-LD property")
+            if unit:
+                unit = {"e34": "GB", "e35": "TB"}.get(normalize_text(unit), unit)
+            if unit and type(value) in (str, int, float):
+                return f"{value} {unit}"
+            return value
+
+        def selected_schema(node):
+            return {
+                **node,
+                **{key: property_value(node[key]) for key in identity_fields if key in node},
+            }
+
+        def property_rows(node, scope):
+            rows = []
+            for number, raw in enumerate(_list(node.get("additionalProperty"))):
                 prop = deref(raw)
                 if not isinstance(prop, dict):
                     raise CrawlError("Invalid additionalProperty")
                 name = text_value(prop.get("name") or prop.get("propertyID"))
                 if not name or prop.get("value") is None:
                     continue
-                key = mapping.get(name, name)
-                value = prop["value"]
-                if key in attrs and attrs[key] != value:
-                    raise CrawlError(f"Conflicting additionalProperty: {key}")
-                attrs[key] = value
+                rows.append(
+                    {
+                        "label": mapping.get(name, name),
+                        "raw_label": name,
+                        "value": property_value(prop["value"], prop),
+                        "source": f"{scope}.additionalProperty[{number}]",
+                    }
+                )
             for schema_key, attribute in mapping.items():
                 if node.get(schema_key) is not None:
-                    attrs[attribute] = node[schema_key]
-            for key, raw in list(attrs.items()):
-                value = deref(raw)
-                if isinstance(value, dict) and ("value" in value or "@value" in value):
-                    unit = value.get("unitText") or value.get("unitCode")
-                    scalar = value.get("value", value.get("@value"))
-                    attrs[key] = f"{scalar} {unit}" if unit and scalar is not None else scalar
-                else:
-                    attrs[key] = value
+                    rows.append(
+                        {
+                            "label": attribute,
+                            "raw_label": schema_key,
+                            "value": property_value(node[schema_key]),
+                            "source": f"{scope}.{schema_key}",
+                        }
+                    )
+            return rows
+
+        def properties(node):
+            attrs = {}
+            for row in property_rows(node, "schema.product"):
+                key, value = row["label"], row["value"]
+                if key in attrs and attrs[key] != value and ".additionalProperty[" in row["source"]:
+                    raise CrawlError(f"Conflicting additionalProperty: {key}")
+                attrs[key] = value
             return attrs
 
         def metadata(node, parent):
@@ -571,7 +658,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                     "variants": [],
                     "_jsonld": product,
                     "_model_evidence": meta["_model_evidence"],
-                    "_parser_version": "jsonld-2",
+                    "_parser_version": JSONLDCrawler.parser_version,
                     "_identity_source_scope": PUBLIC_IDENTITY_SCOPE,
                 }
                 leaf_nodes = list(leaves(product, initial, set(), product_id))
@@ -610,14 +697,61 @@ class JSONLDCrawler(BaseStoreCrawler):
                     if child_id in ambiguous_children:
                         continue
                     try:
+                        product_rows = bounded_property_rows(property_rows(child, "schema.product"))
+                        selected_text = []
+                        unresolved = False
+                        # Visible page specifications/description belong to the
+                        # direct product only; a ProductGroup or multiple schema
+                        # products cannot establish which offered SKU they describe.
+                        if (
+                            len(products) == len(leaf_nodes) == 1
+                            and node_key(child) == node_key(product)
+                            and not has_type(child, "ProductGroup")
+                        ):
+                            html_rows, html_text, unresolved = selected_html_evidence(
+                                soup,
+                                sku=identifier(child.get("sku")),
+                                title=text_value(child.get("name")),
+                            )
+                            for row in html_rows:
+                                row["raw_label"] = row["label"]
+                                row["label"] = mapping.get(row["label"], row["label"])
+                            product_rows = bounded_property_rows(product_rows + html_rows)
+                            if not unresolved:
+                                selected_text = (
+                                    []
+                                    if iri(child.get("@id")) in description_conflicts
+                                    else schema_description(child.get("description"))
+                                ) + html_text
+                        entity = selected_entity(
+                            text_value(child.get("brand")),
+                            text_value(child.get("model")),
+                            text_value(child.get("name")),
+                            product_rows,
+                        )
+                        if unresolved:
+                            entity["unresolved_options"] = True
+                        if entity["brand"]:
+                            child_meta["brand"] = entity["brand"]
+                        if entity["model"]:
+                            child_meta["model"] = entity["model"]
+                            if not text_value(child.get("model")):
+                                child_meta["_model_evidence"] = {
+                                    "kind": "selected_property",
+                                    "value": entity["model"],
+                                    "source": entity["model_source"],
+                                }
+                        if len(leaf_nodes) == 1 and node_key(child) == node_key(product):
+                            for key in ("brand", "model", "_model_evidence"):
+                                record[key] = child_meta[key]
                         product_facts = (
                             []
                             if has_type(child, "ProductGroup")
                             else schema_claims(
-                                child,
+                                selected_schema(child),
                                 "schema.product",
                                 category=child_meta["category"],
-                                properties=properties(child),
+                                properties=product_rows,
                             )
                             + title_claims(
                                 child_meta["category"],
@@ -625,6 +759,10 @@ class JSONLDCrawler(BaseStoreCrawler):
                                 "schema.product.name",
                             )
                         )
+                        for excerpt in selected_text:
+                            product_facts += description_claims(
+                                child_meta["category"], excerpt["text"], excerpt["source"]
+                            )
                         expanded = []
                         for raw_offer in _list(child.get("offers")):
                             try:
@@ -747,24 +885,27 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     or defaults.get("currency"),
                                     "price_kind": kind,
                                 }
+                                offer_rows = bounded_property_rows(
+                                    property_rows(offer, "schema.offer")
+                                )
                                 selected_facts = product_facts + (
                                     []
                                     if has_type(child, "ProductGroup")
                                     else schema_claims(
-                                        offer,
+                                        selected_schema(offer),
                                         "schema.offer",
                                         category=child_meta["category"],
+                                        properties=offer_rows,
                                     )
                                 )
                                 if selected_facts:
                                     variant["_selected_identity"] = selected_facts
                                 if not has_type(child, "ProductGroup"):
-                                    variant["_selected_entity"] = {
-                                        "brand": text_value(child.get("brand")),
-                                        "model": text_value(child.get("model")),
-                                        "title": text_value(child.get("name")),
-                                        "source": "schema.product",
-                                    }
+                                    variant["_selected_entity"] = entity
+                                    if product_rows or offer_rows:
+                                        variant["_selected_properties"] = product_rows + offer_rows
+                                    if selected_text:
+                                        variant["_selected_text"] = selected_text
                                 if variant_id in variants and variants[variant_id] != variant:
                                     if variant_id not in ambiguous_offers:
                                         problem(

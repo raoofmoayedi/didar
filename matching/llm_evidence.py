@@ -1,6 +1,7 @@
 """Limit LLM extraction to explicit claims in one observation-linked variant."""
 
 import json
+import re
 
 from catalog.exact_identity import strict_identity
 from catalog.profiles import (
@@ -15,7 +16,8 @@ from catalog.profiles import (
     normalize_gtin,
     normalize_text,
 )
-from ingestion.identity_evidence import PROPERTY_LABELS
+from ingestion.digital_evidence import digital_text_claims, digital_typed_fields
+from ingestion.identity_evidence import PROPERTY_LABELS, description_claims, property_claims
 from ingestion.property_evidence import extract_property_attributes
 from ingestion.retailer_claims import explicit_package
 from ingestion.retailers import ATTRIBUTE_LABELS
@@ -33,7 +35,7 @@ EXACT_VALUE_CHOICES = {
         "dual_esim",
         "esim_only",
     },
-    "disk_type": {"ssd", "hdd", "ssd+hdd"},
+    "disk_type": {"ssd", "hdd", "ssd+hdd", "sshd"},
 }
 
 
@@ -94,6 +96,17 @@ def _rows(scopes, fields):
                     "value": row["value"],
                 }
                 for index, row in enumerate(properties)
+                if isinstance(row, dict) and "label" in row and "value" in row
+            )
+        selected_properties = item.get("_selected_properties")
+        if isinstance(selected_properties, list):
+            rows.extend(
+                {
+                    "source": _pointer(prefix, "_selected_properties", index, "value"),
+                    "label": row["label"],
+                    "value": row["value"],
+                }
+                for index, row in enumerate(selected_properties)
                 if isinstance(row, dict) and "label" in row and "value" in row
             )
     return rows
@@ -185,6 +198,125 @@ def _valid_exact_claim(variant, field, value, baseline):
     return normalized_value == value and set(proposed.errors) <= set(baseline.errors)
 
 
+_UNCERTAIN_TEXT = re.compile(
+    r"(?<!\w)(?:اگر|یا|در صورت|در صورتی|ممکن است|قابل انتخاب|بسته به|برخی نسخه ها|"
+    r"نسخه های دیگر|سایر مدل ها|نیست|نباشد|مقایسه با|if|or|may|might|optional|"
+    r"depending on|other models|other versions|available in|choose|cannot|should|must)(?!\w)"
+)
+_PRODUCT_REFERENCE = re.compile(
+    r"^(?:this (?:product|device|phone|tablet|laptop|item)|این (?:محصول|دستگاه|گوشی|تبلت|لپ تاپ|مدل|کالا))\b"
+)
+
+
+def _selected_text_blocks(scopes):
+    """Only the linked item's explicitly scoped text may be sent to the model."""
+    prefix, item = scopes[0]
+    blocks, size = [], 0
+    raw_blocks = item.get("_selected_text")
+    if not isinstance(raw_blocks, list):
+        return blocks
+    for index, block in enumerate(raw_blocks[:8]):
+        if not isinstance(block, dict):
+            continue
+        raw, source = block.get("text"), block.get("source")
+        if not isinstance(raw, str) or not isinstance(source, str) or not source.strip():
+            continue
+        if not raw.strip() or len(source) > 300 or size + len(raw) > 12000:
+            continue
+        blocks.append(
+            {
+                "source_path": _pointer(prefix, "_selected_text", index, "text"),
+                "source": source,
+                "text": raw,
+            }
+        )
+        size += len(raw)
+    return blocks
+
+
+def _text_quotes(text):
+    # Require a complete observed sentence/line, so a quote cannot drop the
+    # negation, conditional or competing value from the original sentence.
+    return [
+        chunk.strip()
+        for chunk in re.split(r"[\r\n؛;]+|(?<=[.!؟?])\s+", text)
+        if 0 < len(chunk.strip()) <= 800
+    ]
+
+
+def _quoted_claims(category, quote, path, fields):
+    normalized = normalize_text(quote).rstrip(".!؟?")
+    if not normalized or _UNCERTAIN_TEXT.search(normalized):
+        return []
+    claims = description_claims(category, quote.rstrip(".!؟?"), path)
+    # Prose with an explicit named property and an asserted scalar value can
+    # support a review proposal, even if the crawler could not parse a table.
+    for field in fields:
+        for label in sorted(
+            {normalize_text(x) for x in [field, *_labels(field)]}, key=len, reverse=True
+        ):
+            if not label:
+                continue
+            match = re.fullmatch(
+                rf"{re.escape(label)}(?:\s+این\s+(?:محصول|دستگاه|گوشی|تبلت|لپ تاپ|کالا))?\s+(.+?)\s+(?:است|می باشد)",
+                normalized,
+            ) or re.fullmatch(
+                rf"(?:the\s+)?{re.escape(label)}(?:\s+of this (?:product|device|item))?\s+(?:is|equals)\s+(.+)",
+                normalized,
+            )
+            if match:
+                claims.extend(
+                    property_claims([{"label": label, "value": match[1]}], path, category=category)
+                )
+                break
+    # Selected-product declarative registry/activation/SIM statements are
+    # valid review evidence; arbitrary descriptions and comparisons abstain.
+    if _PRODUCT_REFERENCE.search(normalized):
+        claims.extend(digital_text_claims(category, quote, path))
+    return claims
+
+
+def _text_options(variant, blocks, requested, permitted):
+    """Independently verify meanings of exact selected-description quotations."""
+    category = variant.category.slug
+    fields = set(requested) - {"brand", "model"}
+    baseline = strict_identity(category, variant.brand, variant.model, variant.attributes)
+    possibilities = {}
+    values = {}
+    for claim in permitted.values():
+        values.setdefault(claim["field"], set()).add(json.dumps(claim["value"], sort_keys=True))
+    for block in blocks:
+        path = block["source_path"]
+        for quote in _text_quotes(block["text"]):
+            for observed in _quoted_claims(category, quote, path, fields):
+                field = observed["field"]
+                if field not in fields:
+                    continue
+                try:
+                    value = normalize_attributes(
+                        category,
+                        {
+                            field: observed.get("value", observed.get("raw")),
+                            "identity_contract": EXACT_CONTRACT,
+                        },
+                    ).get(field)
+                    if value is None or not _valid_exact_claim(variant, field, value, baseline):
+                        continue
+                except (ValueError, TypeError, KeyError):
+                    continue
+                values.setdefault(field, set()).add(json.dumps(value, sort_keys=True))
+                possibilities[(field, path, quote)] = {
+                    "field": field,
+                    "source_path": path,
+                    "quote": quote,
+                    "value": value,
+                }
+    disputed = {field for field, distinct in values.items() if len(distinct) > 1}
+    return {
+        key: claim for key, claim in possibilities.items() if claim["field"] not in disputed
+    }, disputed
+
+
 def _permitted_claims(variant, scopes, requested, *, exact_v2):
     rows = _rows(scopes, requested)
     selected_rows = _rows(scopes[:1], requested)
@@ -197,8 +329,42 @@ def _permitted_claims(variant, scopes, requested, *, exact_v2):
         else None
     )
     disputed = _disputed_fields(scopes)
+    category = variant.category.slug
+    typed_fields = digital_typed_fields(category) if exact_v2 else set()
+    typed_all = property_claims(rows, "snapshot", category=category) if typed_fields else []
+    typed_selected = (
+        property_claims(selected_rows, "snapshot", category=category) if typed_fields else []
+    )
     claims = {}
     for field in sorted(requested - disputed):
+        if field in typed_fields:
+            observations = [
+                claim
+                for claim in (typed_selected if field in strict_only else typed_all)
+                if claim["field"] == field
+            ]
+            values = {
+                json.dumps(claim.get("value", claim.get("raw")), sort_keys=True)
+                for claim in observations
+            }
+            if len(values) != 1:
+                continue
+            observed = observations[0]
+            value = observed.get("value", observed.get("raw"))
+            path, quote = observed["source"], _quote(observed["raw"])
+            if (
+                not quote.strip()
+                or len(quote) > 2000
+                or not _valid_exact_claim(variant, field, value, baseline)
+            ):
+                continue
+            claims[(field, path)] = {
+                "field": field,
+                "value": value,
+                "source_path": path,
+                "quote": quote,
+            }
+            continue
         attributes, fields = extract_property_attributes(
             variant.category.slug,
             selected_rows if exact_v2 and field in strict_only else rows,
@@ -285,7 +451,15 @@ def extraction_payload(variant, missing_fields=None):
     if not requested:
         return {}, {}, source
     scopes = _scopes(linked["snapshot"].raw_data, variant)
+    requested -= _disputed_fields(scopes)
     claims = _permitted_claims(variant, scopes, requested, exact_v2=exact_v2)
+    blocks = _selected_text_blocks(scopes) if exact_v2 else []
+    if blocks:
+        options, disputed = _text_options(variant, blocks, requested, claims)
+        requested -= disputed
+        claims = {key: value for key, value in claims.items() if value["field"] not in disputed}
+        paths = {claim["source_path"] for claim in options.values()}
+        blocks = [block for block in blocks if block["source_path"] in paths]
     payload = {
         "category": category,
         "variant_id": variant.pk,
@@ -295,10 +469,12 @@ def extraction_payload(variant, missing_fields=None):
         "missing_fields": sorted(requested),
         "permitted_evidence": list(claims.values()),
     }
+    if blocks:
+        payload["selected_text"] = blocks
     return payload, claims, source
 
 
-def validate_claims(result, permitted):
+def validate_claims(result, permitted, *, variant=None, selected_text=(), missing_fields=()):
     """Reject unsupported paths, quotes, types, conflicting values and extra fields."""
     if (
         not isinstance(result, dict)
@@ -308,13 +484,20 @@ def validate_claims(result, permitted):
         raise ValueError("LLM extraction requires a claims list.")
     claims = []
     seen = set()
+    options, disputed = (
+        _text_options(variant, selected_text, missing_fields, permitted)
+        if variant is not None and selected_text
+        else ({}, set())
+    )
     for claim in result["claims"]:
         if not isinstance(claim, dict) or set(claim) != {"field", "value", "source_path", "quote"}:
             raise ValueError("Invalid LLM extraction claim.")
         field, path = claim["field"], claim["source_path"]
         if not isinstance(field, str) or not isinstance(path, str) or field in seen:
             raise ValueError("Duplicate or invalid LLM extraction field.")
-        expected = permitted.get((field, path))
+        if field in disputed or not isinstance(claim["quote"], str):
+            raise ValueError("Conflicting or invalid selected source quotation.")
+        expected = permitted.get((field, path)) or options.get((field, path, claim["quote"]))
         if (
             expected is None
             or type(claim["value"]) is not type(expected["value"])
@@ -323,4 +506,11 @@ def validate_claims(result, permitted):
             raise ValueError("LLM extraction claim does not match verified source evidence.")
         claims.append(expected)
         seen.add(field)
+    if variant is not None and selected_text:
+        baseline = strict_identity(
+            variant.category.slug, variant.brand, variant.model, variant.attributes
+        )
+        projected = _project_identity(variant, {claim["field"]: claim["value"] for claim in claims})
+        if set(projected.errors) - set(baseline.errors):
+            raise ValueError("Selected evidence has incompatible identity claims.")
     return {"claims": claims}

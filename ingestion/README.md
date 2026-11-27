@@ -126,16 +126,18 @@ Set `Source.adapter` to `jsonld` and `base_url` to the actual merchant origin:
 
 Each URL can also be an object with `url`, `category`, `brand`, `model` and
 `attributes` overrides. The parser reads Product, ProductGroup, hasVariant,
-Offer and graph references. It does not guess technical identity from titles.
+Offer and graph references. Explicit typed claims in the selected product or offer title, properties and specification tables can contribute to identity. The category policy controls how labels and units are normalized.
 AggregateOffer range boundaries are not treated as confirmed offers. Stores
 without usable JSON-LD need a dedicated adapter, not fabricated fallback data.
 
-`jsonld-2` uses stable offer identifiers even for a currently single-offer SKU,
+`jsonld-3` preserves the stable offer identifiers introduced by `jsonld-2`, even for a currently single-offer SKU,
 and namespaces configured page IDs by intrinsic product identity. After a fully
 successful recrawl, superseded legacy `jsonld-1` variants from visited page URLs
 are retired; history and human decisions remain on the original versions.
 Partial runs, dry-run, unvisited pages and concurrently refreshed evidence do
 not authorize retirement. The run coverage records retired IDs.
+
+Selected product/offer `PropertyValue` rows and explicit units are retained as `_selected_properties`. For a confidently identified direct product, relevant specification tables and selected description excerpts can supply additional evidence. The dedicated digital and clothing adapters also retain selected-scope observations. Descriptions with explicit labelled specifications can be parsed automatically; unstructured sentences are available for optional LLM review. Manufacturer identifiers, registry status, package contents and clothing options require observations from the corresponding source record. Unknown or conflicting values remain unresolved. The typed selected-claim policy is recorded on new snapshots so historical evidence can still be reconstructed. A change to selected evidence at the same price creates a new observation link and requeues unresolved automatic review unless staff have deferred it.
 
 Explicit URLs or bounded discovery can supply product pages. Scheme, hostname and port must match the
 source origin, including redirects. All resolved addresses are checked and the

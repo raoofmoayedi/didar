@@ -6,8 +6,9 @@ from urllib.parse import unquote, urlsplit
 from catalog.profiles import normalize_attributes, normalize_brand, normalize_text
 
 from .crawlers import JSONLDCrawler
+from .digital_evidence import network_is_negated
 from .http import CrawlError
-from .retailer_claims import NEGATION, explicit_package
+from .retailer_claims import explicit_package
 
 
 def is_product_listing_url(url):
@@ -52,7 +53,7 @@ def phone_title_identity(title, brand="", *, preserve_conflicts=False):
     prefix_label = re.compile(rf"(?<!\w)(?:{'|'.join(labels.values())})\s*[:：]?\s*$")
 
     def prefix_pair(match):
-        if prefix_label.search(text[:match.start()]):
+        if prefix_label.search(text[: match.start()]):
             return match[0]
         return f"{match[2]} {match[1]} {match[4]} {match[3]}"
 
@@ -98,7 +99,9 @@ def phone_title_identity(title, brand="", *, preserve_conflicts=False):
         model = re.split(
             r"\s+(?:(?:تک|دو|سه|یک|2|two|dual|single)[\s-]*سیم\s*کارت|"
             r"(?:dual|single)[\s-]+sim|(?:با\s+)?(?:ظرفیت|حافظه|رم|storage|ram|rom)\b|"
-            r"به\s+همراه|همراه\s+با|باندل\b|bundle\b|بسته\s+استاندارد|standard\s+package)",
+            r"به\s+همراه|همراه\s+با|باندل\b|bundle\b|بسته\s+استاندارد|standard\s+package|"
+            r"رجیستر\s*(?:ن?شده)|(?:با|بدون)\s+رجیستری|(?:unregistered|registered|not\s+registered)\b|"
+            r"نات\s*اکتیو|اکتیو\s*(?:ن?شده)|not[- ]active|unactivated|پارت\s*نامبر|part\s+number|ریجن\b|region\b)",
             model,
             maxsplit=1,
         )[0]
@@ -127,7 +130,7 @@ def phone_title_identity(title, brand="", *, preserve_conflicts=False):
         if not preserve_conflicts:
             raise CrawlError("Conflicting phone title identity: network")
         result.setdefault("identity_conflicts", []).append("network")
-    elif networks and not NEGATION.search(text):
+    elif networks and not network_is_negated(text):
         result["network"] = networks.pop()
     package, _ = explicit_package({}, title, "")
     if package:
@@ -149,7 +152,7 @@ def title_offer_condition(title):
 
 
 class PhoneJSONLDCrawler(JSONLDCrawler):
-    parser_version = "phone-jsonld-4"
+    parser_version = "phone-jsonld-5"
 
     def records(self):
         from .merchants import robots_client
@@ -213,7 +216,7 @@ class PhoneJSONLDCrawler(JSONLDCrawler):
                     conflicts.add("package")
                 negative_network = bool(
                     re.search(r"(?<![\w.])[2345]g(?!\w)", normalize_text(title))
-                    and NEGATION.search(normalize_text(title))
+                    and network_is_negated(title)
                 )
                 if negative_network:
                     # The title parser deliberately withholds a negated claim;
@@ -248,6 +251,26 @@ class PhoneJSONLDCrawler(JSONLDCrawler):
                 condition = title_offer_condition(title)
                 if condition:
                     variant["condition"] = condition
+                selected_facts = list(variant.get("_selected_identity", []))
+                for key, value in title_identity.items():
+                    if key not in conflicts and attrs.get(key) == value:
+                        selected_facts.append(
+                            {
+                                "field": key,
+                                "value": value,
+                                "raw": title,
+                                "source": "phone.selected_title",
+                            }
+                        )
+                if selected_facts:
+                    variant["_selected_identity"] = selected_facts
+                if normalized_model and not model_conflict and variant.get("_selected_entity"):
+                    entity = dict(variant["_selected_entity"])
+                    entity.update(
+                        model=normalized_model,
+                        model_source="schema_model" if explicit_model else "title",
+                    )
+                    variant["_selected_entity"] = entity
                 variant.update(
                     category="phone",
                     attributes=attrs,

@@ -13,12 +13,19 @@ from bs4 import BeautifulSoup
 from catalog.profiles import PROFILES, normalize_attributes, normalize_brand, normalize_text
 
 from .crawlers import JSONLDCrawler
+from .digital_evidence import (
+    digital_property_claims,
+    digital_text_claims,
+    digital_typed_fields,
+    network_is_negated,
+    network_standard,
+    reconcile_digital_claims,
+)
 from .discovery import RobotsPolicy
 from .http import CrawlError, SafeHTTPClient
 from .identity_evidence import PUBLIC_IDENTITY_SCOPE, property_claims, schema_claims, title_claims
 from .property_evidence import extract_property_attributes
 from .retailer_claims import (
-    NEGATION,
     choose_farnaa_product,
     explicit_package,
     offer_conditions,
@@ -84,6 +91,22 @@ def clean(value):
         .replace("\\n", " ")
         .strip()
     )
+
+
+def _selected_description(variant, category, value, source):
+    """Retain text only from the selected offer or its unambiguous product."""
+    from .identity_evidence import description_claims
+
+    if not isinstance(value, str) or not value.strip() or len(value) > 12000:
+        return
+    # Preserve line boundaries for the labelled-value parser and exact quotes.
+    body = BeautifulSoup(value, "html.parser").get_text("\n", strip=True)
+    if not body or len(body) > 4000:
+        return
+    variant.setdefault("_selected_text", []).append({"source": source, "text": body})
+    claims = description_claims(category, body, source)
+    if claims:
+        variant.setdefault("_selected_identity", []).extend(claims)
 
 
 def image_url(base, value):
@@ -159,11 +182,13 @@ def technical_attributes(category, properties, raw_model, title, *, evidence=Non
         }
 
         def network_claim(value, *, specification=False):
+            if specification:
+                return network_standard(value) or "", network_is_negated(value)
             value = re.sub(r"(?<![\w.])4\.5g\b", "4g", value)
             values = set(re.findall(r"(?<![\w.])[2345]g\b", value))
             if not values:
                 return "", False
-            if re.search(NEGATION, value):
+            if network_is_negated(value):
                 return "", True
             if len(values) > 1 and not specification:
                 return "", True
@@ -246,18 +271,38 @@ def technical_attributes(category, properties, raw_model, title, *, evidence=Non
         if (no_sim and cellular_spec) or (wifi_model and (yes_sim or cellular_spec)):
             attrs.pop("connectivity", None)
             attrs.setdefault("identity_conflicts", []).append("connectivity")
-    if category == "audio":
-        connection = (
-            " ".join(
-                v for k, v in props.items() if any(x in k for x in ["نوع اتصال", "بلوتوث", "اتصال"])
-            )
-            + " "
-            + text
+    if category in {"audio", "tablet", "watch"}:
+        field = "connection" if category == "audio" else "connectivity"
+        claims = reconcile_digital_claims(
+            [
+                *digital_property_claims(category, rows, "properties"),
+                *digital_text_claims(category, title, "title"),
+                *digital_text_claims(category, raw_model, "model"),
+            ]
         )
-        if re.search(r"bluetooth|wireless|بی سیم|بلوتوث", connection, re.I):
-            attrs["connection"] = "bluetooth"
-        elif re.search(r"wired|سیمی", connection, re.I):
-            attrs["connection"] = "wired"
+        selected = [claim for claim in claims if claim["field"] == field]
+        observed = {claim["value"] for claim in selected}
+        if len(observed) == 1 and field not in attrs.get("identity_conflicts", []):
+            attrs[field] = next(iter(observed))
+        elif len(observed) > 1:
+            attrs.pop(field, None)
+            attrs.setdefault("identity_conflicts", []).append(field)
+        elif not observed:
+            attrs.pop(field, None)
+        if evidence is not None:
+            evidence[field] = {
+                "status": "conflict"
+                if field in attrs.get("identity_conflicts", [])
+                else "observed"
+                if field in attrs
+                else "missing",
+                "observations": [
+                    {"source": claim["source"], "raw": claim["raw"], "normalized": claim["value"]}
+                    for claim in selected
+                ],
+            }
+            if field in attrs:
+                evidence[field]["value"] = attrs[field]
     if category == "console":
         if re.search(r"digital|دیجیتال", text):
             attrs["edition"] = "digital"
@@ -404,6 +449,7 @@ class RetailerCrawler(JSONLDCrawler):
             claim
             for claim in property_claims(properties, "retailer.properties", category=category)
             if claim["field"] not in PROFILES[category]["identity"]
+            or claim["field"] in digital_typed_fields(category)
         ] + title_claims(category, title, "retailer.product_title")
         for key, field in fields.items():
             if field.get("status") != "observed" or key not in attributes:
@@ -448,7 +494,7 @@ class RetailerCrawler(JSONLDCrawler):
 
 class TechnolifeCrawler(RetailerCrawler):
     host = "www.technolife.com"
-    parser_version = "technolife-6"
+    parser_version = "technolife-7"
 
     @staticmethod
     def product_image(soup, info, url):
@@ -576,6 +622,12 @@ class TechnolifeCrawler(RetailerCrawler):
                 )
                 if selected:
                     variants[-1]["_selected_identity"] = selected
+                _selected_description(
+                    variants[-1],
+                    defaults["category"],
+                    offer.get("description"),
+                    "technolife.seller_item.description",
+                )
                 if len(photos) == 1:
                     photo = next(iter(photos))
                     variants[-1]["image_url"] = photo
@@ -608,6 +660,19 @@ class TechnolifeCrawler(RetailerCrawler):
                     *variant.get("_selected_identity", []),
                     *product_facts,
                 ]
+        if len(variants) == 1 and variants[0]["external_id"] != "unavailable":
+            _selected_description(
+                variants[0],
+                defaults["category"],
+                info.get("description"),
+                "technolife.product_info.description",
+            )
+            _selected_description(
+                variants[0],
+                defaults["category"],
+                schema.get("description"),
+                "technolife.product_schema.description",
+            )
         offer_conditions(variants, schema, info["title"])
         yield self.record(
             url=urljoin(url, "/product-" + str(info["code"]).removeprefix("TLP-") + "/"),
@@ -632,7 +697,7 @@ class TechnolifeCrawler(RetailerCrawler):
 
 class FarnaaCrawler(RetailerCrawler):
     host = "farnaa.com"
-    parser_version = "farnaa-5"
+    parser_version = "farnaa-6"
 
     def parse_html(self, html, url, defaults=None, mapping=None):
         defaults = defaults or {}
@@ -710,6 +775,12 @@ class FarnaaCrawler(RetailerCrawler):
             selected = schema_claims(offer, "farnaa.variant", category=defaults["category"])
             if selected:
                 variant["_selected_identity"] = selected
+            _selected_description(
+                variant,
+                defaults["category"],
+                offer.get("description") or offer.get("Description"),
+                "farnaa.variant.description",
+            )
             option_id = str(offer.get("ProductOptionId", ""))
             photo = color_images.get(option_id)
             if photo and variant["color"]:
@@ -739,6 +810,13 @@ class FarnaaCrawler(RetailerCrawler):
                     *variant.get("_selected_identity", []),
                     *product_facts,
                 ]
+        if len(variants) == 1 and variants[0]["external_id"] != "unavailable":
+            _selected_description(
+                variants[0],
+                defaults["category"],
+                product.get("description"),
+                "farnaa.product_schema.description",
+            )
         offer_conditions(variants, product, product["name"])
         identifier = re.search(r"/product/(\d+)/", url)
         if identifier is None:

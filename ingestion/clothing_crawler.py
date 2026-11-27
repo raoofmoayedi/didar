@@ -6,11 +6,17 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from catalog.profiles import normalize_text
+from catalog.profiles import UNKNOWN, normalize_brand, normalize_text
 
 from .crawlers import JSONLDCrawler
 from .http import CrawlError
-from .identity_evidence import PUBLIC_IDENTITY_SCOPE, property_claims, schema_claims, selected_claim
+from .identity_evidence import (
+    PUBLIC_IDENTITY_SCOPE,
+    description_claims,
+    schema_claims,
+    selected_claim,
+    title_claims,
+)
 from .money import DIGITS, RecordError, normalize_currency, parse_money
 from .retailer_claims import _product_nodes
 from .retailers import image_url
@@ -32,6 +38,10 @@ ATTRIBUTES = {
     "article_number",
     "style_code",
     "pack_count",
+    "part_number",
+    "gtin",
+    "package_signature",
+    "measurements",
 }
 PROPERTY_MAP = {
     "size": "size",
@@ -55,13 +65,67 @@ PROPERTY_MAP = {
     "جنسیت": "gender",
     "package": "package",
     "نوع بسته بندی": "package",
+    "محتویات بسته": "package_signature",
+    "package contents": "package_signature",
     "pack_count": "pack_count",
     "تعداد در بسته": "pack_count",
     "article number": "article_number",
     "کد مدل سازنده": "article_number",
     "style code": "style_code",
     "کد طرح سازنده": "style_code",
+    "article_number": "article_number",
+    "کد محصول سازنده": "article_number",
+    "کد کالا سازنده": "article_number",
+    "شماره طرح سازنده": "article_number",
+    "style_code": "style_code",
+    "شماره طرح": "style_code",
+    "color": "colorway",
+    "colorway": "colorway",
+    "رنگ": "colorway",
+    "type of garment": "garment_type",
+    "gender": "gender",
+    "fit": "fit",
+    "pack count": "pack_count",
+    "pack size": "pack_count",
+    "تعداد در بسته بندی": "pack_count",
+    "تعداد در پک": "pack_count",
+    "brand": "brand",
+    "برند": "brand",
+    "نام تجاری": "brand",
+    "model": "model",
+    "مدل": "model",
+    "مدل سازنده": "model",
+    "manufacturer part number": "part_number",
+    "mpn": "part_number",
+    "پارت نامبر": "part_number",
+    "gtin": "gtin",
+    "ean": "gtin",
+    "upc": "gtin",
+    "measurements": "measurements",
+    "اندازه های لباس": "measurements",
 }
+
+# Woo's parent Product describes the style. GTIN, MPN and fit measurements
+# may identify one specific SKU and are therefore excluded from parent claims.
+STYLE_FIELDS = {
+    "garment_type",
+    "gender",
+    "material",
+    "fit",
+    "pattern",
+    "style",
+    "article_number",
+    "style_code",
+    "age_group",
+    "age_range",
+    "pack_count",
+    "package",
+    "package_signature",
+    "size_system",
+    "colorway",
+}
+SIZE_FIELDS = {"size", "size_system", "size_range", "measurements"}
+SKU_FIELDS = SIZE_FIELDS | {"colorway", "gtin", "part_number", "pack_count"}
 
 
 def _attributes(values):
@@ -105,6 +169,164 @@ def _title_attributes(title, attributes):
     if len(genders) == 1:
         result["gender"] = genders[0]
     return result
+
+
+def _property_field(label):
+    normalized = normalize_text(label)
+    return PROPERTY_MAP.get(normalized) or (
+        normalized if normalized in ATTRIBUTES | {"brand", "model"} else None
+    )
+
+
+def _scalar_property(field, value):
+    if isinstance(value, dict):
+        unit = value.get("unitText")
+        value = value.get("value", value.get("@value"))
+        if unit and isinstance(value, (str, int, float)):
+            value = f"{value} {unit}"
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return None
+    text = normalize_text(value)
+    if text in UNKNOWN or text in {
+        "-",
+        "—",
+        "متنوع",
+        "انتخاب کنید",
+        "*",
+        "any",
+        "all",
+        "all sizes",
+        "all colors",
+        "هر سایز",
+        "هر رنگ",
+        "همه سایزها",
+        "همه سایز ها",
+        "همه رنگ ها",
+        "تمام سایزها",
+        "متغیر",
+        "تصادفی",
+    }:
+        return None
+    # Composition/material may legitimately contain several fibres. For
+    # option-valued identity fields a list of choices is not a selected value.
+    if field in {"brand", "model"} and text in {
+        "unbranded",
+        "no brand",
+        "generic",
+        "بدون برند",
+        "متفرقه",
+    }:
+        return None
+    if field not in {"material", "measurements", "package_signature"} and re.search(
+        r"[,،;؛|\n]", str(value)
+    ):
+        return None
+    if field in {"colorway", "size", "size_system"} and "/" in text:
+        return None
+    return value
+
+
+def _style_properties(root, product):
+    """Explicit values on the primary style, excluding recommendation tables."""
+    rows = []
+    for row in root.select(
+        ".woocommerce-product-attributes-item, .woocommerce-product-attributes tr"
+    ):
+        if row.find_parent(class_=re.compile(r"^(related|upsells|cross-sells)$")):
+            continue
+        label, cell = row.select_one("th"), row.select_one("td")
+        if not label or not cell:
+            continue
+        name = label.get_text(" ", strip=True)
+        field = _property_field(name)
+        if not field or (field != "material" and len(cell.select("a")) > 1):
+            continue
+        value = _scalar_property(field, cell.get_text(" ", strip=True))
+        if value is not None:
+            rows.append(
+                {"label": field, "value": value, "source": f"woocommerce.product_properties.{name}"}
+            )
+    additional = product.get("additionalProperty", [])
+    if isinstance(additional, dict):
+        additional = [additional]
+    for index, property_ in enumerate(additional if isinstance(additional, list) else []):
+        if not isinstance(property_, dict):
+            continue
+        name = property_.get("name") or property_.get("propertyID")
+        field = _property_field(name)
+        if not field:
+            continue
+        value = _scalar_property(field, property_.get("value"))
+        if value is not None:
+            rows.append(
+                {
+                    "label": field,
+                    "value": value,
+                    "source": f"woocommerce.product_schema.additionalProperty.{index}.{name}",
+                }
+            )
+    return rows
+
+
+def _entity_value(field, schema_value, properties):
+    if isinstance(schema_value, dict):
+        schema_value = schema_value.get("name") or schema_value.get("value")
+    observed = [
+        value
+        for value in [schema_value, *[row["value"] for row in properties if row["label"] == field]]
+        if _scalar_property(field, value) is not None
+    ]
+    normalizer = normalize_brand if field == "brand" else normalize_text
+    conflict = len({normalizer(value) for value in observed}) > 1
+    return (str(observed[0]) if observed and not conflict else ""), conflict
+
+
+def _qualified_size(raw, source):
+    """A named size system is observable when printed as part of the size."""
+    text = normalize_text(raw).replace("٫", ".")
+    systems = {
+        "eu": "eu",
+        "uk": "uk",
+        "us": "us",
+        "اروپایی": "eu",
+        "انگلیسی": "uk",
+        "امریکایی": "us",
+        "آمریکایی": "us",
+    }
+    names = "|".join(systems)
+    match = re.fullmatch(rf"(?:سایز\s+)?({names})\s*(?:size\s+)?[- ]?\s*(\d+(?:\.\d+)?)", text)
+    if match:
+        system, size = match.groups()
+    else:
+        match = re.fullmatch(rf"(\d+(?:\.\d+)?)\s*({names})", text)
+        if not match:
+            return raw, []
+        size, system = match.groups()
+    return size, [
+        {**selected_claim("size", raw, source), "value": size},
+        {**selected_claim("size_system", raw, source), "value": systems[system]},
+    ]
+
+
+def _description_text(row, variant_id):
+    description = row.get("variation_description")
+    if not isinstance(description, str) or not description.strip() or len(description) > 16000:
+        return []
+    soup = BeautifulSoup(description, "html.parser")
+    for node in soup.select("script, style, noscript, template"):
+        node.decompose()
+    for node in soup.select("br"):
+        node.replace_with("\n")
+    for node in soup.select("p, li, div, h2, h3, h4"):
+        node.append("\n")
+    text = "\n".join(
+        line.strip() for line in soup.get_text(" ").splitlines() if line.strip()
+    ).strip()
+    return (
+        [{"source": f"woocommerce.variation.{variant_id}.variation_description", "text": text}]
+        if 0 < len(text) <= 4000
+        else []
+    )
 
 
 def _same_page(left, right):
@@ -158,15 +380,22 @@ def _display_amount(markup, currency):
 
 
 def _option_labels(form):
-    return {
-        select["name"]: {
-            option["value"]: option.get_text(" ", strip=True)
-            for option in select.select("option[value]")
-            if option["value"]
-        }
-        for select in form.select("select[name]")
-        if select["name"].startswith("attribute_")
-    }
+    labels = {}
+    for select in form.select("select[name]"):
+        name = select["name"]
+        if not name.startswith("attribute_"):
+            continue
+        options = labels.setdefault(name, {})
+        for option in select.select("option[value]"):
+            value = option["value"]
+            if not value:
+                continue
+            label = option.get_text(" ", strip=True)
+            if value in options and options[value] != label:
+                options[value] = ""  # Conflicting display labels are unresolved.
+            else:
+                options[value] = label
+    return labels
 
 
 def _primary_prices(root):
@@ -194,9 +423,10 @@ def _product_photo(url, value):
 def _dimension(key):
     name = normalize_text(unquote(key).removeprefix("attribute_").removeprefix("pa_"))
     return {
-        "color": "color",
-        "colors": "color",
-        "رنگ": "color",
+        "color": "colorway",
+        "colors": "colorway",
+        "رنگ": "colorway",
+        "colorway": "colorway",
         "size": "size",
         "sizes": "size",
         "سایز": "size",
@@ -212,19 +442,67 @@ def _dimension(key):
         "طرح": "pattern",
         "pack_count": "pack_count",
         "تعداد در بسته": "pack_count",
-    }.get(name)
+        "age_group": "age_group",
+        "گروه سنی": "age_group",
+        "article_number": "article_number",
+        "style_code": "style_code",
+    }.get(name) or _property_field(name)
+
+
+def _selected_options(row, labels, variant_id):
+    """Resolve exactly what this variation selects; wildcard rows remain incomplete."""
+    selected, claims, unresolved = {}, [], []
+    conflicts = set()
+    for key in sorted(set(labels) | set(row)):
+        value = row.get(key)
+        dimension = _dimension(key)
+        display = labels.get(key, {}).get(str(value), "") if value else ""
+        if not dimension or dimension not in ATTRIBUTES or not _scalar_property(dimension, display):
+            unresolved.append(key)
+            continue
+        source = f"woocommerce.variation.{variant_id}.attributes.{key}"
+        if dimension == "size":
+            option, facts = _qualified_size(display, source)
+        else:
+            option, facts = display, []
+        claims.extend(facts or [selected_claim(dimension, display, source)])
+        if dimension in selected and normalize_text(selected[dimension]) != normalize_text(option):
+            conflicts.add(dimension)
+            unresolved.append(key)
+        else:
+            selected[dimension] = option
+    for dimension in conflicts:
+        selected.pop(dimension, None)
+    return selected, claims, unresolved
+
+
+def _size_claims(claims):
+    normalized = []
+    for claim in claims:
+        if claim["field"] == "size":
+            _, facts = _qualified_size(claim["raw"], claim["source"])
+            if facts:
+                normalized.extend(facts)
+                continue
+        normalized.append(claim)
+    return normalized
+
+
+def _consistent_fact(claims, field):
+    values = [claim.get("value", claim["raw"]) for claim in claims if claim["field"] == field]
+    return values[0] if values and len({normalize_text(value) for value in values}) == 1 else ""
 
 
 def _discard_size_claims(variant):
     variant["_selected_identity"] = [
         claim
         for claim in variant.get("_selected_identity", [])
-        if claim.get("field") not in {"size", "size_system", "size_range", "measurements"}
+        if claim.get("field") not in SIZE_FIELDS
     ]
 
 
 class ClothingCrawler(JSONLDCrawler):
-    parser_version = "clothing-1"
+    parser_version = "clothing-2"
 
     def records(self):
         from .merchants import robots_client
@@ -270,7 +548,8 @@ class ClothingCrawler(JSONLDCrawler):
         if grouped:
             # A group may advertise a size/color chosen in its default display.
             # Only a selected leaf/offer can supply those facts.
-            record["attributes"].pop("size", None)
+            for field in SKU_FIELDS:
+                record["attributes"].pop(field, None)
         for variant in record["variants"]:
             variant["image_url"] = _product_photo(url, variant.get("image_url"))
             variant["attributes"] = _title_attributes(
@@ -279,32 +558,37 @@ class ClothingCrawler(JSONLDCrawler):
             selected_title = variant.get("_selected_entity", {}).get("title")
             if selected_title:
                 variant.setdefault("_selected_identity", []).extend(
-                    selected_claim(key, value, "schema.product.name")
+                    {**selected_claim(key, selected_title, "schema.product.name"), "value": value}
                     for key, value in _title_attributes(selected_title, {}).items()
                 )
+            facts = _size_claims(variant.get("_selected_identity", []))
+            variant["_selected_identity"] = facts
             if grouped:
-                selected_fields = {
-                    claim["field"] for claim in variant.get("_selected_identity", [])
-                }
-                if "size" not in selected_fields:
-                    variant["attributes"].pop("size", None)
-                if "colorway" not in selected_fields:
-                    variant["color"] = ""
+                # Do not retain the parent's default size/color/identifiers.
+                for field in SKU_FIELDS:
+                    variant["attributes"].pop(field, None)
+                    selected = _consistent_fact(facts, field)
+                    if selected != "":
+                        variant["attributes"][field] = selected
+                variant["color"] = _consistent_fact(facts, "colorway")
+            elif selected_size := _consistent_fact(facts, "size"):
+                variant["attributes"]["size"] = selected_size
             if self.source.config.get("page_level_offers") is True:
                 status = (
                     str(variant.get("availability", "")).rsplit("/", 1)[-1].lower().replace("_", "")
                 )
                 if status in {"outofstock", "discontinued", "soldout"}:
                     variant["price"] = None
-                variant["attributes"].pop("size", None)
-                record["attributes"].pop("size", None)
+                for field in SKU_FIELDS:
+                    variant["attributes"].pop(field, None)
+                    record["attributes"].pop(field, None)
                 variant["color"] = ""
-                _discard_size_claims(variant)
                 variant["_selected_identity"] = [
                     claim
                     for claim in variant["_selected_identity"]
-                    if claim.get("field") != "colorway"
+                    if claim.get("field") not in SKU_FIELDS
                 ]
+                variant.pop("_selected_text", None)
                 variant["availability"] = "unknown"
                 variant["_offer_scope"] = "page_quote_only"
         roots = [root for root in soup.select("[id^='product-'].product") if root.select_one("h1")]
@@ -313,13 +597,13 @@ class ClothingCrawler(JSONLDCrawler):
             and len(record["variants"]) == 1
             and self.source.config.get("page_level_offers") is not True
         ):
-            self._simple_woocommerce(record, roots[0])
+            self._simple_woocommerce(record, roots[0], grouped=grouped)
         elif self.source.config.get("woocommerce_ui") is True:
             raise CrawlError("Missing unique primary WooCommerce purchase details")
         yield record
 
     @staticmethod
-    def _simple_woocommerce(record, root):
+    def _simple_woocommerce(record, root, *, grouped=False):
         """The displayed single-product cash price is authoritative for Woo shops."""
         number = re.fullmatch(r"product-(\d+)", root.get("id", ""))
         heading = root.select_one("h1.product_title, h1")
@@ -358,9 +642,18 @@ class ClothingCrawler(JSONLDCrawler):
             availability=stock,
         )
         # Woo product attribute tables may enumerate sizes without inventory.
-        record["attributes"].pop("size", None)
-        variant["attributes"].pop("size", None)
-        _discard_size_claims(variant)
+        # A direct selected Product or Offer size is meaningful even for one
+        # simple purchase control; do not erase that explicit observation.
+        explicit_size = any(
+            claim.get("field") == "size"
+            and str(claim.get("source", "")).startswith(("schema.product.", "schema.offer."))
+            for claim in variant.get("_selected_identity", [])
+        )
+        if grouped or not explicit_size:
+            for field in SIZE_FIELDS:
+                record["attributes"].pop(field, None)
+                variant["attributes"].pop(field, None)
+            _discard_size_claims(variant)
         record.update(external_id=number[1], title=variant["title"], _variants_complete=True)
 
     def _woocommerce(self, soup, form, url, defaults):
@@ -373,30 +666,12 @@ class ClothingCrawler(JSONLDCrawler):
             raise CrawlError("Missing primary clothing product heading")
         title = heading.get_text(" ", strip=True)
         product = _product_schema(soup, title, url)
-        brand = product.get("brand") or ""
-        if isinstance(brand, dict):
-            brand = brand.get("name", "")
-        if not isinstance(brand, str):
-            brand = ""
-        model = product.get("model") or ""
-        if not isinstance(model, str):
-            model = ""
+        product_properties = _style_properties(root, product)
+        brand, brand_conflict = _entity_value("brand", product.get("brand"), product_properties)
+        model, model_conflict = _entity_value("model", product.get("model"), product_properties)
         attributes = _title_attributes(title, _attributes(defaults.get("attributes", {})))
-        # Only labeled, single-valued descriptive properties are copied. A
-        # table of all offered sizes is never applied to individual variants.
-        product_properties = []
-        for row in root.select(".woocommerce-product-attributes-item"):
-            label = row.select_one("th")
-            value = row.select_one("td")
-            field = (
-                PROPERTY_MAP.get(normalize_text(label.get_text(" ", strip=True))) if label else None
-            )
-            if field and field != "size" and value:
-                attributes.setdefault(field, value.get_text(" ", strip=True))
-                product_properties.append(
-                    {"label": field, "value": value.get_text(" ", strip=True)}
-                )
-        attributes.pop("size", None)
+        for field in SKU_FIELDS:
+            attributes.pop(field, None)
         gallery = root.select_one(
             ".woocommerce-product-gallery__image:not(.woocommerce-product-gallery__image--placeholder) img, "
             ".woocommerce-product-gallery img.wp-post-image, img.wp-post-image"
@@ -414,58 +689,123 @@ class ClothingCrawler(JSONLDCrawler):
                 hero = hero.get("url", "")
         hero = _product_photo(url, hero)
         labels = _option_labels(form)
-        variable_fields = {_dimension(key) for key in labels}
-        variable_fields.discard(None)
-        for field in variable_fields:
-            attributes.pop("colorway" if field == "color" else field, None)
-        product_facts = [
-            claim
-            for claim in property_claims(
-                product_properties, "woocommerce.product_properties", category="clothing"
-            )
-            if claim["field"]
-            not in variable_fields | {"size", "measurements", "size_range", "colorway"}
-        ]
-        product_facts.extend(
-            selected_claim(key, value, "woocommerce.product_heading")
-            for key, value in _title_attributes(title, {}).items()
-            if key not in variable_fields
-        )
         raw = form.get("data-product_variations")
         try:
             state = json.loads(raw) if raw else None
         except (ValueError, TypeError) as error:
             raise CrawlError("Invalid public clothing variation state") from error
+        attribute_keys = set(labels)
+        if isinstance(state, list):
+            for row in state:
+                if not isinstance(row, dict) or not isinstance(row.get("attributes"), dict):
+                    raise CrawlError("Invalid clothing variation record")
+                attribute_keys.update(row["attributes"])
+        variable_fields = {_dimension(key) for key in attribute_keys}
+        variable_fields.discard(None)
+        shared_fields = STYLE_FIELDS - variable_fields
+        if variable_fields & {"pack_count", "package"}:
+            shared_fields -= {"package", "package_signature", "pack_count"}
+        if "age_group" in variable_fields:
+            shared_fields.discard("age_range")
+        for field in variable_fields:
+            attributes.pop(field, None)
+        product_facts = [
+            claim
+            for claim in schema_claims(
+                product,
+                "woocommerce.product_schema",
+                category="clothing",
+                properties=product_properties,
+            )
+            if claim["field"] in shared_fields
+            and _scalar_property(claim["field"], claim["raw"]) is not None
+        ]
+        product_facts.extend(
+            {**selected_claim(key, title, "woocommerce.product_heading"), "value": value}
+            for key, value in _title_attributes(title, {}).items()
+            if key in shared_fields
+        )
+        product_facts.extend(
+            claim
+            for claim in title_claims("clothing", title, "woocommerce.product_heading")
+            if claim["field"] in shared_fields
+        )
+        for field in shared_fields:
+            if observed := _consistent_fact(product_facts, field):
+                attributes.setdefault(field, observed)
+        # A declared manufacturer article/style code can identify the style
+        # when the retailer has no separate model value. Local SKUs cannot.
+        if not model_conflict:
+            model = (
+                model
+                or _consistent_fact(product_facts, "article_number")
+                or _consistent_fact(product_facts, "style_code")
+            )
         primary_prices = _primary_prices(root)
         currency = _currency(primary_prices)
         variants = []
         if isinstance(state, list) and state:
             seen = set()
             for row in state:
-                if not isinstance(row, dict) or not isinstance(row.get("attributes"), dict):
-                    raise CrawlError("Invalid clothing variation record")
                 variant_id = str(row.get("variation_id", ""))
                 if not re.fullmatch(r"\d+", variant_id) or variant_id in seen:
                     raise CrawlError("Missing or duplicate clothing variation identifier")
                 seen.add(variant_id)
-                choices = {
-                    dimension: labels.get(key, {}).get(str(value), "")
-                    for key, value in row["attributes"].items()
-                    if value and (dimension := _dimension(key))
-                }
-                color = choices.get("color", "")
-                size = choices.get("size", "")
-                selected_facts = schema_claims(row, "woocommerce.variation", category="clothing")
-                for dimension, selected in choices.items():
-                    if selected:
-                        selected_facts.append(
-                            selected_claim(
-                                "colorway" if dimension == "color" else dimension,
-                                selected,
-                                f"woocommerce.option.{dimension}",
-                            )
+                choices, option_facts, unresolved = _selected_options(
+                    row["attributes"], labels, variant_id
+                )
+                unresolved_fields = variable_fields - choices.keys()
+                selected_facts = _size_claims(
+                    [
+                        claim
+                        for claim in schema_claims(
+                            row, f"woocommerce.variation.{variant_id}", category="clothing"
                         )
+                        if claim["field"] not in unresolved_fields
+                        and (claim["field"] not in SIZE_FIELDS or "size" not in unresolved_fields)
+                    ]
+                )
+                selected_facts.extend(option_facts)
                 selected_facts.extend(product_facts)
+                if brand_conflict:
+                    unresolved.append("product_brand_conflict")
+                if model_conflict:
+                    unresolved.append("product_model_conflict")
+                row_brand, _ = _entity_value("brand", row.get("brand"), [])
+                row_model, _ = _entity_value("model", row.get("model"), [])
+                selected_brand = row_brand or brand
+                if (
+                    brand
+                    and selected_brand
+                    and normalize_brand(brand) != normalize_brand(selected_brand)
+                ):
+                    unresolved.append("brand_conflict")
+                selected_text = _description_text(row, variant_id) if not unresolved else []
+                for block in selected_text:
+                    selected_facts.extend(
+                        _size_claims(
+                            [
+                                claim
+                                for claim in description_claims(
+                                    "clothing", block["text"], block["source"]
+                                )
+                                if _scalar_property(claim["field"], claim["raw"]) is not None
+                            ]
+                        )
+                    )
+                selected_model = (
+                    row_model
+                    or model
+                    or _consistent_fact(selected_facts, "article_number")
+                    or _consistent_fact(selected_facts, "style_code")
+                    or _consistent_fact(selected_facts, "part_number")
+                )
+                color = _consistent_fact(selected_facts, "colorway")
+                size = _consistent_fact(selected_facts, "size")
+                if "colorway" in variable_fields and "colorway" not in choices:
+                    color = ""
+                if "size" in variable_fields and "size" not in choices:
+                    size = ""
                 stock = "unknown"
                 if row.get("is_in_stock") is False:
                     stock = "out_of_stock"
@@ -507,6 +847,8 @@ class ClothingCrawler(JSONLDCrawler):
                 variants.append(
                     {
                         "external_id": variant_id,
+                        "brand": selected_brand,
+                        "model": selected_model,
                         "attributes": {"size": size} if size else {},
                         "color": color,
                         "image_url": photo,
@@ -517,16 +859,13 @@ class ClothingCrawler(JSONLDCrawler):
                         "condition": product.get("itemCondition"),
                         "_option_evidence": row["attributes"],
                         "_selected_identity": selected_facts,
+                        "_selected_text": selected_text,
                         "_selected_entity": {
-                            "brand": brand,
-                            "model": model,
+                            "brand": selected_brand,
+                            "model": selected_model,
                             "title": title,
-                            "source": "woocommerce.product_schema",
-                            "unresolved_options": [
-                                key
-                                for key, value in row["attributes"].items()
-                                if value and _dimension(key) is None
-                            ],
+                            "source": f"woocommerce.variation.{variant_id}",
+                            "unresolved_options": unresolved,
                         },
                         "_image_evidence": {"source": "merchant_variation", "url": photo},
                         "_price_evidence": {
@@ -560,5 +899,9 @@ class ClothingCrawler(JSONLDCrawler):
             "_parser_version": self.parser_version,
             "_identity_source_scope": PUBLIC_IDENTITY_SCOPE,
             "_variants_complete": bool(isinstance(state, list) and state),
-            "_retailer_evidence": {"product_id": identifier, "option_labels": labels},
+            "_retailer_evidence": {
+                "product_id": identifier,
+                "option_labels": labels,
+                "product_properties": product_properties,
+            },
         }

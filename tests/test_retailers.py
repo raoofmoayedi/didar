@@ -887,3 +887,47 @@ def test_model_name_does_not_supply_unobserved_manufacturer_or_package_facts():
         assert "network_standard" not in result["attributes"]
         assert "package" not in result["attributes"]
         assert "manufacturer_reference" not in result["_retailer_evidence"]
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+def test_retailer_description_evidence_stays_with_selected_offer(multiple):
+    soup = BeautifulSoup(page("farnaa"), "html.parser")
+    script = soup.select_one('script[type="application/ld+json"]')
+    product = json.loads(script.string)
+    product["description"] = "<p>وضعیت رجیستری: رجیستر نشده</p>"
+    script.string.replace_with(json.dumps(product))
+    if multiple:
+        state_script = next(
+            item for item in soup.find_all("script") if "var variants" in (item.string or "")
+        )
+        offers, _ = json.JSONDecoder().raw_decode(
+            state_script.string.split("var variants = ", 1)[1]
+        )
+        offers[0]["description"] = "وضعیت رجیستری: رجیستر شده"
+        offers.append({**offers[0], "VariantId": 99111, "description": "توضیح عمومی"})
+        state_script.string.replace_with("var variants = " + json.dumps(offers) + ";")
+    source = SimpleNamespace(adapter="farnaa", base_url="https://farnaa.com", config={})
+    record = next(
+        FarnaaCrawler(source).parse_html(
+            str(soup), "https://farnaa.com/product/43540/mobile/a56", {"category": "phone"}
+        )
+    )
+    variants = record["variants"]
+    registrations = [
+        [
+            claim["value"]
+            for claim in variant.get("_selected_identity", [])
+            if claim["field"] == "registration"
+        ]
+        for variant in variants
+    ]
+    if multiple:
+        assert registrations == [["registered"], []]
+        assert all(
+            "product_schema.description" not in section["source"]
+            for variant in variants
+            for section in variant.get("_selected_text", [])
+        )
+    else:
+        assert registrations == [["unregistered"]]
+        assert variants[0]["_selected_text"][0]["text"] == "وضعیت رجیستری: رجیستر نشده"

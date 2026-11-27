@@ -3,7 +3,9 @@
 import re
 
 from catalog.profiles import (
+    ALIASES,
     EXACT_FIELDS,
+    LABELS,
     NUMERIC,
     PROFILES,
     UNKNOWN,
@@ -11,17 +13,108 @@ from catalog.profiles import (
     normalize_attributes,
     normalize_text,
 )
+from ingestion.digital_evidence import (
+    digital_property_claims,
+    digital_text_claims,
+    digital_typed_fields,
+    reconcile_digital_claims,
+)
 
 # Recognize only labelled properties. A local SKU, product URL or photograph is
 # never a manufacturer identifier or proof of a particular configuration.
 PUBLIC_IDENTITY_SCOPE = "public-selected-v2"
+SELECTED_CLAIM_POLICY = "typed-v3"
+
+_PACKAGE_ALIASES = {
+    "استاندارد": "standard",
+    "بسته استاندارد": "standard",
+    "بسته بندی استاندارد": "standard",
+    "standard package": "standard",
+    "standard retail package": "standard",
+    "فقط بدنه": "body",
+    "body only": "body",
+    "کیت": "kit",
+    "باندل": "bundle",
+}
 
 
 PROPERTY_LABELS = {
-    "storage_gb": ("حافظه داخلی", "ظرفیت حافظه داخلی", "ظرفیت حافظه"),
-    "ram_gb": ("حافظه رم", "حافظه ram", "ظرفیت رم"),
-    "network": ("شبکه ارتباطی", "شبکه اینترنت"),
-    "package": ("نوع بسته بندی", "بسته بندی", "نوع بسته"),
+    "storage_gb": (
+        "حافظه داخلی",
+        "ظرفیت حافظه داخلی",
+        "ظرفیت حافظه",
+        "internal storage",
+        "storage capacity",
+    ),
+    "ram_gb": (
+        "حافظه رم",
+        "حافظه ram",
+        "ظرفیت رم",
+        "ظرفیت حافظه رم",
+        "ظرفیت حافظه ram",
+        "ram capacity",
+    ),
+    "network": ("شبکه ارتباطی", "شبکه های ارتباطی", "شبکه اینترنت", "mobile network"),
+    "screen_inches": (
+        "اندازه صفحه نمایش",
+        "سایز صفحه نمایش",
+        "اندازه نمایشگر",
+        "سایز نمایشگر",
+        "اندازه صفحه",
+        "screen size",
+        "display diagonal",
+    ),
+    "panel": (
+        "نوع پنل",
+        "پنل",
+        "تکنولوژی پنل",
+        "نوع صفحه نمایش",
+        "panel type",
+        "display technology",
+    ),
+    "resolution": (
+        "رزولوشن",
+        "رزولوشن صفحه نمایش",
+        "وضوح تصویر",
+        "display resolution",
+        "screen resolution",
+    ),
+    "refresh_hz": (
+        "نرخ تازه سازی",
+        "نرخ نوسازی",
+        "نرخ نوسازی تصویر",
+        "نرخ بروزرسانی",
+        "نرخ به روز رسانی",
+        "refresh rate",
+    ),
+    "cpu": (
+        "مدل پردازنده",
+        "مدل پردازنده مرکزی",
+        "نوع پردازنده - cpu",
+        "پردازنده مرکزی",
+        "processor model",
+    ),
+    "gpu": (
+        "پردازنده گرافیکی",
+        "مدل پردازنده گرافیکی",
+        "مدل کارت گرافیک",
+        "پردازنده گرافیکی - gpu",
+        "graphics processor",
+        "graphics card model",
+    ),
+    "connection": ("نوع اتصال", "connection type"),
+    "connectivity": ("نوع اتصال", "نوع ارتباط", "connectivity type"),
+    "case_mm": ("اندازه قاب", "قطر قاب", "سایز ساعت", "case size", "case diameter"),
+    "edition": ("نسخه کنسول", "نسخه محصول", "console edition"),
+    "lens": ("لنز همراه", "kit lens", "included lens"),
+    "revision": ("نسخه سخت افزار", "بازبینی سخت افزار", "hardware revision"),
+    "network_standard": (
+        "استاندارد بی سیم",
+        "استاندارد شبکه بی سیم",
+        "استانداردهای بی سیم",
+        "wireless standard",
+    ),
+    "package": ("نوع بسته بندی", "بسته بندی", "نوع بسته", "package type", "packaging type"),
     "garment_type": ("نوع لباس",),
     "material": ("جنس", "جنس پارچه"),
     "fit": ("قواره", "تنخور"),
@@ -95,40 +188,107 @@ def _known(value):
     return _scalar(value) and normalize_text(value) not in UNKNOWN | {"-", "—", "–"}
 
 
+def _property_field(label, category):
+    applicable = set(EXACT_FIELDS.get(category, ())) if category else set(PROPERTY_LABELS)
+    canonical = ALIASES.get(label, label)
+    if canonical in applicable:
+        return canonical
+    matches = [
+        field
+        for field in applicable
+        if label
+        in {
+            normalize_text(alias)
+            for alias in (*PROPERTY_LABELS.get(field, ()), LABELS.get(field, ""))
+        }
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def property_claims(properties, source, *, category=""):
     if isinstance(properties, dict):
         properties = [{"label": key, "value": value} for key, value in properties.items()]
-    claims = []
+    claims = digital_property_claims(category, properties, source)
+    typed = digital_typed_fields(category)
     for row in properties or []:
         if not isinstance(row, dict):
             continue
-        label = normalize_text(row.get("label"))
-        field = (
-            label
-            if label in EXACT_FIELDS.get(category, ())
-            else next(
-                (key for key, aliases in PROPERTY_LABELS.items() if label in {key, *aliases}), None
-            )
-        )
+        label = normalize_text(row.get("label")).rstrip(":：").strip()
+        unit_match = re.fullmatch(r"(.+?)\s*\(([^()]+)\)", label)
+        field = _property_field(label, category)
+        if field is None and unit_match:
+            field = _property_field(unit_match[1], category)
+        if field in typed:
+            continue
         value = row.get("value")
-        if field and _known(value):
+        if field and (
+            _known(value) or (field in {"anc", "copy_playable"} and isinstance(value, bool))
+        ):
             # A labelled but unitless disk capacity is not a GB observation.
             if (
                 field in NUMERIC - {"pack_count", "sim_count"}
                 and label != field
                 and re.fullmatch(r"\d+(?:[.٫]\d+)?", normalize_text(value))
             ):
-                continue
-            claims.append(selected_claim(field, value, row.get("source") or f"{source}.{label}"))
+                if not unit_match:
+                    continue
+                claim = selected_claim(field, value, row.get("source") or f"{source}.{label}")
+                claim["value"] = f"{value} {unit_match[2]}"
+            else:
+                claim = selected_claim(field, value, row.get("source") or f"{source}.{label}")
+            if field == "package" and normalize_text(value) in _PACKAGE_ALIASES:
+                claim["value"] = _PACKAGE_ALIASES[normalize_text(value)]
+            claims.append(claim)
     return claims
+
+
+def labelled_text_rows(text, source):
+    """Keep explicit label/value lines in a selected product description.
+
+    Delimiters are preserved by the raw text stored with the observation. A
+    colon within a URL, a prose sentence or a value never supplies a field.
+    """
+    if not isinstance(text, str) or len(text) > 12000:
+        return []
+    rows = []
+    for line in re.split(r"[\r\n;؛]+", text):
+        match = re.fullmatch(r"\s*([^:：]{1,100}?)\s*[:：]\s*(.{1,500})\s*", line)
+        if match:
+            rows.append({"label": match[1].strip(), "value": match[2].strip(), "source": source})
+    return rows
+
+
+def description_claims(category, text, source):
+    """Only explicit labelled specifications are automatic description facts."""
+    return property_claims(labelled_text_rows(text, source), source, category=category)
 
 
 def schema_claims(node, source, *, category="", properties=None):
     """Selected node only. Never inherit identifiers from a ProductGroup."""
     claims = property_claims(properties, source, category=category)
     fields = {**{field: field for field in EXACT_FIELDS.get(category, ())}, **SCHEMA_FIELDS}
+    typed = digital_typed_fields(category)
     for key, field in fields.items():
         raw = node.get(key)
+        if field == "package" and raw is not None:
+            claims.extend(
+                property_claims(
+                    [{"label": "package", "value": raw, "source": f"{source}.{key}"}],
+                    source,
+                    category=category,
+                )
+            )
+            continue
+        if field in typed:
+            if raw is not None:
+                claims.extend(
+                    digital_property_claims(
+                        category,
+                        [{"label": field, "value": raw, "source": f"{source}.{key}"}],
+                        source,
+                    )
+                )
+            continue
         if _known(raw) or (field in {"anc", "copy_playable"} and isinstance(raw, bool)):
             claims.append(selected_claim(field, raw, f"{source}.{key}"))
         elif field == "measurements" and isinstance(raw, dict) and raw:
@@ -144,7 +304,7 @@ def schema_claims(node, source, *, category="", properties=None):
                     claims.append(selected_claim(field, size[key], f"{source}.size.{key}"))
         elif _known(size):
             claims.append(selected_claim("size", size, f"{source}.size"))
-    return claims
+    return reconcile_digital_claims(claims)
 
 
 def title_claims(category, title, source):
@@ -152,30 +312,16 @@ def title_claims(category, title, source):
     text = normalize_text(title)
     if not text:
         return []
-    claims = []
+    claims = digital_text_claims(category, title, source)
 
     def add(field, value, raw):
         claims.append({"field": field, "source": source, "raw": raw, "value": value})
 
-    if category == "phone":
-        negative = r"(?<!\w)(?:unregistered|not\s+registered|بدون\s+رجیستری|رجیستر\s*نشده)(?!\w)"
-        for match in re.finditer(negative, text):
-            add("registration", "unregistered", match[0])
-        registered = r"(?<!\w)(?:registered|رجیستر\s*شده)(?!\w)"
-        for match in re.finditer(registered, re.sub(negative, " ", text)):
-            add("registration", "registered", match[0])
-        inactive = r"(?<!\w)(?:not[ -]+activ(?:e|ated)|unactivated|non[ -]+activated|نات\s*اکتیو|اکتیو\s*نشده|فعال\s*نشده|غیر\s*فعال\s*شده)(?!\w)"
-        for match in re.finditer(inactive, text):
-            add("activation", "not_active", match[0])
-        active = r"(?<!\w)(?:activated|اکتیو\s*شده|فعال\s*شده|active\s+(?:registered|رجیستر\s*شده))(?!\w)"
-        for match in re.finditer(active, re.sub(inactive, " ", text)):
-            add("activation", "active", match[0])
-        for value, pattern in (
-            ("single_sim", r"(?<!\w)(?:single[ -]+sim|تک\s*سیم\s*کارت|یک\s*سیم\s*کارت)(?!\w)"),
-            ("dual_sim", r"(?<!\w)(?:dual[ -]+sim|دو\s*سیم\s*کارت)(?!\w)"),
-        ):
-            for match in re.finditer(pattern, text):
-                add("sim_configuration", value, match[0])
+    from ingestion.retailer_claims import explicit_package
+
+    package, _ = explicit_package({}, title, "")
+    if package:
+        add("package", package, title)
     if category in {"phone", "tablet", "console", "laptop"}:
         for match in re.finditer(
             r"(?<!\w)(?:part\s+number|پارت\s*نامبر)(?:\s*[:：]\s*|\s+)([a-z0-9][a-z0-9./_-]{1,35})(?![a-z0-9./_-])",
@@ -215,7 +361,10 @@ def source_identity_attributes(category, record, item, *, enrich=False):
             if key in attrs:
                 unverified[key] = attrs.pop(key)
     evidence = {}
-    for claim in item.get("_selected_identity") or []:
+    selected = item.get("_selected_identity") or []
+    if item.get("_selected_claim_policy") == SELECTED_CLAIM_POLICY:
+        selected = reconcile_digital_claims(selected)
+    for claim in selected:
         if not isinstance(claim, dict) or claim.get("field") not in applicable:
             continue
         field = claim["field"]
@@ -265,6 +414,30 @@ def source_identity_attributes(category, record, item, *, enrich=False):
             old = normalize_attributes(
                 category, {field: attrs[field], "identity_contract": EXACT_CONTRACT}
             ).get(field)
+            if item.get("_selected_claim_policy") == SELECTED_CLAIM_POLICY and field == "package":
+                old = _PACKAGE_ALIASES.get(old, old)
+            if item.get(
+                "_selected_claim_policy"
+            ) == SELECTED_CLAIM_POLICY and field in digital_typed_fields(category):
+                typed_old = [
+                    claim.get("value", claim.get("raw"))
+                    for claim in digital_property_claims(
+                        category, {field: attrs[field]}, "record.attributes"
+                    )
+                    if claim["field"] == field
+                ]
+                if typed_old and all(value == typed_old[0] for value in typed_old):
+                    old = normalize_attributes(
+                        category, {field: typed_old[0], "identity_contract": EXACT_CONTRACT}
+                    ).get(field)
+                # A broad observation and a more precise compatible one (for
+                # example wireless + Bluetooth) describe the same selected SKU.
+                prior = {"field": field, "value": old, "source": "record.attributes"}
+                combined = reconcile_digital_claims(
+                    [{"field": field, "value": value} for value in values] + [prior]
+                )
+                if prior not in combined:
+                    old = None
             if old is not None and old not in values:
                 values.append(old)
                 entry["observations"].append(
@@ -292,7 +465,7 @@ def source_identity_attributes(category, record, item, *, enrich=False):
 
 
 def snapshot_identity_evidence(raw, external_id):
-    """Only compare the evidence belonging to this source variant."""
+    """Only compare observations belonging to this specific source variant."""
     if not isinstance(raw, dict):
         return None
     items = raw.get("variants", [raw])
@@ -303,6 +476,21 @@ def snapshot_identity_evidence(raw, external_id):
         for item in items
         if isinstance(item, dict) and str(item.get("external_id", "default")).strip() == external_id
     ]
-    if len(matches) != 1 or not matches[0].get("_identity_contract"):
+    if len(matches) != 1:
         return None
-    return matches[0].get("_identity_contract"), matches[0].get("_identity_evidence")
+    item = matches[0]
+    evidence = {
+        key: item[key]
+        for key in (
+            "_identity_contract",
+            "_identity_evidence",
+            "_selected_claim_policy",
+            "_selected_identity",
+            "_selected_entity",
+            "_selected_properties",
+            "_selected_text",
+            "_registration_evidence",
+        )
+        if item.get(key)
+    }
+    return evidence or None

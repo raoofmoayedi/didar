@@ -31,6 +31,7 @@ from .crawlers import CrawlerRegistry
 from .http import validate_source_url
 from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
+    SELECTED_CLAIM_POLICY,
     snapshot_identity_evidence,
     source_identity_attributes,
 )
@@ -143,10 +144,12 @@ def _prepare(source, record):
         attrs = item.get("attributes") or {}
         if not isinstance(attrs, dict):
             raise RecordError("Variant attributes must be an object")
+        if item.get("_selected_identity"):
+            raw_items[index]["_selected_claim_policy"] = SELECTED_CLAIM_POLICY
         attributes, identity_evidence = source_identity_attributes(
             category_slug,
-            record,
-            item,
+            raw,
+            raw_items[index],
             enrich=public_identity
             or bool(item.get("_selected_identity"))
             or attrs.get("identity_contract") == EXACT_CONTRACT
@@ -325,9 +328,6 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
             )
             current = revisions.filter(is_current=True).order_by("-revision").first()
             existing_offer = current.offers.filter(seller=source.store).first() if current else None
-            had_exact_evidence = bool(
-                current and current.attributes.get("identity_contract") == EXACT_CONTRACT
-            )
             _check_observation(current, existing_offer, variant_data, offer_data, observed_at)
             if current and current.identity_hash != variant_data["identity_hash"]:
                 current.is_current = False
@@ -383,22 +383,15 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
                     "conditions": latest.conditions,
                 }
             )
-            exact_evidence_changed = False
-            if (
-                (
-                    had_exact_evidence
-                    or variant_data["attributes"].get("identity_contract") == EXACT_CONTRACT
-                )
-                and latest
-                and latest.snapshot_id != snapshot.pk
-            ):
+            selected_evidence_changed = False
+            if latest and latest.snapshot_id != snapshot.pk:
                 old_evidence = snapshot_identity_evidence(
                     latest.snapshot.raw_data if latest.snapshot_id else None,
                     variant_data["external_id"],
                 )
                 new_evidence = snapshot_identity_evidence(raw, variant_data["external_id"])
-                exact_evidence_changed = old_evidence != new_evidence
-            if explicit_time or latest_payload != payload or exact_evidence_changed:
+                selected_evidence_changed = old_evidence != new_evidence
+            if explicit_time or latest_payload != payload or selected_evidence_changed:
                 event_key = _hash({"offer": offer.pk, "at": observed_at.isoformat(), **payload})
                 PriceObservation.objects.get_or_create(
                     event_key=event_key,
@@ -409,6 +402,16 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
                         **payload,
                     },
                 )
+            if (
+                selected_evidence_changed
+                and observed_at >= latest.observed_at
+                and current.status == "review"
+                and current.product_id is None
+                and not current.human_verified
+                and not current.reviews.filter(status="deferred").exists()
+            ):
+                current.status = "unmatched"
+                current.save(update_fields=["status"])
             result.append(current)
         if (
             source.adapter in {"technolife", "farnaa", "clothing"}
@@ -488,7 +491,7 @@ def _retire_legacy_jsonld_variants(source, variant_ids, started):
                 offers__last_seen_at__lte=started,
             )
             .exclude(pk__in=variant_ids)
-            .exclude(offers__observations__snapshot__parser_version="jsonld-2")
+            .exclude(offers__observations__snapshot__parser_version__in=("jsonld-2", "jsonld-3"))
         )
         retired = list(legacy.values_list("pk", flat=True).distinct())
         if retired:

@@ -319,3 +319,104 @@ def test_individually_valid_but_incompatible_exact_fields_are_not_proposed(sourc
     variant = ingest_record(source, record)[0]
     _, permitted, _ = extraction_payload(variant, ["sim_count", "sim_configuration"])
     assert not permitted
+
+
+def test_llm_extracts_explicit_selected_description_with_complete_verbatim_quote(
+    source, record, free_configuration, monkeypatch
+):
+    record["attributes"] = {}
+    storage = "حافظه داخلی این دستگاه ۲۵۶ گیگابایت است."
+    registration = "این گوشی بدون رجیستری عرضه می‌شود."
+    record["variants"][0]["_selected_text"] = [
+        {"source": "schema.product.description", "text": storage + "\n" + registration}
+    ]
+    variant = ingest_record(source, record)[0]
+    payload, permitted, _ = extraction_payload(variant, ["storage_gb", "registration"])
+    assert not permitted
+    assert payload["selected_text"][0]["text"] == storage + "\n" + registration
+    path = payload["selected_text"][0]["source_path"]
+    claims = [
+        {"field": "storage_gb", "value": 256, "source_path": path, "quote": storage},
+        {
+            "field": "registration",
+            "value": "unregistered",
+            "source_path": path,
+            "quote": registration,
+        },
+    ]
+    post = Mock(return_value=response({"claims": claims}))
+    monkeypatch.setattr("matching.llm.requests.post", post)
+    proposal, _ = extract_identity_evidence(variant, ["storage_gb", "registration"])
+    assert proposal["fields"] == {"storage_gb": 256, "registration": "unregistered"}
+    assert proposal["evidence"]["registration"]["quote"] == registration
+    variant.refresh_from_db()
+    assert "storage_gb" not in variant.attributes and "registration" not in variant.attributes
+    assert variant.product_id is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"value": 512},
+        {"quote": "۲۵۶ گیگابایت"},
+        {"source_path": "/variants/1/_selected_text/0/text"},
+    ],
+)
+def test_selected_description_rejects_hallucination_cropped_or_sibling_quote(
+    source, record, change
+):
+    record["attributes"] = {}
+    quote = "حافظه داخلی این دستگاه ۲۵۶ گیگابایت است."
+    record["variants"][0]["_selected_text"] = [
+        {"source": "schema.product.description", "text": quote}
+    ]
+    variant = ingest_record(source, record)[0]
+    payload, permitted, _ = extraction_payload(variant, ["storage_gb"])
+    claim = {
+        "field": "storage_gb",
+        "value": 256,
+        "source_path": payload["selected_text"][0]["source_path"],
+        "quote": quote,
+        **change,
+    }
+    with pytest.raises(ValueError):
+        validate_claims(
+            {"claims": [claim]},
+            permitted,
+            variant=variant,
+            selected_text=payload["selected_text"],
+            missing_fields=payload["missing_fields"],
+        )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "اگر این گوشی رجیستر شده باشد، قابل استفاده است.",
+        "این گوشی با رجیستری یا بدون رجیستری قابل انتخاب است.",
+        "این گوشی بدون رجیستری عرضه می‌شود. این گوشی با رجیستری عرضه می‌شود.",
+    ],
+)
+def test_ambiguous_or_conflicting_descriptions_cannot_propose_registration(source, record, text):
+    record["attributes"] = {}
+    record["variants"][0]["_selected_text"] = [
+        {"source": "schema.product.description", "text": text}
+    ]
+    variant = ingest_record(source, record)[0]
+    payload, permitted, _ = extraction_payload(variant, ["registration"])
+    assert not permitted and not payload.get("selected_text")
+
+
+def test_selected_description_cannot_leak_from_a_sibling_or_parent(source, record):
+    record["attributes"] = {}
+    block = {
+        "source": "schema.product.description",
+        "text": "حافظه داخلی این دستگاه ۲۵۶ گیگابایت است.",
+    }
+    record["_selected_text"] = [block]
+    record["variants"][0]["_selected_text"] = [block]
+    record["variants"].append({"external_id": "other", "price": 20, "currency": "IRT"})
+    variants = ingest_record(source, record)
+    other = next(variant for variant in variants if variant.external_id == "other")
+    payload, permitted, _ = extraction_payload(other, ["storage_gb"])
+    assert not permitted and not payload.get("selected_text")

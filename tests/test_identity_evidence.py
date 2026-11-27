@@ -10,9 +10,15 @@ from django.utils import timezone
 from catalog.models import Category, PageSnapshot, PriceObservation, Source, Store
 from catalog.profiles import EXACT_CONTRACT, identity_key
 from ingestion.crawlers import JSONLDCrawler
-from ingestion.identity_evidence import selected_claim, title_claims
+from ingestion.identity_evidence import (
+    description_claims,
+    property_claims,
+    selected_claim,
+    title_claims,
+)
 from ingestion.services import ingest_record
 from matching.evidence import evidence_snapshot_for_variant, selected_scope_gaps
+from matching.services import match_variant
 
 
 @pytest.fixture
@@ -179,3 +185,87 @@ def test_invalid_gtin_is_raw_evidence_only_and_local_sku_never_used(source):
     assert "gtin" not in variant.attributes and "identity_contract" not in variant.attributes
     assert variant.identity_hash == identity_key("phone", "Example", "A21", {"storage_gb": 256})
     assert evidence_snapshot_for_variant(variant)["item"]["_selected_identity"][0]["raw"] == "12345"
+
+
+def test_properties_are_category_scoped_and_retain_explicit_numeric_units():
+    props = [
+        {"label": "Screen size (inch)", "value": "6.5"},
+        {"label": "نرخ نوسازی تصویر", "value": "120 هرتز"},
+        {"label": "حافظه داخلی", "value": "256"},
+        {"label": "نوع اتصال", "value": "bluetooth"},
+    ]
+    claims = property_claims(props, "fixture", category="monitor")
+    assert {c["field"] for c in claims} == {"screen_inches", "refresh_hz"}
+    size = next(c for c in claims if c["field"] == "screen_inches")
+    assert size["raw"] == "6.5" and size["value"] == "6.5 inch"
+    assert not property_claims({"حافظه داخلی": "256"}, "fixture", category="phone")
+
+
+def test_auto_description_extraction_requires_explicit_labels():
+    text = "حافظه داخلی: ۲۵۶ گیگابایت\nاین گوشی در برخی نسخه ها رجیستر شده است."
+    claims = description_claims("phone", text, "selected.description")
+    assert {claim["field"] for claim in claims} == {"storage_gb"}
+    assert not description_claims(
+        "phone", "حافظه داخلی: ۲۵۶ گیگابایت\n" + "x" * 12001, "oversized.description"
+    )
+
+
+def test_new_selected_text_without_price_change_refreshes_evidence_and_requeues_review(source):
+    raw = record()
+    variant = ingest_record(source, raw)[0]
+    review = match_variant(variant, use_llm=False)
+    assert review.status == "pending"
+    raw["variants"][0]["_selected_text"] = [
+        {"source": "product.description", "text": "این گوشی بدون رجیستری عرضه می‌شود."}
+    ]
+    updated = ingest_record(source, raw)[0]
+    assert updated.pk == variant.pk and updated.identity_hash == variant.identity_hash
+    assert updated.status == "unmatched"
+    assert PriceObservation.objects.count() == 2
+    linked = evidence_snapshot_for_variant(updated)
+    assert linked["status"] == "linked"
+    assert linked["item"]["_selected_text"] == raw["variants"][0]["_selected_text"]
+    ingest_record(source, raw)
+    assert PriceObservation.objects.count() == 2
+
+
+def test_new_selected_text_does_not_reset_deferred_review(source):
+    raw = record()
+    variant = ingest_record(source, raw)[0]
+    review = match_variant(variant, use_llm=False)
+    review.status = "deferred"
+    review.save(update_fields=["status"])
+    raw["variants"][0]["_selected_text"] = [
+        {"source": "product.description", "text": "این گوشی با رجیستری عرضه می‌شود."}
+    ]
+    updated = ingest_record(source, raw)[0]
+    assert updated.status == "review"
+    assert PriceObservation.objects.count() == 2
+    review.refresh_from_db()
+    assert review.status == "deferred"
+
+
+def test_typed_source_normalization_does_not_conflict_with_equivalent_raw_metadata(source):
+    raw = record()
+    raw["attributes"]["network"] = "GSM / HSPA / LTE / 5G"
+    raw["variants"][0]["_selected_identity"] = property_claims(
+        {"شبکه های ارتباطی": "GSM / HSPA / LTE / 5G"}, "schema.product.properties", category="phone"
+    )
+    variant = ingest_record(source, raw)[0]
+    assert variant.attributes["network"] == "5g"
+    assert "identity_conflicts" not in variant.attributes
+    linked = evidence_snapshot_for_variant(variant)
+    assert linked["status"] == "linked"
+    assert linked["item"]["_identity_evidence"]["network"]["value"] == "5g"
+
+
+def test_explicit_equivalent_packaging_labels_normalize_without_guesses(source):
+    raw = record()
+    raw["attributes"]["package"] = "استاندارد"
+    raw["variants"][0]["_selected_identity"] = property_claims(
+        {"نوع بسته بندی": "استاندارد"}, "selected.properties", category="phone"
+    ) + title_claims("phone", "Phone standard retail package", "selected.title")
+    variant = ingest_record(source, raw)[0]
+    assert variant.attributes["package"] == "standard"
+    assert "identity_conflicts" not in variant.attributes
+    assert not title_claims("phone", "Phone with box photo", "selected.title")
