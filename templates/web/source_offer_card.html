@@ -6,7 +6,7 @@
     <a class="eyebrow" href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a>
     <h3><a href="{{ card_url }}" dir="auto">{{ offer.variant.title }}</a></h3>
     {% if offer.variant.category.slug == 'clothing' and offer.variant.attributes.size %}<p class="muted">سایز: {{ offer.variant.attributes.size }}</p>{% endif %}
-    {% if offer.color %}<p class="muted">رنگ: {{ offer.color }}{% if offer.variant.image_color_confirmed %} · عکس همین رنگ{% elif offer.variant.image_url %} · تصویر عمومی محصول{% endif %}</p>{% endif %}
+    {% if offer.color %}<p class="muted">رنگ: {{ offer.color }}{% if offer|offer_image_confirmed %} · عکس همین رنگ{% elif offer.variant.image_url %} · تصویر عمومی محصول{% endif %}</p>{% endif %}
     <div class="card-price">{% include 'web/components/price.html' with price=offer.price_toman prefix='قیمت ثبت‌شده' only %}</div>
     {% include 'web/observed_price_status.html' %}
     <p class="muted">آخرین دریافت: <time datetime="{{ offer.last_seen_at|date:'c' }}">{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time></p>

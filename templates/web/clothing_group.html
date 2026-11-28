@@ -6,7 +6,7 @@
   <div class="detail-art art-{{ selected_offer.variant.category.slug }}">
     {% include 'web/product_visual.html' with category_slug=selected_offer.variant.category.slug visual_product=selected_offer.variant %}
     {% if selected_offer.variant.brand %}<span class="art-brand">{{ selected_offer.variant.brand }}</span>{% endif %}
-    {% if selected_option.color and selected_offer.variant.image_url %}<span class="image-option-caption">{% if selected_offer.variant.image_color_confirmed %}عکس رنگ {{ selected_option.color }}{% else %}تصویر عمومی محصول{% endif %}</span>{% endif %}
+    {% if selected_option.color and selected_offer.variant.image_url %}<span class="image-option-caption">{% if selected_offer|offer_image_confirmed %}عکس رنگ {{ selected_option.color }}{% else %}تصویر عمومی محصول{% endif %}</span>{% endif %}
   </div>
   <div class="product-intro">
     <div class="eyebrow"><a href="{% url 'store' selected_offer.seller.slug %}">{{ selected_offer.display_seller }}</a>{% if is_demo_offer %}<span class="demo-badge inline">داده نمونه</span>{% endif %}</div>

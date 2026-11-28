@@ -7,6 +7,7 @@ from django.db.models import Case, CharField, Count, F, Max, Min, OuterRef, Q, S
 from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
+from catalog.colors import color_matches, filter_color, normalize_color
 from catalog.models import Offer, PriceObservation, SourceVariant
 from catalog.profiles import normalize_text
 from catalog.services.visibility import compatible_authenticity, live_offers
@@ -45,6 +46,18 @@ def _exact_member_offers(offers, products):
         scoped_ids = [p.pk for p in exact.values() if exact_registration(p) == scope]
         if scoped_ids:
             allowed &= ~Q(variant__product_id__in=scoped_ids) | Q(registration=scope)
+    exact_clothing = {
+        p.pk: p.attributes.get("colorway") for p in exact.values() if p.category.slug == "clothing"
+    }
+    if exact_clothing:
+        valid_color_offers = [
+            pk
+            for pk, product_id, color in offers.filter(
+                variant__product_id__in=exact_clothing
+            ).values_list("pk", "variant__product_id", "color")
+            if color_matches(color, exact_clothing[product_id])
+        ]
+        allowed &= ~Q(variant__product_id__in=exact_clothing) | Q(pk__in=valid_color_offers)
     return offers.filter(allowed)
 
 
@@ -83,7 +96,7 @@ def merchant_key():
 def _filters(product, color="", condition="new", registration=None):
     scope = exact_registration(product)
     return {
-        "color": normalize_text(color),
+        "color": normalize_color(color),
         "condition": normalize_text(condition) or "unknown",
         "registration": scope
         if registration == "any"
@@ -118,9 +131,10 @@ def eligible_offers(product, *, color="", condition="new", registration=None):
     filters = _filters(product, color, condition, registration)
     offers = _current_offers(filters["condition"]).filter(variant__product=product)
     offers = _exact_member_offers(offers, [product])
-    for field in ("color", "registration"):
-        if filters[field]:
-            offers = offers.filter(**{field: filters[field]})
+    if color:
+        offers = filter_color(offers, color)
+    if filters["registration"]:
+        offers = offers.filter(registration=filters["registration"])
     return offers.order_by("price_toman", "pk")
 
 
@@ -134,7 +148,7 @@ def price_summaries(products, *, color="", condition="new", registration=None):
     )
     offers = _exact_member_offers(offers, products)
     if color:
-        offers = offers.filter(color=normalize_text(color))
+        offers = filter_color(offers, color)
     scoped = {p.pk: exact_registration(p) for p in products if exact_registration(p)}
     if registration == "any":
         pass
@@ -240,9 +254,18 @@ def price_history(product, *, color="", condition="new", registration=None):
         conditions = observation.conditions
         if conditions.get("price_kind") != "cash":
             continue
+        if color and not color_matches(conditions.get("color"), color):
+            continue
+        if (
+            product.category.slug == "clothing"
+            and product.attributes.get("identity_contract") == "exact-v2"
+            and not color_matches(conditions.get("color"), product.attributes.get("colorway"))
+        ):
+            continue
         if any(
             wanted and normalize_text(conditions.get(field)) != wanted
             for field, wanted in filters.items()
+            if field != "color"
         ):
             continue
         day = timezone.localtime(observation.observed_at).date().isoformat()
@@ -251,7 +274,13 @@ def price_history(product, *, color="", condition="new", registration=None):
 
 
 def _cohort(offer):
-    return (offer.color, offer.condition, offer.warranty, offer.registration, offer.shipping_toman)
+    return (
+        normalize_color(offer.color),
+        offer.condition,
+        offer.warranty,
+        offer.registration,
+        offer.shipping_toman,
+    )
 
 
 def price_anomalies(product, *, color="", condition="new", registration=None):

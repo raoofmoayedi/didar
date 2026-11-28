@@ -12,6 +12,7 @@ from django.conf import settings
 from django.db.models import Exists, OuterRef, Q, Subquery
 from django.utils import timezone
 
+from catalog.colors import color_matches, filter_color
 from catalog.models import Category, MatchLabel, Offer, SourceVariant
 from catalog.profiles import (
     UNKNOWN,
@@ -149,8 +150,9 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
             )
         )
     )
+    if color:
+        offers = filter_color(offers, color)
     for field, raw_value in (
-        ("color", color),
         ("condition", condition),
         ("registration", registration),
     ):
@@ -174,6 +176,10 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
                 source_key is None
                 or source_key != product.identity_key
                 or exact_keys[product_id] != source_key
+            ):
+                continue
+            if category_slug == "clothing" and not color_matches(
+                offer.color, product.attributes.get("colorway")
             ):
                 continue
         if not confirmed and not _compatible_lineage(variant, product, category_slug):

@@ -3,6 +3,7 @@ from io import StringIO
 
 import pytest
 from django.core.management import call_command
+from django.urls import reverse
 
 from catalog.models import (
     BaseProduct,
@@ -14,6 +15,7 @@ from catalog.models import (
     Source,
     Store,
 )
+from catalog.profiles import identity_key
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.pricing import price_history, price_summaries, price_summary
 from ingestion.identity_evidence import selected_claim
@@ -193,8 +195,60 @@ def test_clothing_variants_remain_distinct(make_variant, change):
     make_variant("third", category="clothing")
     product = match_variant(left, use_llm=False).product
     assert product.variants.count() == 2
-    assert product.attributes["colorway"] == "black"
+    assert product.attributes["colorway"] == "مشکی"
     assert product.attributes["size"] == "l"
+
+
+def test_clothing_color_aliases_match_and_family_displays_independent_sizes_and_colors(
+    make_variant, client
+):
+    first = make_variant("left", category="clothing", colorway="black", price=1000000)
+    make_variant("right", category="clothing", colorway="مشکی", price=1200000)
+    black = match_variant(first, use_llm=False).product
+    assert black.variants.count() == 2
+    assert black.attributes["colorway"] == "مشکی"
+    white_source = make_variant(
+        "left", category="clothing", sku="white", colorway="white", price=2000000
+    )
+    make_variant("right", category="clothing", sku="white", colorway="سفید", price=2200000)
+    white = match_variant(white_source, use_llm=False).product
+    smaller_source = make_variant("left", category="clothing", sku="small", size="M", price=1500000)
+    make_variant("right", category="clothing", sku="small", size="M", price=1700000)
+    smaller = match_variant(smaller_source, use_llm=False).product
+    assert len({black.pk, white.pk, smaller.pk}) == 3
+    assert black.family_id == white.family_id == smaller.family_id
+
+    listing = client.get(reverse("search"), {"category": "clothing"})
+    cards = list(listing.context["page_obj"])
+    assert len(cards) == 1
+    card = cards[0]
+    assert set(card.clothing_family_sizes) == {"l", "m"}
+    assert set(card.clothing_family_colors) == {"مشکی", "سفید"}
+    assert card.display_price == 1000000
+    detail = client.get(reverse("product", args=[black.pk]), {"color": "مشکی"})
+    options = {option["id"]: option for option in detail.context["family_variants"]}
+    assert options[white.pk]["price"] == 2000000
+    selected_white = client.get(options[white.pk]["url"])
+    assert selected_white.context["product"].selected_color == "سفید"
+    assert selected_white.context["summary"]["min_price"] == 2000000
+
+
+def test_equivalent_historical_clothing_color_key_requires_reverification(make_variant):
+    new = make_variant("left", category="clothing", colorway="black")
+    make_variant("right", category="clothing", colorway="مشکی")
+    old_attrs = {**new.attributes, "colorway": "black"}
+    old = BaseProduct.objects.create(
+        category=new.category,
+        title=new.title,
+        brand=new.brand,
+        model=new.model,
+        attributes=old_attrs,
+        identity_key=identity_key("clothing", new.brand, new.model, old_attrs),
+    )
+    review = match_variant(new, use_llm=False)
+    assert review.reason == "exact_canonical_reverification"
+    assert review.suggested_product_id == old.pk
+    assert BaseProduct.objects.count() == 1
 
 
 def test_deferred_peer_cannot_be_reassigned_by_another_store(make_variant):

@@ -11,6 +11,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from catalog.colors import normalize_color
 from catalog.profiles import EXACT_FIELDS, normalize_text
 
 from .http import CrawlError, SafeHTTPClient, validate_source_url
@@ -18,6 +19,7 @@ from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
     SCHEMA_FIELDS,
     description_claims,
+    labelled_text_rows,
     schema_claims,
     title_claims,
 )
@@ -27,6 +29,63 @@ from .public_product_evidence import (
     selected_entity,
     selected_html_evidence,
 )
+
+_COLOR_LABELS = {"color", "colour", "colorway", "رنگ", "طرح رنگ نسخه"}
+
+
+def _without_color_attributes(attributes):
+    return {
+        key: value for key, value in attributes.items() if normalize_text(key) not in _COLOR_LABELS
+    }
+
+
+def _color_observation(raw, source):
+    text = normalize_text(raw) if isinstance(raw, str) else ""
+    unspecified = {
+        "*",
+        "متنوع",
+        "متغیر",
+        "تصادفی",
+        "انتخاب کنید",
+        "هر رنگ",
+        "تمام رنگ ها",
+        "همه رنگها",
+        "چند رنگ",
+        "رنگ بندی",
+        "various",
+        "random",
+        "multiple colors",
+    }
+    color = (
+        normalize_color(raw)
+        if text
+        and text not in unspecified
+        and not re.search(r"[,،;؛|]|(?:^|\s)(?:یا|or)(?:\s|$)", text)
+        else ""
+    )
+    return {"source": source, "raw": raw, "normalized": color}
+
+
+def _color_evidence(observations):
+    colors = {entry["normalized"] for entry in observations if entry["normalized"]}
+    status = "conflict" if len(colors) > 1 else "observed" if colors else "missing"
+    return {
+        "status": status,
+        "value": next(iter(colors)) if status == "observed" else "",
+        "observations": observations,
+    }
+
+
+def _remove_shared_color_confirmation(variants):
+    """A reused image across distinct selected colors does not prove either color."""
+    image_colors = {}
+    for variant in variants:
+        if image := variant.get("image_url"):
+            image_colors.setdefault(image, set()).add(variant.get("color", ""))
+    for variant in variants:
+        if variant.get("_image_color_confirmed") and len(image_colors[variant["image_url"]]) > 1:
+            variant.pop("_image_color_confirmed", None)
+            variant["_image_evidence"]["status"] = "shared_across_colors"
 
 
 class BaseStoreCrawler(ABC):
@@ -376,6 +435,26 @@ class JSONLDCrawler(BaseStoreCrawler):
                 value = value.get("name", value.get("value", value.get("@value", "")))
             return identifier(value)
 
+        def own_image(node):
+            image = deref(next(iter(_list(node.get("image"))), ""))
+            if isinstance(image, dict):
+                image = image.get("url") or image.get("contentUrl") or ""
+            image = identifier(image)
+            return urljoin(url, image) if image else ""
+
+        def selected_color_observations(node, rows, scope):
+            observations = []
+            if "color" in node:
+                raw = node["color"]
+                # An explicit named color object is allowed, but a list of
+                # choices cannot establish which color belongs to an offer.
+                value = text_value(raw) if isinstance(raw, (str, dict)) else raw
+                observations.append(_color_observation(value, f"{scope}.color"))
+            for row in rows:
+                if normalize_text(row["label"]) in _COLOR_LABELS:
+                    observations.append(_color_observation(row["value"], row["source"]))
+            return observations
+
         def property_value(raw, container=None):
             value = deref(raw)
             unit_container = container or {}
@@ -455,7 +534,12 @@ class JSONLDCrawler(BaseStoreCrawler):
             attrs = {}
             for row in property_rows(node, "schema.product"):
                 key, value = row["label"], row["value"]
-                if key in attrs and attrs[key] != value and ".additionalProperty[" in row["source"]:
+                if (
+                    key in attrs
+                    and attrs[key] != value
+                    and ".additionalProperty[" in row["source"]
+                    and normalize_text(key) not in _COLOR_LABELS
+                ):
                     raise CrawlError(f"Conflicting additionalProperty: {key}")
                 attrs[key] = value
             return attrs
@@ -473,10 +557,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                     "kind": "configured" if parent.get("model") else "missing",
                     "value": parent.get("model", ""),
                 }
-            image = deref(next(iter(_list(node.get("image"))), ""))
-            if isinstance(image, dict):
-                image = image.get("url") or image.get("contentUrl") or ""
-            image = identifier(image)
+            image = own_image(node)
             return {
                 "title": text_value(node.get("name")) or parent.get("title", ""),
                 "category": defaults.get("category")
@@ -486,7 +567,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                 "model": explicit_model or mpn or parent.get("model", ""),
                 "_model_evidence": model_evidence,
                 "attributes": attrs,
-                "image_url": urljoin(url, image) if image else parent.get("image_url", ""),
+                "image_url": image or parent.get("image_url", ""),
                 "color": text_value(node.get("color")) or parent.get("color", ""),
                 "registration": text_value(node.get("registration")) or parent.get("registration"),
             }
@@ -653,7 +734,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                     "category": meta["category"],
                     "brand": meta["brand"],
                     "model": meta["model"],
-                    "attributes": meta["attributes"],
+                    "attributes": _without_color_attributes(meta["attributes"]),
                     "image_url": meta["image_url"],
                     "variants": [],
                     "_jsonld": product,
@@ -775,6 +856,44 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     variant_id=child_id,
                                 )
                         for offer in expanded or [{}]:
+                            offer_rows = bounded_property_rows(property_rows(offer, "schema.offer"))
+                            # A parent's color or the configured default can
+                            # describe a hero/default option rather than this
+                            # SKU. Only observations at the selected leaf or
+                            # offer establish the color of its sellable row.
+                            product_colors = (
+                                []
+                                if has_type(child, "ProductGroup") or unresolved
+                                else selected_color_observations(
+                                    child,
+                                    product_rows
+                                    + [
+                                        row
+                                        for excerpt in selected_text
+                                        for row in labelled_text_rows(
+                                            excerpt["text"], excerpt["source"]
+                                        )
+                                    ],
+                                    "schema.product",
+                                )
+                            )
+                            offer_colors = selected_color_observations(
+                                offer, offer_rows, "schema.offer"
+                            )
+                            color_evidence = _color_evidence(product_colors + offer_colors)
+                            color = color_evidence["value"]
+                            offer_image = own_image(offer)
+                            product_image = own_image(child)
+                            image = offer_image or child_meta["image_url"]
+                            image_source = "schema.offer.image" if offer_image else "fallback"
+                            if (
+                                not offer_image
+                                and product_image
+                                and color
+                                and _color_evidence(product_colors)["value"] == color
+                            ):
+                                image_source = "schema.product.image"
+                            image_confirmed = bool(color and image and image_source != "fallback")
                             specs = []
                             for raw_spec in _list(offer.get("priceSpecification")):
                                 try:
@@ -808,7 +927,16 @@ class JSONLDCrawler(BaseStoreCrawler):
                                 specs = specs or [{}]
                             for spec in specs:
                                 kind = kind_of(offer, spec)
-                                color = text_value(offer.get("color")) or child_meta["color"]
+                                legacy_color = text_value(offer.get("color")) or child_meta["color"]
+                                if (
+                                    color
+                                    and offer_colors
+                                    and normalize_color(legacy_color) != color
+                                ):
+                                    # The offer carries its own property, so a
+                                    # shared parent/default label cannot make
+                                    # different anonymous offers collide.
+                                    legacy_color = color
                                 condition = (
                                     text_value(
                                         offer.get("itemCondition") or child.get("itemCondition")
@@ -831,7 +959,11 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     "url": text_value(offer.get("url")),
                                     "seller": seller_id,
                                     "condition": condition,
-                                    "color": color,
+                                    # Keep the historic anonymous-offer digest
+                                    # stable when color was already encoded. A
+                                    # selected property can disambiguate offers
+                                    # that previously shared an anonymous id.
+                                    "color": legacy_color or color,
                                     "warranty": warranty,
                                     "kind": kind,
                                     "registration": text_value(offer.get("registration"))
@@ -869,9 +1001,13 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     "brand": child_meta["brand"],
                                     "model": child_meta["model"],
                                     "_model_evidence": child_meta["_model_evidence"],
-                                    "attributes": child_meta["attributes"],
-                                    "image_url": child_meta["image_url"],
+                                    "attributes": _without_color_attributes(
+                                        child_meta["attributes"]
+                                    ),
+                                    "image_url": image,
                                     "color": color,
+                                    "_color_evidence": color_evidence,
+                                    "_image_evidence": {"source": image_source, "url": image},
                                     "warranty": warranty,
                                     "condition": condition,
                                     "registration": terms["registration"],
@@ -885,9 +1021,6 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     or defaults.get("currency"),
                                     "price_kind": kind,
                                 }
-                                offer_rows = bounded_property_rows(
-                                    property_rows(offer, "schema.offer")
-                                )
                                 selected_facts = product_facts + (
                                     []
                                     if has_type(child, "ProductGroup")
@@ -898,6 +1031,23 @@ class JSONLDCrawler(BaseStoreCrawler):
                                         properties=offer_rows,
                                     )
                                 )
+                                if child_meta["category"] == "clothing":
+                                    selected_facts = [
+                                        claim
+                                        for claim in selected_facts
+                                        if claim["field"] != "colorway"
+                                    ] + [
+                                        {
+                                            "field": "colorway",
+                                            "raw": claim["raw"],
+                                            "source": claim["source"],
+                                            "value": claim["normalized"],
+                                        }
+                                        for claim in color_evidence["observations"]
+                                        if claim["normalized"]
+                                    ]
+                                if image_confirmed:
+                                    variant["_image_color_confirmed"] = True
                                 if selected_facts:
                                     variant["_selected_identity"] = selected_facts
                                 if not has_type(child, "ProductGroup"):
@@ -924,6 +1074,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                 record["variants"] = [
                     value for key, value in variants.items() if key not in ambiguous_offers
                 ]
+                _remove_shared_color_confirmation(record["variants"])
                 if record["variants"]:
                     page_id = record["external_id"]
                     if page_id in records_by_id and records_by_id[page_id] != record:
@@ -942,9 +1093,13 @@ class JSONLDCrawler(BaseStoreCrawler):
             except (CrawlError, ValueError, TypeError, KeyError) as exc:
                 problem(str(exc), product_id=product_id)
 
-        for page_id, record in records_by_id.items():
-            if page_id not in ambiguous_products:
-                yield record
+        published = [
+            record for page_id, record in records_by_id.items() if page_id not in ambiguous_products
+        ]
+        _remove_shared_color_confirmation(
+            [variant for record in published for variant in record["variants"]]
+        )
+        yield from published
 
 
 class CrawlerRegistry:

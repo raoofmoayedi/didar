@@ -3,6 +3,7 @@
 import re
 from urllib.parse import unquote, urlsplit
 
+from catalog.colors import normalize_color
 from catalog.profiles import normalize_attributes, normalize_brand, normalize_text
 
 from .crawlers import JSONLDCrawler
@@ -96,6 +97,9 @@ def phone_title_identity(title, brand="", *, preserve_conflicts=False):
                 model = found[1]
                 break
     if model:
+        from .retailers import strip_labeled_color_suffix
+
+        model = strip_labeled_color_suffix(model)
         model = re.split(
             r"\s+(?:(?:تک|دو|سه|یک|2|two|dual|single)[\s-]*سیم\s*کارت|"
             r"(?:dual|single)[\s-]+sim|(?:با\s+)?(?:ظرفیت|حافظه|رم|storage|ram|rom)\b|"
@@ -152,7 +156,7 @@ def title_offer_condition(title):
 
 
 class PhoneJSONLDCrawler(JSONLDCrawler):
-    parser_version = "phone-jsonld-5"
+    parser_version = "phone-jsonld-6"
 
     def records(self):
         from .merchants import robots_client
@@ -251,6 +255,11 @@ class PhoneJSONLDCrawler(JSONLDCrawler):
                 condition = title_offer_condition(title)
                 if condition:
                     variant["condition"] = condition
+                # The generic parser only establishes a color from selected
+                # source evidence. Model-title processing must not invent one.
+                variant["color"] = normalize_color(variant.get("color"))
+                if not variant["color"]:
+                    variant.pop("_image_color_confirmed", None)
                 selected_facts = list(variant.get("_selected_identity", []))
                 for key, value in title_identity.items():
                     if key not in conflicts and attrs.get(key) == value:

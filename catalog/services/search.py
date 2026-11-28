@@ -11,6 +11,7 @@ from django.utils import timezone
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from catalog.colors import query_color
 from catalog.models import BaseProduct, InteractionEvent
 from catalog.profiles import (
     BRAND_ALIASES,
@@ -108,11 +109,17 @@ def parse_query(query):
             result["ram_gb"] = value
     if result.get("category") == "clothing" and (size := _clothing_size(text)):
         result["size"] = size
+    color, _ = query_color(text, result.get("category", ""))
+    if color:
+        result["color"] = color
     return result
 
 
-def _query_terms(query):
+def _query_terms(query, *, color_span=None):
     text = normalize_search_text(query)
+    if color_span is not None:
+        start, end = color_span
+        text = text[:start] + " " + text[end:]
     text = _BUDGET.sub(" ", text)
     text = _RAM.sub(" ", text)
     for alias, brand in sorted(BRAND_ALIASES.items(), key=lambda item: -len(item[0])):
@@ -136,7 +143,14 @@ def search_products(
     category = category or inferred.get("category", "")
     if not category and any(filters.get(key) for key in CLOTHING_ATTRIBUTES):
         category = "clothing"
+    inferred_color, color_span = query_color(normalize_search_text(query), category)
+    selected_color = filters.get("color") or inferred_color
+    if selected_color:
+        filters["color"] = selected_color
     max_price = max_price if max_price not in (None, "") else inferred.get("max_price")
+    color_budget = bool(selected_color) and any(
+        value not in (None, "") for value in (min_price, max_price)
+    )
     qs = BaseProduct.objects.filter(live_data(), is_active=True).select_related(
         "category", "family"
     )
@@ -161,7 +175,8 @@ def search_products(
     }
     if category != "clothing" and "ram_gb" not in requested and inferred.get("ram_gb"):
         requested["ram_gb"] = inferred["ram_gb"]
-    storage = query_storage(_query_terms(query)) if category != "clothing" else None
+    terms = _query_terms(query, color_span=color_span)
+    storage = query_storage(terms) if category != "clothing" else None
     if "storage_gb" not in requested and storage is not None:
         requested["storage_gb"] = storage
     clothing_size = _clothing_size(normalize_search_text(query)) if category == "clothing" else ""
@@ -179,7 +194,6 @@ def search_products(
             ):
                 matching.append(product)
         products = matching
-    terms = _query_terms(query)
     if clothing_size:
         terms = _CLOTHING_SIZE.sub(" ", terms).strip()
     requested_model = (
@@ -208,6 +222,19 @@ def search_products(
         products,
         **{key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)},
     )
+    if color_budget:
+        # The amount and stock must describe the same selected color offer.
+        # Older observations remain available in broad inspection searches.
+        quotes = {
+            product_id: [
+                offer
+                for offer in rows
+                if offer.is_fresh
+                and offer.availability == "in_stock"
+                and offer.price_kind == "cash"
+            ]
+            for product_id, rows in quotes.items()
+        }
     for i, product in enumerate(products):
         haystack = normalize_search_text(
             f"{product.title} {product.brand} {product.model} {product.category.name}"
@@ -281,25 +308,28 @@ def search_products(
             sort=sort,
             **filters,
         )
-        return SearchResults(
+        output = SearchResults(
             exact,
             model_query=True,
             alternatives=alternatives[:6],
             source_offers=source_offers,
         )
-    return SearchResults(
-        result,
-        source_offers=search_source_offers(
-            terms=terms,
-            category=category,
-            brand=brand,
-            attributes=requested,
-            min_price=min_price,
-            max_price=max_price,
-            sort=sort,
-            **filters,
-        ),
-    )
+    else:
+        output = SearchResults(
+            result,
+            source_offers=search_source_offers(
+                terms=terms,
+                category=category,
+                brand=brand,
+                attributes=requested,
+                min_price=min_price,
+                max_price=max_price,
+                sort=sort,
+                **filters,
+            ),
+        )
+    output.selected_color = selected_color
+    return output
 
 
 def record_interaction(request, product, kind):

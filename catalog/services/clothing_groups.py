@@ -7,6 +7,8 @@ from django.conf import settings
 from django.urls import reverse
 from django.utils import timezone
 
+from catalog.colors import normalize_color
+from catalog.exact_identity import strict_identity
 from catalog.models import Offer
 from catalog.profiles import (
     EXACT_CONTRACT,
@@ -88,7 +90,9 @@ def _labels(options, field):
     for option in options:
         value = getattr(option, field)
         if value:
-            result.setdefault(normalize_text(value), value)
+            key = normalize_color(value) if field == "color" else normalize_text(value)
+            if key:
+                result.setdefault(key, value)
     return list(result.values())
 
 
@@ -169,7 +173,7 @@ def group_source_offers(offers, *, sort="relevance", require_current_price=False
     return display
 
 
-def _family_key(product):
+def clothing_family_key(product):
     if product.category.slug != "clothing" or not product.family_id:
         return ("product", product.pk)
     family = product.family
@@ -186,15 +190,25 @@ def _family_key(product):
             return ("product", product.pk)
     except (TypeError, ValueError):
         return ("product", product.pk)
-    fields = (
-        EXACT_FIELDS["clothing"]
-        if attrs.get("identity_contract") == EXACT_CONTRACT
-        else PROFILES["clothing"]["identity"]
-    )
+    if attrs.get("identity_contract") == EXACT_CONTRACT:
+        # An article/style identifier establishes the shared design. GTIN,
+        # part number, measurements, size and color may identify individual
+        # orderable variants; their prices still belong to separate products.
+        if not strict_identity("clothing", product.brand, product.model, attrs).eligible or not (
+            attrs.get("article_number") or attrs.get("style_code")
+        ):
+            return ("product", product.pk)
+        option_fields = {"size", "colorway", "gtin", "part_number", "size_range", "measurements"}
+        fields = [field for field in EXACT_FIELDS["clothing"] if field not in option_fields]
+        contract = EXACT_CONTRACT
+    else:
+        fields = [field for field in PROFILES["clothing"]["identity"] if field != "size"]
+        contract = "legacy"
     return (
         "family",
         family.pk,
-        *(str(attrs.get(field)) for field in fields if field != "size"),
+        contract,
+        *(str(attrs.get(field)) for field in fields),
     )
 
 
@@ -208,7 +222,7 @@ def group_verified_clothing(products, *, sort="relevance", require_current_price
             and product.min_price is None
         ):
             continue
-        groups.setdefault(_family_key(product), []).append(product)
+        groups.setdefault(clothing_family_key(product), []).append(product)
 
     def preference(product):
         return (
@@ -224,7 +238,24 @@ def group_verified_clothing(products, *, sort="relevance", require_current_price
             display.extend(members)
             continue
         sizes = list(dict.fromkeys(normalize_text(p.attributes.get("size")) for p in members))
-        if len(sizes) != len(members) or "" in sizes:
+        exact = members[0].attributes.get("identity_contract") == EXACT_CONTRACT
+        colors = (
+            list(dict.fromkeys(normalize_color(p.attributes.get("colorway")) for p in members))
+            if exact
+            else []
+        )
+        choices = (
+            {
+                (
+                    normalize_text(p.attributes.get("size")),
+                    normalize_color(p.attributes.get("colorway")),
+                )
+                for p in members
+            }
+            if exact
+            else {(size, "") for size in sizes}
+        )
+        if len(choices) != len(members) or "" in sizes or (exact and "" in colors):
             display.extend(members)
             continue
         representative = min(members, key=preference)
@@ -232,6 +263,7 @@ def group_verified_clothing(products, *, sort="relevance", require_current_price
         representative.clothing_family_title = representative.family.title
         representative.clothing_family_members = members
         representative.clothing_family_sizes = sizes
+        representative.clothing_family_colors = colors
         display.append(representative)
     if sort == "price_asc":
         display.sort(key=lambda p: (p.display_price is None, p.display_price or 0))

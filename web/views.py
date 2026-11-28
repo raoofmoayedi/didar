@@ -16,6 +16,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST, require_safe
 
+from catalog.colors import normalize_color
 from catalog.models import (
     BaseProduct,
     Category,
@@ -37,6 +38,12 @@ from catalog.services.clothing_groups import (
     build_clothing_group,
     group_source_offers,
     group_verified_clothing,
+)
+from catalog.services.color_display import (
+    attach_product_color_display,
+    image_color_confirmed,
+    product_color_options,
+    qualify_offer_images,
 )
 from catalog.services.observed_pricing import (
     observed_price_quotes,
@@ -85,6 +92,11 @@ def decorate(products):
     sellers = catalog_sellers(products)
     summaries = catalog_price_summaries([p for p in products if not hasattr(p, "min_price")])
     quotes = observed_price_quotes([p for p in products if not hasattr(p, "observed_quotes")])
+    qualify_offer_images(
+        offer
+        for product in products
+        for offer in getattr(product, "observed_quotes", quotes.get(product.pk, []))
+    )
     availability = {}
     now = timezone.now()
     oldest_observation = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
@@ -133,6 +145,12 @@ def decorate(products):
         )
         product.spec_preview = product_rows(product)[:3]
         offer = product.display_offer or offers_by_id.get(getattr(product, "price_offer_id", None))
+        attach_product_color_display(
+            product,
+            product.observed_quotes,
+            requested_color=getattr(product, "selected_color", ""),
+            priced_offer=offer,
+        )
         product.price_source = offer_source(offer) if offer else None
         for quote in product.observed_quotes:
             source = offer_source(quote)
@@ -190,6 +208,7 @@ def home(request):
         ).order_by("order", "pk")
     )
     results = search_products(sort="popular")
+    qualify_offer_images(results.source_offers)
     featured = {}
     for product in sorted(results, key=lambda p: (p.is_demo, p.display_price is None)):
         featured.setdefault(product.category_id, product)
@@ -240,6 +259,8 @@ def search_data(request, category_slug=None):
     data = form.cleaned_data.copy()
     query = data.pop("q", "")
     products = search_products(query, **data)
+    selected_color = getattr(products, "selected_color", "") or normalize_color(data.get("color"))
+    qualify_offer_images(products.source_offers)
     page = Paginator(products, 12).get_page(request.GET.get("page"))
     products.source_offer_page = Paginator(products.source_offers, 12).get_page(
         request.GET.get("offer_page")
@@ -256,6 +277,8 @@ def search_data(request, category_slug=None):
         filter_context.pop(field, None)
     if category_slug:
         filter_context["category"] = category_slug
+    if selected_color:
+        filter_context["color"] = selected_color
     query_string = filter_context.urlencode()
     for group in products.source_display_groups:
         if isinstance(group, ClothingGroup) and query_string:
@@ -268,9 +291,11 @@ def search_data(request, category_slug=None):
         request.GET.get("page")
     )
     visible = {p.pk: p for p in [*page, *products.display_product_page, *products.alternatives]}
+    for product in visible.values():
+        product.selected_color = selected_color
     decorate(visible.values())
-    if data.get("color"):
-        query_string = urlencode({"color": data["color"]})
+    if selected_color:
+        query_string = urlencode({"color": selected_color})
         for product in visible.values():
             product.detail_url = reverse("product", args=[product.pk]) + "?" + query_string
     return form, products, page
@@ -436,6 +461,10 @@ def product_detail(request, pk):
     shown_ids = {offer.pk for offer in offers} | {offer.pk for offer in other_registration_offers}
     observed_offers = [offer for offer in quotes if offer.pk not in shown_ids]
     headline_offer = headline_offer or observed_headline
+    attach_product_color_display(
+        product, quotes, requested_color=filters.get("color", ""), priced_offer=headline_offer
+    )
+    qualify_offer_images([*offers, *other_registration_offers, *quotes])
     history = price_history(product, **filters) if valid else []
     if valid:
         record_interaction(request, product, "view")
@@ -445,12 +474,27 @@ def product_detail(request, pk):
             compatible_authenticity(),
             variant__product=product,
             variant__is_current=True,
+            variant__page__source__enabled=True,
+            variant__page__source__store__is_active=True,
+            seller__is_active=True,
         )
         .exclude(color="")
         .values_list("color", flat=True)
         .distinct()
     )
-    colors = sorted(set(colors) | {offer.color for offer in quotes if offer.color})
+    colors = sorted(
+        {normalize_color(color) for color in [*colors, *(offer.color for offer in quotes)]} - {""}
+    )
+    if (
+        product.category.slug == "clothing"
+        and product.attributes.get("identity_contract") == "exact-v2"
+    ):
+        colors = [
+            color
+            for color in colors
+            if color == normalize_color(product.attributes.get("colorway"))
+        ]
+    color_options = product_color_options(product, colors, filters, request.GET) if valid else []
     siblings = BaseProduct.objects.filter(
         live_data(), is_active=True, category=product.category
     ).exclude(pk=product.pk)
@@ -476,6 +520,7 @@ def product_detail(request, pk):
             "other_registration_stores": other_registration_stores,
             "offer_form": form,
             "colors": colors,
+            "color_options": color_options,
             "history": history,
             "chart": history_chart(history),
             "anomalies": price_anomalies(product, **filters) if valid else [],
@@ -575,6 +620,7 @@ def store_detail(request, slug):
         .order_by("-last_seen_at", "pk")
     )
     offer_page = Paginator(observed_offers, 24).get_page(request.GET.get("offer_page"))
+    qualify_offer_images(offer_page.object_list)
     stale_before = timezone.now() - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
     for offer in offer_page:
         offer.is_stale = offer.last_seen_at < stale_before
@@ -637,6 +683,7 @@ def clothing_group_detail(request, page_id, seller_id):
     # A public listing is established by a current recorded positive price.
     # Its other real options remain visible even if unpriced or no longer available.
     options = list(offers.order_by("pk"))
+    qualify_offer_images(options)
     if not options:
         raise Http404
     selection = request.GET.get("offer")
@@ -694,6 +741,7 @@ def offer_detail(request, pk):
     from catalog.services.observed_pricing import public_observed_offers
 
     offer = get_object_or_404(public_observed_offers(), pk=pk)
+    qualify_offer_images([offer])
     variant = offer.variant
     attributes = variant.attributes if isinstance(variant.attributes, dict) else {}
     labels = PROFILES.get(variant.category.slug, {}).get("labels", {})
@@ -888,9 +936,14 @@ def serialize_product(product):
         "registration_unconfirmed": getattr(product, "registration_unconfirmed", False),
         "store_count": product.store_count,
         "is_demo": product.is_demo,
-        "image_url": safe_http_url(product.image_url),
-        "display_image_url": display_image_url(product.image_url),
-        "url": reverse("product", args=[product.pk]),
+        "image_url": safe_http_url(getattr(product, "display_image_url", product.image_url)),
+        "display_image_url": display_image_url(
+            getattr(product, "display_image_url", product.image_url)
+        ),
+        "image_color_confirmed": getattr(product, "display_image_confirmed", False),
+        "price_color": getattr(product, "display_price_color", ""),
+        "selected_color": getattr(product, "selected_color", ""),
+        "url": getattr(product, "detail_url", reverse("product", args=[product.pk])),
     }
 
 
@@ -903,7 +956,7 @@ def serialize_observed_offer(offer):
         "source_title": offer.variant.title,
         "image_url": safe_http_url(offer.variant.image_url),
         "display_image_url": display_image_url(offer.variant.image_url),
-        "image_color_confirmed": offer.variant.image_color_confirmed,
+        "image_color_confirmed": image_color_confirmed(offer),
         "source_url": source_product_url(offer.variant.page),
         "url": reverse("offer", args=[offer.pk]),
         "price": offer.price_toman,
@@ -1008,6 +1061,12 @@ def api_product(request, pk):
     quote_filters = {key: filters[key] for key in filters if request.GET.get(key)}
     quotes = observed_price_quotes([product], **quote_filters).get(product.pk, [])
     attach_price_display(product, quotes, summary=summary)
+    attach_product_color_display(
+        product,
+        quotes,
+        requested_color=filters.get("color", ""),
+        priced_offer=product.display_offer,
+    )
     data = serialize_product(product)
     data["observed_offers"] = [serialize_observed_offer(offer) for offer in quotes]
     data["attributes"] = product.attributes

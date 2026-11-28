@@ -94,6 +94,34 @@ def test_woocommerce_uses_observed_toman_and_actual_combination_stock():
     assert not b.get("_image_color_confirmed")
 
 
+def test_woocommerce_confirmed_color_images_are_selected_and_not_a_generic_hero():
+    result = parse(
+        crawler(),
+        variable(
+            row(1, "black", "l", image={"full_src": "/black.jpg"}),
+            row(2, "red", "l", image={"full_src": "/red.jpg"}),
+            row(3, "red", "xl", image={"full_src": "/red.jpg"}),
+        ),
+    )
+    assert [(v["color"], v["_image_color_confirmed"]) for v in result["variants"]] == [
+        ("مشکی", True),
+        ("قرمز", True),
+        ("قرمز", True),
+    ]
+    generic = parse(crawler(), variable(row(4, "black", "l", image={"full_src": "/hero.jpg"})))
+    assert not generic["variants"][0].get("_image_color_confirmed")
+
+
+def test_woocommerce_conflicting_selected_color_is_not_published_as_known():
+    selected = row(1, "black", "l", image={"full_src": "/red.jpg"})
+    selected["color"] = "Red"
+    result = parse(crawler(), variable(selected))
+    variant = result["variants"][0]
+    assert variant["color"] == ""
+    assert variant["_color_evidence"]["status"] == "conflict"
+    assert not variant.get("_image_color_confirmed")
+
+
 def test_wildcard_does_not_expand_options_or_claim_specific_size():
     result = parse(crawler(), variable(row(1, "", "")))
     assert len(result["variants"]) == 1

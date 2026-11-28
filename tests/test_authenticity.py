@@ -1,4 +1,5 @@
 from copy import deepcopy
+from datetime import timedelta
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -143,7 +144,9 @@ def test_reparse_versions_copy_identity_without_rewriting_price_evidence(catalog
     old.product = original
     old.save()
     evidence_ids = list(PriceObservation.objects.values_list("pk", flat=True))
-    current = ingest_record(source, replica)[0]
+    current = ingest_record(
+        source, replica, observed_at=old.offers.get().last_seen_at + timedelta(microseconds=1)
+    )[0]
     old.refresh_from_db()
     assert not old.is_current and current.revision == old.revision + 1
     assert current.product_id is None

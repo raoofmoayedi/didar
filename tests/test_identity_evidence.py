@@ -14,6 +14,7 @@ from ingestion.identity_evidence import (
     description_claims,
     property_claims,
     selected_claim,
+    source_identity_attributes,
     title_claims,
 )
 from ingestion.services import ingest_record
@@ -269,3 +270,61 @@ def test_explicit_equivalent_packaging_labels_normalize_without_guesses(source):
     assert variant.attributes["package"] == "standard"
     assert "identity_conflicts" not in variant.attributes
     assert not title_claims("phone", "Phone with box photo", "selected.title")
+
+
+def test_historical_color_identity_policy_replay_remains_unchanged():
+    raw = record("clothing")
+    item = raw["variants"][0]
+    item["_selected_claim_policy"] = "typed-v3"
+    item["_selected_identity"] = [selected_claim("colorway", "black", "old.selected.color")]
+    attrs, evidence = source_identity_attributes("clothing", raw, item, enrich=True)
+    assert attrs["colorway"] == "black"
+    assert evidence["colorway"]["value"] == "black"
+
+
+def test_conflicting_clothing_offer_and_identity_color_is_unconfirmed(source):
+    raw = record("clothing")
+    item = raw["variants"][0]
+    item.update(
+        color="سفید", image_url="https://shop.example/white.jpg", _image_color_confirmed=True
+    )
+    item["_selected_identity"] = [selected_claim("colorway", "black", "selected.color")]
+    variant = ingest_record(source, raw)[0]
+    assert "colorway" not in variant.attributes
+    assert "colorway" in variant.attributes["identity_conflicts"]
+    assert variant.offers.get().color == "" and not variant.image_color_confirmed
+    assert (
+        evidence_snapshot_for_variant(variant)["item"]["_identity_evidence"]["colorway"]["status"]
+        == "conflict"
+    )
+
+
+def test_same_price_color_photo_update_gets_fresh_observation_link(source):
+    raw = record()
+    item = raw["variants"][0]
+    item.update(
+        color="black", image_url="https://shop.example/first.jpg", _image_color_confirmed=True
+    )
+    variant = ingest_record(source, raw, observed_at=timezone.now() - timedelta(seconds=1))[0]
+    item["image_url"] = "https://shop.example/second.jpg"
+    updated = ingest_record(source, raw)[0]
+    assert updated.pk == variant.pk and updated.image_color_confirmed
+    assert updated.offers.get().color == "مشکی"
+    assert PriceObservation.objects.count() == 2
+    assert evidence_snapshot_for_variant(updated)["item"]["image_url"] == item["image_url"]
+
+
+def test_ingestion_withdraws_color_confidence_for_shared_photo(source):
+    raw = record()
+    item = raw["variants"][0]
+    item.update(
+        color="black", image_url="https://shop.example/shared.jpg", _image_color_confirmed=True
+    )
+    raw["variants"].append({**item, "external_id": "white", "color": "white"})
+    variants = ingest_record(source, raw)
+    assert all(not variant.image_color_confirmed for variant in variants)
+    assert all(
+        evidence_snapshot_for_variant(variant)["item"]["_image_color_verification"]
+        == "shared_image_across_colors"
+        for variant in variants
+    )

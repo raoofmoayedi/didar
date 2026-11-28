@@ -8,6 +8,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from catalog.colors import normalize_color
 from catalog.models import (
     BaseProduct,
     Category,
@@ -144,7 +145,7 @@ def _prepare(source, record):
         attrs = item.get("attributes") or {}
         if not isinstance(attrs, dict):
             raise RecordError("Variant attributes must be an object")
-        if item.get("_selected_identity"):
+        if item.get("_selected_identity") or item.get("_color_evidence"):
             raw_items[index]["_selected_claim_policy"] = SELECTED_CLAIM_POLICY
         attributes, identity_evidence = source_identity_attributes(
             category_slug,
@@ -159,6 +160,16 @@ def _prepare(source, record):
             raw_items[index]["_identity_contract"] = EXACT_CONTRACT
             raw_items[index]["_identity_evidence"] = identity_evidence
         identity = identity_key(category_slug, brand, model, attributes)
+        color = normalize_color(_text(item.get("color"), "color", 60))
+        selected_color = item.get("_color_evidence")
+        if isinstance(selected_color, dict) and selected_color.get("status") == "conflict":
+            color = ""
+        if category_slug == "clothing":
+            colorway = identity_evidence.get("colorway", {})
+            if colorway.get("status") == "conflict":
+                color = ""
+            elif colorway.get("status") == "observed" and not color:
+                color = normalize_color(colorway["value"])
         variant_data = {
             "external_id": external_id,
             "category": category,
@@ -172,6 +183,7 @@ def _prepare(source, record):
             "image_color_confirmed": bool(
                 item.get("_image_color_confirmed") is True
                 and item.get("image_url")
+                and color
                 and item.get("color")
             ),
             "identity_hash": identity,
@@ -211,11 +223,22 @@ def _prepare(source, record):
             "shipping_toman": shipping,
             "availability": _availability(item.get("availability", "unknown")),
             "condition": _condition(item.get("condition", "unknown")),
-            "color": normalize_text(_text(item.get("color"), "color", 60)),
+            "color": color,
             "warranty": _text(item.get("warranty"), "warranty", 150),
             "registration": _text(registration, "registration", 30),
         }
         prepared.append((variant_data, offer_data))
+    image_colors = {}
+    for variant_data, offer_data in prepared:
+        if variant_data["image_url"] and offer_data["color"]:
+            image_colors.setdefault(variant_data["image_url"], set()).add(offer_data["color"])
+    for index, (variant_data, offer_data) in enumerate(prepared):
+        if (
+            variant_data["image_color_confirmed"]
+            and len(image_colors.get(variant_data["image_url"], ())) > 1
+        ):
+            variant_data["image_color_confirmed"] = False
+            raw_items[index]["_image_color_verification"] = "shared_image_across_colors"
     return page_data, prepared, raw
 
 

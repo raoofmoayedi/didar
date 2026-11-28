@@ -13,6 +13,20 @@ def safe_http_url(value):
     return validate_http_url(value)
 
 
+@register.filter
+def visual_image_url(product):
+    return display_image_url(
+        getattr(product, "display_image_url", getattr(product, "image_url", ""))
+    )
+
+
+@register.filter
+def offer_image_confirmed(offer):
+    from catalog.services.color_display import image_color_confirmed
+
+    return image_color_confirmed(offer)
+
+
 TRANSLATION = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 LABELS = {
     "new": "نو",

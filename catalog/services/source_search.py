@@ -6,6 +6,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
 
+from catalog.colors import filter_color, normalize_color
 from catalog.profiles import UNKNOWN, normalize_attributes, normalize_text
 from catalog.services.model_search import model_tokens
 from catalog.services.observed_pricing import public_observed_offers
@@ -110,7 +111,16 @@ def search_source_offers(
         offers = offers.filter(price_toman__gte=min_price)
     if max_price not in (None, ""):
         offers = offers.filter(price_toman__lte=max_price)
-    for key in ("color", "condition", "registration"):
+    color = filters.get("color")
+    if color:
+        offers = filter_color(offers, color)
+        if any(value not in (None, "") for value in (min_price, max_price)):
+            offers = offers.filter(
+                availability="in_stock",
+                price_kind="cash",
+                last_seen_at__gte=timezone.now() - timedelta(hours=settings.PRICE_MAX_AGE_HOURS),
+            )
+    for key in ("condition", "registration"):
         if filters.get(key) and filters[key] != "any":
             offers = offers.filter(**{key: normalize_text(filters[key])})
     result = []
@@ -127,7 +137,7 @@ def search_source_offers(
                 + (
                     " " + clothing_search_text(variant.attributes, color=offer.color)
                     if variant.category.slug == "clothing"
-                    else ""
+                    else f" {offer.color} {normalize_color(offer.color)}"
                 )
             )
             if variant.category.slug == "clothing":

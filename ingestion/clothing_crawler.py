@@ -6,9 +6,15 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from catalog.colors import normalize_color
 from catalog.profiles import UNKNOWN, normalize_brand, normalize_text
 
-from .crawlers import JSONLDCrawler
+from .crawlers import (
+    JSONLDCrawler,
+    _color_evidence,
+    _color_observation,
+    _remove_shared_color_confirmation,
+)
 from .http import CrawlError
 from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
@@ -466,7 +472,8 @@ def _selected_options(row, labels, variant_id):
         else:
             option, facts = display, []
         claims.extend(facts or [selected_claim(dimension, display, source)])
-        if dimension in selected and normalize_text(selected[dimension]) != normalize_text(option):
+        normalize = normalize_color if dimension == "colorway" else normalize_text
+        if dimension in selected and normalize(selected[dimension]) != normalize(option):
             conflicts.add(dimension)
             unresolved.append(key)
         else:
@@ -490,7 +497,22 @@ def _size_claims(claims):
 
 def _consistent_fact(claims, field):
     values = [claim.get("value", claim["raw"]) for claim in claims if claim["field"] == field]
+    if field == "colorway":
+        return _selected_color_evidence(claims)["value"]
     return values[0] if values and len({normalize_text(value) for value in values}) == 1 else ""
+
+
+def _selected_color_evidence(claims):
+    return _color_evidence(
+        [
+            {
+                **_color_observation(claim.get("value", claim["raw"]), claim["source"]),
+                "raw": claim["raw"],
+            }
+            for claim in claims
+            if claim["field"] == "colorway"
+        ]
+    )
 
 
 def _discard_size_claims(variant):
@@ -552,6 +574,8 @@ class ClothingCrawler(JSONLDCrawler):
                 record["attributes"].pop(field, None)
         for variant in record["variants"]:
             variant["image_url"] = _product_photo(url, variant.get("image_url"))
+            if not variant["image_url"] or not variant.get("color"):
+                variant.pop("_image_color_confirmed", None)
             variant["attributes"] = _title_attributes(
                 variant.get("title") or record["title"], _attributes(variant.get("attributes", {}))
             )
@@ -567,10 +591,13 @@ class ClothingCrawler(JSONLDCrawler):
                 # Do not retain the parent's default size/color/identifiers.
                 for field in SKU_FIELDS:
                     variant["attributes"].pop(field, None)
-                    selected = _consistent_fact(facts, field)
+                    selected = (
+                        variant.get("color", "")
+                        if field == "colorway"
+                        else _consistent_fact(facts, field)
+                    )
                     if selected != "":
                         variant["attributes"][field] = selected
-                variant["color"] = _consistent_fact(facts, "colorway")
             elif selected_size := _consistent_fact(facts, "size"):
                 variant["attributes"]["size"] = selected_size
             if self.source.config.get("page_level_offers") is True:
@@ -583,6 +610,10 @@ class ClothingCrawler(JSONLDCrawler):
                     variant["attributes"].pop(field, None)
                     record["attributes"].pop(field, None)
                 variant["color"] = ""
+                variant.pop("_image_color_confirmed", None)
+                variant.setdefault("_color_evidence", {"observations": []}).update(
+                    status="page_quote_only", value=""
+                )
                 variant["_selected_identity"] = [
                     claim
                     for claim in variant["_selected_identity"]
@@ -800,10 +831,12 @@ class ClothingCrawler(JSONLDCrawler):
                     or _consistent_fact(selected_facts, "style_code")
                     or _consistent_fact(selected_facts, "part_number")
                 )
-                color = _consistent_fact(selected_facts, "colorway")
+                color_evidence = _selected_color_evidence(selected_facts)
+                color = color_evidence["value"]
                 size = _consistent_fact(selected_facts, "size")
                 if "colorway" in variable_fields and "colorway" not in choices:
                     color = ""
+                    color_evidence.update(status="unresolved", value="")
                 if "size" in variable_fields and "size" not in choices:
                     size = ""
                 stock = "unknown"
@@ -851,6 +884,7 @@ class ClothingCrawler(JSONLDCrawler):
                         "model": selected_model,
                         "attributes": {"size": size} if size else {},
                         "color": color,
+                        "_color_evidence": color_evidence,
                         "image_url": photo,
                         "price": amount,
                         "currency": "IRT",
@@ -874,6 +908,8 @@ class ClothingCrawler(JSONLDCrawler):
                         },
                     }
                 )
+                if photo and color and photo != hero:
+                    variants[-1]["_image_color_confirmed"] = True
         else:
             # An AJAX-only variable catalogue does not establish a purchasable
             # size or price. Preserve the page and retry on the next refresh.
@@ -886,6 +922,7 @@ class ClothingCrawler(JSONLDCrawler):
                     "price_kind": "unknown",
                 }
             )
+        _remove_shared_color_confirmation(variants)
         return {
             "external_id": identifier,
             "url": url,

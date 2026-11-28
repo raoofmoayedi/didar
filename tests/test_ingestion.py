@@ -304,7 +304,9 @@ def test_reused_page_url_creates_fresh_unmatched_revision(source, record):
     old.save()
     changed = copy.deepcopy(record)
     changed["model"] = "Galaxy S25"
-    fresh = ingest_record(source, changed)[0]
+    fresh = ingest_record(
+        source, changed, observed_at=old.offers.get().last_seen_at + timedelta(microseconds=1)
+    )[0]
     old.refresh_from_db()
     assert fresh.pk != old.pk and fresh.revision == 2 and fresh.is_current
     assert fresh.product_id is None and not fresh.human_verified and fresh.status == "unmatched"

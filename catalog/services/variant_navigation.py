@@ -7,6 +7,7 @@ from django.conf import settings
 from django.urls import reverse
 from django.utils import timezone
 
+from catalog.colors import normalize_color
 from catalog.models import BaseProduct
 from catalog.profiles import (
     EXACT_CONTRACT,
@@ -18,6 +19,7 @@ from catalog.profiles import (
     normalize_brand,
     normalize_text,
 )
+from catalog.services.clothing_groups import clothing_family_key
 from catalog.services.observed_pricing import public_observed_offers
 from catalog.services.pricing import price_summaries
 from catalog.services.visibility import live_data
@@ -68,6 +70,8 @@ def _label(entity, fields):
                     value, "رجیستری نامشخص"
                 )
             )
+        elif key == "colorway":
+            parts.append(f"رنگ {normalize_color(value) or 'نامشخص'}")
         else:
             parts.append(f"{LABELS.get(key, key)} {value}")
     return " · ".join(parts) or entity.title
@@ -99,14 +103,36 @@ def family_variants(product, *, filters=None, explicit_filters=None, valid=True)
         .order_by("pk")
     )
     siblings = [candidate for candidate in candidates if _same_model(product, candidate)]
+    exact_clothing = (
+        product.category.slug == "clothing"
+        and product.attributes.get("identity_contract") == EXACT_CONTRACT
+    )
+    if product.category.slug == "clothing":
+        key = clothing_family_key(product)
+        siblings = [candidate for candidate in siblings if clothing_family_key(candidate) == key]
     if len(siblings) < 2 or product.pk not in {candidate.pk for candidate in siblings}:
         return []
+    if exact_clothing and len(
+        {
+            (
+                normalize_text(sibling.attributes.get("size")),
+                normalize_color(sibling.attributes.get("colorway")),
+            )
+            for sibling in siblings
+        }
+    ) != len(siblings):
+        return []
     fields = _distinct_fields(siblings)
+    if exact_clothing:
+        fields = [field for field in ("size", "colorway") if field in fields]
     filters = filters or {}
     conditions = {
         key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)
     }
-    summaries = price_summaries(siblings, **conditions) if valid else {}
+    summary_conditions = {
+        key: value for key, value in conditions.items() if not exact_clothing or key != "color"
+    }
+    summaries = price_summaries(siblings, **summary_conditions) if valid else {}
     query = (
         urlencode({key: value for key, value in conditions.items() if key in explicit_filters})
         if valid and explicit_filters is not None
@@ -118,11 +144,20 @@ def family_variants(product, *, filters=None, explicit_filters=None, valid=True)
     for sibling in siblings:
         price = summaries.get(sibling.pk, {}).get("min_price")
         url = reverse("product", args=[sibling.pk])
+        sibling_query = query
+        if valid and exact_clothing:
+            selection = {
+                key: value
+                for key, value in summary_conditions.items()
+                if explicit_filters is None or key in explicit_filters
+            }
+            selection["color"] = normalize_color(sibling.attributes.get("colorway"))
+            sibling_query = urlencode(selection)
         options.append(
             {
                 "id": sibling.pk,
                 "label": _label(sibling, fields),
-                "url": url + (f"?{query}" if query else ""),
+                "url": url + (f"?{sibling_query}" if sibling_query else ""),
                 "price": price,
                 "selected": sibling.pk == product.pk,
                 "stock_label": "" if price is not None else "قیمت قابل مقایسه در دسترس نیست",
@@ -158,8 +193,8 @@ def source_variant_options(offer):
             and row.price_kind == "cash"
         )
         parts = [_label(row.variant, fields)] if fields else []
-        if row.color:
-            parts.append(row.color)
+        if normalize_color(row.color):
+            parts.append(normalize_color(row.color))
         if row.registration != "not_applicable":
             parts.append(
                 {"registered": "رجیسترشده", "unregistered": "رجیسترنشده"}.get(

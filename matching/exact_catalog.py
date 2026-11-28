@@ -5,6 +5,7 @@ from difflib import SequenceMatcher
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
+from catalog.colors import normalize_color
 from catalog.exact_identity import EXACT_CONTRACT, strict_identity
 from catalog.models import BaseProduct, SourceVariant
 from catalog.profiles import UNKNOWN, normalize_brand, normalize_text
@@ -88,7 +89,24 @@ def _catalog_candidates(variant, identity):
         is_active=True,
         is_demo=False,
     ).select_related("category")
-    return [p for p in products if exact_identity_for(p).key == identity.key]
+    matches = []
+    for product in products:
+        if exact_identity_for(product).key == identity.key:
+            matches.append(product)
+            continue
+        if identity.category == "clothing":
+            # A historical color spelling can identify the same option. Keep
+            # the recorded key immutable and route that candidate for review.
+            attributes = {
+                **product.attributes,
+                "colorway": normalize_color(product.attributes.get("colorway")),
+            }
+            equivalent = strict_identity(
+                product.category.slug, product.brand, product.model, attributes
+            )
+            if equivalent.eligible and equivalent.key == identity.key:
+                matches.append(product)
+    return matches
 
 
 def _source_review_candidates(variant):

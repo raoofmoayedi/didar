@@ -2,6 +2,7 @@
 
 import re
 
+from catalog.colors import normalize_color
 from catalog.profiles import (
     ALIASES,
     EXACT_FIELDS,
@@ -23,7 +24,8 @@ from ingestion.digital_evidence import (
 # Recognize only labelled properties. A local SKU, product URL or photograph is
 # never a manufacturer identifier or proof of a particular configuration.
 PUBLIC_IDENTITY_SCOPE = "public-selected-v2"
-SELECTED_CLAIM_POLICY = "typed-v3"
+SELECTED_CLAIM_POLICY = "typed-v4"
+_TYPED_CLAIM_POLICIES = {"typed-v3", SELECTED_CLAIM_POLICY}
 
 _PACKAGE_ALIASES = {
     "استاندارد": "standard",
@@ -362,13 +364,16 @@ def source_identity_attributes(category, record, item, *, enrich=False):
                 unverified[key] = attrs.pop(key)
     evidence = {}
     selected = item.get("_selected_identity") or []
-    if item.get("_selected_claim_policy") == SELECTED_CLAIM_POLICY:
+    policy = item.get("_selected_claim_policy")
+    if policy in _TYPED_CLAIM_POLICIES:
         selected = reconcile_digital_claims(selected)
     for claim in selected:
         if not isinstance(claim, dict) or claim.get("field") not in applicable:
             continue
         field = claim["field"]
         raw = claim.get("value", claim.get("raw"))
+        if policy == SELECTED_CLAIM_POLICY and field == "colorway":
+            raw = normalize_color(raw)
         observation = {"source": claim.get("source"), "raw": claim.get("raw")}
         try:
             normalized = normalize_attributes(
@@ -403,7 +408,29 @@ def source_identity_attributes(category, record, item, *, enrich=False):
             evidence.setdefault(field, {"observations": []})["observations"].append(observation)
 
     conflicts = set(attrs.get("identity_conflicts", []))
-    meaningful = explicit_contract
+    color_scope_applied = False
+    if policy == SELECTED_CLAIM_POLICY and category == "clothing":
+        selected_color = item.get("_color_evidence")
+        if isinstance(selected_color, dict) and selected_color.get("status") == "conflict":
+            color_scope_applied = True
+            conflicts.add("colorway")
+            attrs.pop("colorway", None)
+            evidence.setdefault("colorway", {"observations": []})
+        elif (
+            isinstance(selected_color, dict)
+            and selected_color.get("status") == "missing"
+            and "colorway" not in evidence
+        ):
+            color_scope_applied = True
+            attrs.pop("colorway", None)
+        offered = normalize_color(item.get("color"))
+        if offered and "colorway" in evidence:
+            observations = evidence["colorway"]["observations"]
+            if any(row["normalized"] != offered for row in observations):
+                observations.append(
+                    {"source": "variant.color", "raw": item.get("color"), "normalized": offered}
+                )
+    meaningful = explicit_contract or color_scope_applied
     for field, entry in evidence.items():
         values = []
         for observation in entry["observations"]:
@@ -414,11 +441,11 @@ def source_identity_attributes(category, record, item, *, enrich=False):
             old = normalize_attributes(
                 category, {field: attrs[field], "identity_contract": EXACT_CONTRACT}
             ).get(field)
-            if item.get("_selected_claim_policy") == SELECTED_CLAIM_POLICY and field == "package":
+            if policy in _TYPED_CLAIM_POLICIES and field == "package":
                 old = _PACKAGE_ALIASES.get(old, old)
-            if item.get(
-                "_selected_claim_policy"
-            ) == SELECTED_CLAIM_POLICY and field in digital_typed_fields(category):
+            if policy == SELECTED_CLAIM_POLICY and field == "colorway":
+                old = normalize_color(old) or None
+            if policy in _TYPED_CLAIM_POLICIES and field in digital_typed_fields(category):
                 typed_old = [
                     claim.get("value", claim.get("raw"))
                     for claim in digital_property_claims(
@@ -490,7 +517,20 @@ def snapshot_identity_evidence(raw, external_id):
             "_selected_properties",
             "_selected_text",
             "_registration_evidence",
+            "_color_evidence",
+            "_image_evidence",
+            "_image_color_verification",
         )
         if item.get(key)
     }
+    if (
+        item.get("_image_color_confirmed")
+        or item.get("_image_evidence")
+        or item.get("_image_color_verification")
+    ):
+        evidence["color_image"] = {
+            "url": item.get("image_url"),
+            "color": item.get("color"),
+            "confirmed": item.get("_image_color_confirmed") is True,
+        }
     return evidence or None

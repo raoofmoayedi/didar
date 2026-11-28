@@ -78,6 +78,29 @@ def test_phone_title_requires_labels_and_does_not_invent_network_or_package():
     assert phone_title_identity("گوشی موبایل شیائومی Redmi 15C 4G", "samsung").get("model") is None
 
 
+@pytest.mark.parametrize("suffix", ["رنگ مشکی", "رنگ: سفید", "color blue", "Colour: black"])
+def test_explicit_color_label_does_not_split_technical_phone_model(suffix):
+    assert phone_title_identity("mobile phone model Alpha " + suffix)["model"] == "alpha"
+
+
+def test_color_word_in_real_model_name_is_not_a_color_label():
+    assert phone_title_identity("mobile phone model Alpha Color Pro")["model"] == "alpha color pro"
+
+
+def test_phone_jsonld_does_not_infer_a_color_from_title_label_alone():
+    record = parse_product("گوشی موبایل مدل Alpha رنگ مشکی ظرفیت 128 گیگابایت")
+    variant = record["variants"][0]
+    assert variant["model"] == "alpha"
+    assert not variant.get("color")
+    assert not variant.get("_image_color_confirmed")
+
+
+def test_phone_jsonld_keeps_selected_structured_color_independent_of_model():
+    record = parse_product("گوشی موبایل مدل Alpha رنگ مشکی ظرفیت 128 گیگابایت", color="black")
+    variant = record["variants"][0]
+    assert variant["model"] == "alpha" and variant["color"] == "مشکی"
+
+
 @pytest.mark.parametrize(
     "title",
     [
@@ -165,7 +188,7 @@ def test_numeric_merchant_mpn_is_replaced_with_explicit_model_not_published_with
     assert variant["model"] == "galaxy a57"
     assert variant["brand"] == "samsung"
     assert variant["attributes"] == {"storage_gb": 256, "ram_gb": 8}
-    assert record["_parser_version"] == "phone-jsonld-5"
+    assert record["_parser_version"] == "phone-jsonld-6"
     assert variant["price"] == "123000000" and variant["currency"] == "IRR"
     assert variant["registration"] is None
 

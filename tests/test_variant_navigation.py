@@ -112,6 +112,61 @@ def test_digital_search_color_matches_same_offer(client, family_catalog):
     assert data["results"][0]["display_price"] == 55_000_000
 
 
+def test_selected_color_uses_its_own_image_and_preserves_same_offer_price(client, family_catalog):
+    _, product, _, black = family_catalog
+    blue = Offer.objects.get(variant__product=product, color="آبی")
+    product.image_url = "https://images.example/black.jpg"
+    product.save(update_fields=["image_url"])
+    black.variant.image_url = product.image_url
+    black.variant.image_color_confirmed = True
+    black.variant.save(update_fields=["image_url", "image_color_confirmed"])
+    blue.variant.image_url = "https://images.example/blue.jpg"
+    blue.variant.image_color_confirmed = True
+    blue.variant.save(update_fields=["image_url", "image_color_confirmed"])
+
+    detail = client.get(reverse("product", args=[product.pk]), {"color": "Blue"})
+    shown = detail.context["product"]
+    assert shown.display_image_url == blue.variant.image_url
+    assert shown.display_image_confirmed and shown.display_price_color == "آبی"
+    assert detail.context["summary"]["min_price"] == blue.price_toman
+    options = {option["color"]: option for option in detail.context["color_options"]}
+    assert options["آبی"]["selected"] and options["آبی"]["price"] == blue.price_toman
+    assert options["مشکی"]["price"] == black.price_toman
+    api = client.get(reverse("api_product", args=[product.pk]), {"color": "ابی"}).json()
+    assert api["image_url"] == blue.variant.image_url and api["image_color_confirmed"]
+    assert api["price_color"] == "آبی"
+    search = client.get(reverse("api_search"), {"q": "گوشی آبی"}).json()
+    row = next(row for row in search["results"] if row["id"] == product.pk)
+    assert row["selected_color"] == "آبی" and "color=" in row["url"]
+    assert row["image_url"] == blue.variant.image_url
+
+
+def test_unknown_selected_color_does_not_show_another_color_image(client, family_catalog):
+    first, _, first_offer, _ = family_catalog
+    first.image_url = "https://images.example/black.jpg"
+    first.save(update_fields=["image_url"])
+    first_offer.variant.image_url = first.image_url
+    first_offer.variant.image_color_confirmed = True
+    first_offer.variant.save(update_fields=["image_url", "image_color_confirmed"])
+    response = client.get(reverse("product", args=[first.pk]), {"color": "بنفش"})
+    assert response.context["product"].display_image_url == ""
+    assert response.context["summary"]["min_price"] is None
+    assert not response.context["product"].display_image_confirmed
+
+
+def test_legacy_shared_image_cannot_claim_two_different_colors(client, family_catalog):
+    _, product, _, black = family_catalog
+    blue = Offer.objects.get(variant__product=product, color="آبی")
+    for offer in (black, blue):
+        offer.variant.image_url = "https://images.example/shared.jpg"
+        offer.variant.image_color_confirmed = True
+        offer.variant.save(update_fields=["image_url", "image_color_confirmed"])
+    api = client.get(reverse("api_product", args=[product.pk]), {"color": "آبی"}).json()
+    assert api["image_url"] == blue.variant.image_url
+    assert not api["image_color_confirmed"]
+    assert not api["display_offer"]["image_color_confirmed"]
+
+
 def test_offer_variant_navigation_uses_same_source_page_only(client, family_catalog):
     first, second, first_offer, second_offer = family_catalog
     source = second_offer.variant.page.source

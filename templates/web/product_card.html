@@ -9,6 +9,7 @@
     {% if item.attributes.identity_contract == 'exact-v2' %}{% if item.attributes.registration == 'registered' %}<small>رجیستر شده</small>{% elif item.attributes.registration == 'unregistered' %}<small>رجیستر نشده</small>{% endif %}{% endif %}
     {% if item.is_clothing_family %}
       {% include 'web/components/attribute_chips.html' with values=item.clothing_family_sizes label='سایز' size_labels=True only %}
+      {% include 'web/components/attribute_chips.html' with values=item.clothing_family_colors label='رنگ' only %}
     {% else %}
       <div class="spec-chips">{% for label,value in item.spec_preview %}<span title="{{ label }}">{{ value|spec_value }}</span>{% endfor %}</div>
     {% endif %}
@@ -21,7 +22,8 @@
         {% if item.display_price != None and item.registration_unconfirmed %}<small class="block muted">رجیستری متفاوت یا اعلام‌نشده</small>{% endif %}
       {% endif %}
     </div>
-    {% if item.is_clothing_family and item.display_price != None %}<p class="muted clothing-card-note">قیمت سایز {{ item.attributes.size|upper|fa }}</p>{% endif %}
+    {% if item.is_clothing_family and item.display_price != None %}<p class="muted clothing-card-note">قیمت سایز {{ item.attributes.size|upper|fa }}{% if item.display_price_color %}، رنگ {{ item.display_price_color }}{% endif %}</p>{% elif item.display_price_color and item.display_price != None %}<p class="muted">رنگ این قیمت: {{ item.display_price_color }}</p>{% endif %}
+    {% if item.color_image_caption %}<small class="muted">{{ item.color_image_caption }}</small>{% endif %}
     {% include 'web/price_source.html' with source=item.price_source %}
     {% if item.source_links %}<div class="other-source-links">{% for source in item.source_links %}<a class="source-product-link" href="{{ source.url }}" target="_blank" rel="noopener noreferrer">صفحه محصول در {{ source.name }} ↗</a>{% endfor %}</div>{% endif %}
     <p class="card-sellers"><a href="{{ card_url }}{% if not item.is_clothing_family %}#offers{% endif %}" aria-label="مشاهدهٔ فروشندگان و قیمت‌های {{ item.clothing_family_title|default:item.title }}">{% if item.is_clothing_family %}سایزها و قیمت‌ها ←{% elif item.observed_summary.offer_count %}قیمت {{ item.observed_summary.store_count|fa }} فروشنده ←{% else %}جزئیات محصول ←{% endif %}</a></p>

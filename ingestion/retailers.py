@@ -10,9 +10,10 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
 
+from catalog.colors import COLOR_ALIASES
 from catalog.profiles import PROFILES, normalize_attributes, normalize_brand, normalize_text
 
-from .crawlers import JSONLDCrawler
+from .crawlers import JSONLDCrawler, _color_evidence, _color_observation
 from .digital_evidence import (
     digital_property_claims,
     digital_text_claims,
@@ -124,6 +125,76 @@ def image_url(base, value):
     )
 
 
+def _marketplace_color_observation(raw, source):
+    """A marketplace option is a color only when its own label is unambiguous."""
+    label = raw.get("value", raw.get("name")) if isinstance(raw, dict) else raw
+    code = normalize_text(raw.get("code")) if isinstance(raw, dict) else ""
+    text = normalize_text(label) if isinstance(label, str) else ""
+    # A list of alternatives is not an observed selection. An actual compound
+    # colorway label (e.g. black-blue) is kept intact when the row selects it.
+    competing = bool(re.search(r"[,،;؛|]|(?<!\w)(?:یا|or)(?!\w)", text))
+    return {
+        **_color_observation(label, source),
+        "raw_option": raw,
+        "code": code,
+        "ambiguous": competing or isinstance(label, (list, dict)),
+    }
+
+
+def _selected_color(*observations):
+    evidence = _color_evidence(list(observations))
+    codes = {row["code"] for row in observations if row["code"] and row["normalized"]}
+    status = (
+        "conflict"
+        if evidence["status"] == "conflict" or len(codes) > 1
+        else "ambiguous"
+        if any(row["ambiguous"] for row in observations)
+        else evidence["status"]
+    )
+    return {
+        **evidence,
+        "status": status,
+        "value": evidence["value"] if status == "observed" else "",
+        "code": next(iter(codes), "") if status == "observed" else "",
+        "observations": list(observations),
+    }
+
+
+def _option_photo(base, raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        photo = image_url(base, raw)
+        parts = urlsplit(photo)
+    except ValueError:
+        return ""
+    return (
+        photo
+        if parts.scheme in {"http", "https"}
+        and parts.hostname
+        and not (parts.username or parts.password)
+        else ""
+    )
+
+
+def _option_id(raw):
+    return (
+        str(raw)
+        if raw is not None and isinstance(raw, (str, int)) and not isinstance(raw, bool)
+        else ""
+    )
+
+
+def strip_labeled_color_suffix(value):
+    """Remove only an explicit color label from a digital model description."""
+    aliases = "|".join(re.escape(alias) for names in COLOR_ALIASES.values() for alias in names)
+    return re.split(
+        rf"\s+(?:رنگ(?=\s|[:：])|colou?r(?=\s*[:：])|colou?r(?=\s+(?:{aliases})(?!\w)))",
+        value,
+        maxsplit=1,
+    )[0]
+
+
 def canonical_model(raw, brand, category):
     value = normalize_text(clean(raw))
     brand = normalize_brand(brand)
@@ -137,6 +208,10 @@ def canonical_model(raw, brand, category):
     )
     value = re.sub(r"\s*[-–]\s*(?:vietnam|india|china)\s*$", "", value)
     value = re.sub(r"\b(?:vietnam|india|china)\s*$", "", value)
+    # A labeled appearance at the end of a seller title is an option, not a
+    # technical model identifier. Never strip unlabeled manufacturer editions.
+    if category != "clothing":
+        value = strip_labeled_color_suffix(value)
     if category != "phone":
         value = re.sub(
             r"\b(?:(?:true )?(?:wireless |bluetooth )?earbuds?|headphones?|earphones?|smart ?watch|laptop|tablet|monitor|television)\s*$",
@@ -151,7 +226,9 @@ def explicit_title_model(title):
     match = re.search(r"مدل\s+(.+)", clean(title))
     if not match:
         return ""
-    return re.split(r"\s+(?:ظرفیت|حافظه|رم|سایز|اندازه)\s+", match[1])[0].strip()
+    return re.split(r"\s+(?:ظرفیت|حافظه|رم|سایز|اندازه|رنگ)(?:\s*[:：]\s*|\s+)", match[1])[
+        0
+    ].strip()
 
 
 def technical_attributes(category, properties, raw_model, title, *, evidence=None):
@@ -494,7 +571,7 @@ class RetailerCrawler(JSONLDCrawler):
 
 class TechnolifeCrawler(RetailerCrawler):
     host = "www.technolife.com"
-    parser_version = "technolife-7"
+    parser_version = "technolife-8"
 
     @staticmethod
     def product_image(soup, info, url):
@@ -561,20 +638,22 @@ class TechnolifeCrawler(RetailerCrawler):
         ]
         image, image_selection = self.product_image(soup, info, url)
         color_images = {}
+        photo_roles = {}
         for item in info.get("color_items") or []:
-            color = item.get("color") or {}
-            photo = (item.get("image") or {}).get("image")
-            if color.get("value") and photo:
-                key = (normalize_text(color["value"]), normalize_text(color.get("code")))
-                color_images.setdefault(key, set()).add(image_url(url, photo))
+            observation = _marketplace_color_observation(
+                item.get("color"), "product_info.color_items"
+            )
+            photo = _option_photo(url, (item.get("image") or {}).get("image"))
+            if photo:
+                key = (observation["normalized"], observation["code"])
+                photo_roles.setdefault(photo, set()).add(key)
+                if key[0] and not observation["ambiguous"]:
+                    color_images.setdefault(key, set()).add(photo)
         variants = []
         seen = {}
         for group in groups:
             if not isinstance(group, dict) or not isinstance(group.get("seller_items"), list):
                 raise CrawlError("Technolife seller group is incomplete")
-            color = group.get("color") or {}
-            color_key = (normalize_text(color.get("value")), normalize_text(color.get("code")))
-            photos = color_images.get(color_key, set())
             for offer in group["seller_items"]:
                 if not isinstance(offer, dict):
                     raise CrawlError("Technolife seller item is invalid")
@@ -593,6 +672,12 @@ class TechnolifeCrawler(RetailerCrawler):
                     if offer.get("discounted_price") is not None
                     else offer.get("price")
                 )
+                color = _selected_color(
+                    _marketplace_color_observation(
+                        group.get("color"), "seller_items_component.color"
+                    ),
+                    _marketplace_color_observation(offer.get("color"), "seller_items.color"),
+                )
                 variants.append(
                     {
                         "external_id": identifier,
@@ -601,7 +686,8 @@ class TechnolifeCrawler(RetailerCrawler):
                         "price_kind": "cash",
                         "availability": stock_claim(offer.get("available")),
                         "condition": offer.get("itemCondition"),
-                        "color": (group.get("color") or {}).get("value", ""),
+                        "color": color["value"],
+                        "_color_evidence": color,
                         "warranty": clean(offer.get("guarantee"))[:150],
                         "registration": defaults.get("registration"),
                         "marketplace_seller": offer.get("seller"),
@@ -628,15 +714,19 @@ class TechnolifeCrawler(RetailerCrawler):
                     offer.get("description"),
                     "technolife.seller_item.description",
                 )
-                if len(photos) == 1:
+                color_key = (color["value"], color["code"])
+                photos = color_images.get(color_key, set())
+                if color["status"] == "observed" and len(photos) == 1:
                     photo = next(iter(photos))
-                    variants[-1]["image_url"] = photo
-                    variants[-1]["_image_color_confirmed"] = True
-                    variants[-1]["_image_evidence"] = {
-                        "source": "product_info.color_items",
-                        "color": color,
-                        "image_url": photo,
-                    }
+                    if photo_roles[photo] == {color_key}:
+                        variants[-1]["image_url"] = photo
+                        variants[-1]["_image_color_confirmed"] = True
+                        variants[-1]["_image_evidence"] = {
+                            "source": "product_info.color_items",
+                            "color": color["value"],
+                            "color_code": color["code"],
+                            "image_url": photo,
+                        }
         if not variants:
             variants = [
                 {
@@ -697,7 +787,7 @@ class TechnolifeCrawler(RetailerCrawler):
 
 class FarnaaCrawler(RetailerCrawler):
     host = "farnaa.com"
-    parser_version = "farnaa-6"
+    parser_version = "farnaa-7"
 
     def parse_html(self, html, url, defaults=None, mapping=None):
         defaults = defaults or {}
@@ -746,11 +836,37 @@ class FarnaaCrawler(RetailerCrawler):
         # The retailer's color picker and gallery share ProductOptionId. The
         # first tagged full-size slide is the image selected by that color.
         color_images = {}
+        image_options = {}
         for item in soup.select("#big-pic > .item[data]"):
             img = item.select_one("img[src]")
             option_id = item.get("data")
             if option_id and img and img.get("src"):
-                color_images.setdefault(option_id, image_url(url, img["src"]))
+                photo = _option_photo(url, img["src"])
+                if photo:
+                    color_images.setdefault(option_id, photo)
+                    image_options.setdefault(photo, set()).add(option_id)
+        colors = [
+            _selected_color(
+                _marketplace_color_observation(
+                    offer.get("ProductOption"), "variants.ProductOption"
+                ),
+                _marketplace_color_observation(
+                    offer.get("Color", offer.get("color")), "variants.color"
+                ),
+            )
+            for offer in raw_offers
+        ]
+        option_colors = {}
+        ambiguous_options = set()
+        for offer, color in zip(raw_offers, colors, strict=True):
+            option_id = _option_id(offer.get("ProductOptionId"))
+            if not option_id:
+                continue
+            if color["status"] in {"conflict", "ambiguous"}:
+                ambiguous_options.add(option_id)
+            elif color["value"]:
+                option_colors.setdefault(option_id, set()).add(color["value"])
+        ambiguous_options.update(key for key, values in option_colors.items() if len(values) > 1)
         variants = [
             {
                 "external_id": str(offer["VariantId"]),
@@ -759,7 +875,8 @@ class FarnaaCrawler(RetailerCrawler):
                 "price_kind": "unknown",
                 "availability": stock_claim(offer.get("Count")),
                 "condition": offer.get("itemCondition"),
-                "color": offer.get("ProductOption") or "",
+                "color": color["value"],
+                "_color_evidence": color,
                 "warranty": clean(offer.get("Guarantee"))[:150],
                 "registration": defaults.get("registration"),
                 "_stock_evidence": {"source": "variants.Count", "raw": offer.get("Count")},
@@ -769,7 +886,7 @@ class FarnaaCrawler(RetailerCrawler):
                     "raw": offer.get("SellerPrice"),
                 },
             }
-            for offer in raw_offers
+            for offer, color in zip(raw_offers, colors, strict=True)
         ]
         for variant, offer in zip(variants, raw_offers):
             selected = schema_claims(offer, "farnaa.variant", category=defaults["category"])
@@ -781,14 +898,34 @@ class FarnaaCrawler(RetailerCrawler):
                 offer.get("description") or offer.get("Description"),
                 "farnaa.variant.description",
             )
-            option_id = str(offer.get("ProductOptionId", ""))
+            option_id = _option_id(offer.get("ProductOptionId"))
+            if option_id in ambiguous_options:
+                variant["color"] = ""
+                variant["_color_evidence"].update(
+                    status="conflict",
+                    value="",
+                    code="",
+                    conflicting_option_id=option_id,
+                    conflicting_option_colors=sorted(option_colors.get(option_id, ())),
+                )
             photo = color_images.get(option_id)
-            if photo and variant["color"]:
+            related_colors = [
+                option_colors.get(related, set())
+                for related in image_options.get(photo, ())
+                if related not in ambiguous_options
+            ]
+            if (
+                photo
+                and variant["color"]
+                and len(related_colors) == len(image_options[photo])
+                and all(values == {variant["color"]} for values in related_colors)
+            ):
                 variant["image_url"] = photo
                 variant["_image_color_confirmed"] = True
                 variant["_image_evidence"] = {
                     "source": "#big-pic > .item[data]",
                     "product_option_id": option_id,
+                    "color": variant["color"],
                     "image_url": photo,
                 }
         if not variants:

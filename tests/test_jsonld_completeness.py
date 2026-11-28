@@ -150,6 +150,142 @@ def test_child_truth_overrides_parent_and_defaults_but_configured_category_maps_
     assert variants[0]["attributes"] == {"storage_gb": 128, "ram_gb": 8, "package": "standard"}
 
 
+def test_group_default_color_and_image_do_not_certify_unobserved_child():
+    data = {
+        "@type": "ProductGroup",
+        "name": "Group",
+        "color": "Blue",
+        "image": "/hero-blue.jpg",
+        "additionalProperty": [{"name": "Color", "value": "Blue"}],
+        "hasVariant": [sku("unknown"), sku("red", color="Red", image="/red.jpg")],
+    }
+    defaults = {**DEFAULTS, "color": "Black", "attributes": {"colorway": "Black"}}
+    records, errors = parse(data, defaults=defaults)
+    assert not errors
+    unknown, red = all_variants(records)
+    assert unknown["color"] == "" and unknown["image_url"].endswith("hero-blue.jpg")
+    assert not unknown.get("_image_color_confirmed")
+    assert not unknown["_color_evidence"]["observations"]
+    assert "Color" not in records[0]["attributes"] and "colorway" not in unknown["attributes"]
+    assert red["color"] == "قرمز" and red["image_url"].endswith("red.jpg")
+    assert red["_image_color_confirmed"]
+
+
+def test_selected_offer_property_disambiguates_anonymous_offers_and_owns_its_picture():
+    records, errors = parse(
+        sku(
+            "one",
+            image="/generic.jpg",
+            offers=[
+                offer(
+                    price=11000000,
+                    additionalProperty=[{"name": "رنگ", "value": "Blue"}],
+                    image="/blue.jpg",
+                ),
+                offer(
+                    price=12000000,
+                    additionalProperty=[{"name": "رنگ", "value": "قرمز"}],
+                    image="/red.jpg",
+                ),
+            ],
+        )
+    )
+    assert not errors
+    blue, red = all_variants(records)
+    assert blue["external_id"] != red["external_id"]
+    assert (blue["color"], blue["price"], blue["image_url"]) == (
+        "آبی",
+        11000000,
+        "https://shop.example/blue.jpg",
+    )
+    assert (red["color"], red["price"], red["image_url"]) == (
+        "قرمز",
+        12000000,
+        "https://shop.example/red.jpg",
+    )
+    assert blue["_image_color_confirmed"] and red["_image_color_confirmed"]
+    assert blue["_color_evidence"]["observations"][0]["raw"] == "Blue"
+
+
+def test_contradictory_product_and_offer_color_stays_unknown():
+    records, errors = parse(
+        sku("one", color="Black", image="/black.jpg", offers=offer(color="Red", image="/red.jpg"))
+    )
+    assert not errors
+    variant = all_variants(records)[0]
+    assert variant["color"] == ""
+    assert variant["_color_evidence"]["status"] == "conflict"
+    assert {entry["normalized"] for entry in variant["_color_evidence"]["observations"]} == {
+        "مشکی",
+        "قرمز",
+    }
+    assert not variant.get("_image_color_confirmed")
+
+
+def test_equivalent_explicit_color_labels_and_shared_different_color_photo():
+    records, errors = parse(
+        {
+            "@type": "ProductGroup",
+            "name": "Group",
+            "hasVariant": [
+                sku("one", color="Black", image="/shared.jpg", offers=offer(color="مشکی")),
+                sku("two", color="Red", image="/shared.jpg"),
+            ],
+        }
+    )
+    assert not errors
+    black, red = all_variants(records)
+    assert black["color"] == "مشکی" and red["color"] == "قرمز"
+    assert not black.get("_image_color_confirmed") and not red.get("_image_color_confirmed")
+    assert black["_image_evidence"]["status"] == "shared_across_colors"
+
+
+def test_direct_multiple_color_choices_do_not_assign_default_color():
+    records, errors = parse(sku("one", color=["Red", "Black"], image="/generic.jpg"))
+    assert not errors
+    variant = all_variants(records)[0]
+    assert variant["color"] == ""
+    assert not variant.get("_image_color_confirmed")
+
+
+@pytest.mark.django_db
+def test_clothing_color_and_image_evidence_stays_with_each_ingested_child():
+    from matching.evidence import evidence_snapshot_for_variant
+
+    Category.objects.create(slug="clothing", name="پوشاک")
+    store = Store.objects.create(name="Store", slug="jsonld-clothing")
+    source = Source.objects.create(
+        store=store, key="jsonld-clothing", base_url="https://shop.example"
+    )
+    data = {
+        "@type": "ProductGroup",
+        "name": "Shirt group",
+        "color": "White",
+        "image": "/white.jpg",
+        "hasVariant": [
+            sku("unknown"),
+            sku(
+                "black", color="Black", image="/black.jpg", size="EU 42", offers=offer(color="مشکی")
+            ),
+        ],
+    }
+    records, errors = parse(data, defaults={"category": "clothing"})
+    assert not errors
+    unknown, black = ingest_record(source, records[0])
+    assert unknown.offers.get().color == ""
+    assert not unknown.image_color_confirmed
+    assert "colorway" not in unknown.attributes
+    assert black.offers.get().color == "مشکی"
+    assert black.attributes["colorway"] == "مشکی"
+    assert black.image_color_confirmed
+    evidence = evidence_snapshot_for_variant(black)
+    assert evidence["status"] == "linked"
+    assert {claim["raw"] for claim in evidence["item"]["_color_evidence"]["observations"]} == {
+        "Black",
+        "مشکی",
+    }
+
+
 def test_unresolved_child_does_not_drop_valid_sibling():
     records, errors = parse(
         {

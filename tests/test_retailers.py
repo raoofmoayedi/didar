@@ -772,9 +772,9 @@ def test_farnaa_uses_first_full_size_gallery_image_for_exact_color_option():
     )
     rows = ingest_record(source, record)
     assert [(v.offers.get().color, v.image_url, v.image_color_confirmed) for v in rows] == [
-        ("green", "https://farnaa.com/green.webp", True),
-        ("white", "https://farnaa.com/white.webp", True),
-        ("gray", "https://media.farnaa.com/media/a56.webp", False),
+        ("سبز", "https://farnaa.com/green.webp", True),
+        ("سفید", "https://farnaa.com/white.webp", True),
+        ("خاکستری", "https://media.farnaa.com/media/a56.webp", False),
     ]
     assert record["variants"][0]["_image_evidence"]["product_option_id"] == "4"
 
@@ -804,17 +804,19 @@ def test_technolife_resolves_color_images_by_color_value_and_code():
     assert [
         (v["color"], v["image_url"], v["_image_color_confirmed"]) for v in record["variants"]
     ] == [
-        ("black", "https://www.technolife.com/image/black.png", True),
-        ("white", "https://www.technolife.com/image/white.png", True),
+        ("مشکی", "https://www.technolife.com/image/black.png", True),
+        ("سفید", "https://www.technolife.com/image/white.png", True),
     ]
 
 
-def _technolife_with_seller_groups(groups):
+def _technolife_with_seller_groups(groups, color_items=None):
     soup = BeautifulSoup(page("technolife"), "html.parser")
     node = soup.select_one("script#__NEXT_DATA__")
     state = json.loads(node.string)
     data = state["props"]["pageProps"]["dehydratedState"]["queries"][0]["state"]["data"]
     data["seller_items_component"] = groups
+    if color_items is not None:
+        data["product_info"]["color_items"] = color_items
     node.string = json.dumps(state)
     source = SimpleNamespace(adapter="technolife", config={})
     return list(
@@ -855,8 +857,139 @@ def test_technolife_exact_duplicate_offer_is_deduplicated_without_losing_price()
     assert len(records[0]["variants"]) == 1
     offer = records[0]["variants"][0]
     assert offer["external_id"] == "same-offer"
-    assert offer["price"] == 10000000 and offer["color"] == "black"
+    assert offer["price"] == 10000000 and offer["color"] == "مشکی"
     assert offer["availability"] == "in_stock"
+
+
+def test_technolife_shared_image_is_not_confirmed_for_distinct_colors():
+    black, white = {"value": "مشکی", "code": "#000000"}, {"value": "white", "code": "#ffffff"}
+    records = _technolife_with_seller_groups(
+        [
+            {"color": black, "seller_items": [{"_id": "black", "price": 12, "available": 1}]},
+            {"color": white, "seller_items": [{"_id": "white", "price": 15, "available": 0}]},
+        ],
+        [{"color": color, "image": {"image": "/image/shared.png"}} for color in (black, white)],
+    )
+    variants = records[0]["variants"]
+    assert [(v["external_id"], v["color"], v["price"], v["availability"]) for v in variants] == [
+        ("black", "مشکی", 12, "in_stock"),
+        ("white", "سفید", 15, "out_of_stock"),
+    ]
+    assert all(not v.get("_image_color_confirmed") for v in variants)
+
+
+def test_technolife_group_and_seller_color_conflict_is_unresolved():
+    records = _technolife_with_seller_groups(
+        [
+            {
+                "color": {"value": "black"},
+                "seller_items": [{"_id": "offer", "price": 12, "available": 1, "color": "white"}],
+            }
+        ],
+        [{"color": {"value": "black"}, "image": {"image": "/image/black.png"}}],
+    )
+    variant = records[0]["variants"][0]
+    assert variant["color"] == "" and variant["_color_evidence"]["status"] == "conflict"
+    assert variant["external_id"] == "offer" and variant["price"] == 12
+    assert not variant.get("_image_color_confirmed")
+
+
+def _farnaa_color_options(offers, gallery):
+    soup = BeautifulSoup(page("farnaa"), "html.parser")
+    script = next(node for node in soup.find_all("script") if "var variants" in node.get_text())
+    script.string = "var variants = " + json.dumps(offers) + ";"
+    return next(
+        FarnaaCrawler(SimpleNamespace(adapter="farnaa", config={})).parse_html(
+            str(soup) + gallery,
+            "https://farnaa.com/product/43540/mobile/a56",
+            {"category": "phone"},
+        )
+    )["variants"]
+
+
+def test_farnaa_one_option_id_with_competing_colors_cannot_confirm_color_or_image():
+    offers = [
+        {
+            "VariantId": 1,
+            "ProductOptionId": 4,
+            "ProductOption": "green",
+            "SellerPrice": 12,
+            "Count": 1,
+        },
+        {
+            "VariantId": 2,
+            "ProductOptionId": 4,
+            "ProductOption": "white",
+            "SellerPrice": 15,
+            "Count": 1,
+        },
+    ]
+    variants = _farnaa_color_options(
+        offers, '<div id="big-pic"><div class="item" data="4"><img src="/green.webp"></div></div>'
+    )
+    assert [(v["external_id"], v["price"], v["color"]) for v in variants] == [
+        ("1", 12, ""),
+        ("2", 15, ""),
+    ]
+    assert all(
+        v["_color_evidence"]["status"] == "conflict" and not v.get("_image_color_confirmed")
+        for v in variants
+    )
+
+
+def test_farnaa_aliases_are_equivalent_but_shared_different_color_photo_is_unconfirmed():
+    offers = [
+        {
+            "VariantId": 1,
+            "ProductOptionId": 4,
+            "ProductOption": "black",
+            "SellerPrice": 12,
+            "Count": 1,
+        },
+        {
+            "VariantId": 2,
+            "ProductOptionId": 4,
+            "ProductOption": "سیاه",
+            "SellerPrice": 15,
+            "Count": 1,
+        },
+        {
+            "VariantId": 3,
+            "ProductOptionId": 6,
+            "ProductOption": "white",
+            "SellerPrice": 18,
+            "Count": 2,
+        },
+    ]
+    variants = _farnaa_color_options(
+        offers,
+        '<div id="big-pic"><div class="item" data="4"><img src="/shared.webp"></div><div class="item" data="6"><img src="/shared.webp"></div></div>',
+    )
+    assert [v["color"] for v in variants] == ["مشکی", "مشکی", "سفید"]
+    assert all(v["_color_evidence"]["status"] == "observed" for v in variants)
+    assert all(not v.get("_image_color_confirmed") for v in variants)
+
+
+@pytest.mark.parametrize(
+    "raw_color,expected", [("مشکی، سفید", ""), ("Black or White", ""), ("مشکی - آبی", "مشکی - آبی")]
+)
+def test_selected_farnaa_option_distinguishes_alternatives_and_compound_colorway(
+    raw_color, expected
+):
+    variants = _farnaa_color_options(
+        [
+            {
+                "VariantId": 1,
+                "ProductOptionId": 4,
+                "ProductOption": raw_color,
+                "SellerPrice": 12,
+                "Count": 1,
+            }
+        ],
+        '<div id="big-pic"><div class="item" data="4"><img src="/selected.webp"></div></div>',
+    )
+    assert variants[0]["color"] == expected
+    assert bool(variants[0].get("_image_color_confirmed")) == bool(expected)
 
 
 def test_model_name_does_not_supply_unobserved_manufacturer_or_package_facts():
