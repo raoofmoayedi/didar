@@ -42,6 +42,11 @@ urlpatterns = [
     ),
     path("operations/", views.operations, name="operations"),
     path("operations/review/<int:pk>/", review_views.review_detail, name="review_detail"),
+    path(
+        "operations/review/<int:pk>/label-mapping/",
+        review_views.review_label_mapping,
+        name="review_label_mapping",
+    ),
     path("operations/reviews/<int:pk>/", review_views.review_action, name="review_action"),
     path("operations/decisions/<int:pk>/", review_views.decision_detail, name="decision_detail"),
     path("operations/decisions/<int:pk>/undo/", review_views.undo_match, name="undo_match"),

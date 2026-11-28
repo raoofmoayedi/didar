@@ -112,6 +112,29 @@ def test_woocommerce_confirmed_color_images_are_selected_and_not_a_generic_hero(
     assert not generic["variants"][0].get("_image_color_confirmed")
 
 
+def test_approved_merchant_option_label_uses_only_the_selected_woocommerce_value():
+    markup = variable(
+        row(1, "black", "l", image={"full_src": "/black.jpg"}),
+        row(2, "red", "xl", image={"full_src": "/red.jpg"}),
+    ).replace("attribute_pa_color", "attribute_pa_shade")
+    unapproved = parse(crawler(), markup)
+    assert all(not variant["color"] for variant in unapproved["variants"])
+    assert all(
+        any(p["label"] == "shade" for p in variant["_selected_properties"])
+        for variant in unapproved["variants"]
+    )
+    approved = parse(
+        crawler(identity_label_map={"clothing": {"shade": {"field": "colorway"}}}), markup
+    )
+    assert [variant["color"] for variant in approved["variants"]] == ["مشکی", "قرمز"]
+    for variant in approved["variants"]:
+        assert not variant["_selected_entity"]["unresolved_options"]
+        assert any(
+            claim["field"] == "colorway" and claim.get("approved_mapping")
+            for claim in variant["_selected_identity"]
+        )
+
+
 def test_woocommerce_conflicting_selected_color_is_not_published_as_known():
     selected = row(1, "black", "l", image={"full_src": "/red.jpg"})
     selected["color"] = "Red"

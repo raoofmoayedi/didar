@@ -269,13 +269,34 @@ def test_llm_extracted_identity_is_review_evidence_only(make_variant, monkeypatc
         "evidence": {"registration": {"quote": "registered"}},
     }
     monkeypatch.setattr(
-        "matching.exact_catalog.extract_identity_evidence", lambda *_: (extraction, "fixture")
+        "matching.exact_catalog.extract_identity_evidence", lambda *_, **__: (extraction, "fixture")
     )
     review = match_variant(variant)
     assert review.evidence["llm_extracted_evidence"] == extraction
     variant.refresh_from_db()
     assert "registration" not in variant.attributes
     assert variant.product_id is None and not BaseProduct.objects.exists()
+
+
+def test_complete_exact_match_still_runs_full_identity_audit(make_variant, monkeypatch):
+    initiating = make_variant("left")
+    peer = make_variant("right")
+    calls = []
+
+    def audit(variant, **kwargs):
+        calls.append((variant.pk, kwargs))
+        return {"fields": {"storage_gb": 128}, "source": {"variant_id": variant.pk}}, "fixture"
+
+    monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", audit)
+    decision = match_variant(initiating, use_llm=True)
+    assert isinstance(decision, MatchDecision)
+    assert calls == [(initiating.pk, {"include_existing": True})]
+    assert decision.evidence["llm_extraction_status"] == "llm_complete"
+    assert decision.evidence["llm_extracted_evidence"]["source"]["variant_id"] == initiating.pk
+    peer_decision = MatchDecision.objects.get(variant=peer)
+    assert "llm_extracted_evidence" not in peer_decision.evidence
+    assert peer_decision.evidence["llm_extraction_status"] == "llm_not_initiating_variant"
+    assert BaseProduct.objects.count() == 1
 
 
 def test_complete_identity_without_snapshot_cannot_auto_merge(make_variant, monkeypatch):
@@ -305,6 +326,78 @@ def test_audit_and_review_recheck_are_bounded_and_audit_is_read_only(make_varian
     assert MatchDecision.objects.count() == 2
 
 
+def test_audit_preview_separates_ready_groups_from_blocked_or_out_of_scope_rows(make_variant):
+    first = make_variant("left")
+    second = make_variant("right")
+    incomplete = make_variant("incomplete", omit=("registration",))
+    make_variant("single", storage_gb=256)
+    deferred = make_variant("left", sku="deferred", storage_gb=512)
+    review = match_variant(deferred, use_llm=False)
+    review.status = "deferred"
+    review.save(update_fields=["status"])
+    make_variant("right", sku="another", storage_gb=512)
+
+    output = StringIO()
+    call_command("audit_exact_catalog", stdout=output)
+    data = json.loads(output.getvalue())
+    preview = data["matching_preview"]
+    assert data["scope"]["all_current_in_scope_scanned"] is True
+    assert data["by_category"]["phone"]["scanned"] == 6
+    assert data["by_source"]["left"]["complete_identity"] == 2
+    assert data["missing_or_invalid_fields"]["phone.registration"] == 1
+    assert preview["variants_by_outcome"] == {
+        "would_create": 2,
+        "exact_peer_required": 2,
+        "deferred_preserved": 1,
+        "exact_identity_incomplete": 1,
+    }
+    assert preview["groups_by_outcome"] == {"would_create": 1, "exact_peer_required": 2}
+    assert preview["candidate_group_examples"][0]["variant_ids"] == [first.pk, second.pk]
+    assert any(row["variant_id"] == incomplete.pk for row in preview["blocked_variant_examples"])
+    assert not BaseProduct.objects.exists()
+    assert not MatchDecision.objects.exists()
+    assert ReviewTask.objects.filter(status="deferred").count() == 1
+
+    limited = StringIO()
+    call_command("audit_exact_catalog", limit=1, example_limit=0, stdout=limited)
+    data = json.loads(limited.getvalue())
+    assert data["scope"]["all_current_in_scope_scanned"] is False
+    assert data["matching_preview"]["variants_by_outcome"] == {"exact_peer_required": 1}
+    assert data["matching_preview"]["candidate_group_examples"] == []
+
+
+def test_audit_preview_distinguishes_existing_catalog_from_legacy_color_candidate(make_variant):
+    left = make_variant("left")
+    make_variant("right")
+    product = match_variant(left, use_llm=False).product
+    unlinked = make_variant("another")
+    clothing = make_variant("left", category="clothing", sku="shirt", colorway="black")
+    legacy_attrs = {**clothing.attributes, "colorway": "black"}
+    legacy = BaseProduct.objects.create(
+        category=clothing.category,
+        title=clothing.title,
+        brand=clothing.brand,
+        model=clothing.model,
+        attributes=legacy_attrs,
+        identity_key=identity_key("clothing", clothing.brand, clothing.model, legacy_attrs),
+    )
+    output = StringIO()
+    call_command("audit_exact_catalog", stdout=output)
+    preview = json.loads(output.getvalue())["matching_preview"]
+    assert preview["variants_by_outcome"] == {
+        "linked_identity_verified": 2,
+        "would_attach": 1,
+        "exact_canonical_reverification": 1,
+    }
+    examples = {row["outcome"]: row for row in preview["candidate_group_examples"]}
+    assert examples["would_attach"]["canonical_candidate_ids"] == [product.pk]
+    assert examples["exact_canonical_reverification"]["canonical_candidate_ids"] == [legacy.pk]
+    unlinked.refresh_from_db()
+    assert unlinked.product_id is None
+    assert BaseProduct.objects.count() == 2
+    assert MatchDecision.objects.count() == 2
+
+
 def test_rate_limit_finishes_batch_without_repeating_model_calls(make_variant, monkeypatch):
     from matching.llm import AdjudicationUnavailable
 
@@ -312,7 +405,7 @@ def test_rate_limit_finishes_batch_without_repeating_model_calls(make_variant, m
     make_variant("right", omit=("registration",))
     calls = []
 
-    def rate_limited(*args):
+    def rate_limited(*args, **kwargs):
         calls.append(args)
         raise AdjudicationUnavailable("llm_rate_limited")
 

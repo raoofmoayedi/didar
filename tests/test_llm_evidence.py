@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from catalog.models import AIResult, BaseProduct, Category, Source, Store
+from ingestion.identity_evidence import selected_claim
 from ingestion.services import ingest_record
 from matching.llm import (
     PROMPT_VERSION,
@@ -58,6 +59,54 @@ def response(result, status=200):
     mocked = Mock(status_code=status)
     mocked.iter_content.return_value = [json.dumps(body).encode()]
     return mocked
+
+
+def test_full_audit_includes_existing_selected_claims_without_mutating_catalog(
+    source, record, free_configuration, monkeypatch
+):
+    record["attributes"] = {}
+    record["variants"][0].update(
+        _selected_entity={"brand": "Nova", "model": "One", "source": "fixture.selected"},
+        _selected_identity=[
+            selected_claim("storage_gb", "۲۵۶ گیگابایت", "fixture.storage"),
+            selected_claim("package", "standard", "fixture.package"),
+            selected_claim("registration", "registered", "fixture.registration"),
+        ],
+    )
+    variant = ingest_record(source, record)[0]
+    before = deepcopy(variant.attributes)
+    _, default_claims, _ = extraction_payload(variant)
+    assert not default_claims
+    payload, permitted, _ = extraction_payload(variant, include_existing=True)
+    assert payload["include_existing"] is True
+    assert {claim["field"]: claim["value"] for claim in permitted.values()} == {
+        "brand": "nova",
+        "model": "one",
+        "storage_gb": 256,
+        "package": "standard",
+        "registration": "registered",
+    }
+    assert all(claim["source_path"].startswith("/variants/0/") for claim in permitted.values())
+    claims = list(permitted.values())
+    post = Mock(return_value=response({"claims": claims}))
+    monkeypatch.setattr("matching.llm.requests.post", post)
+    proposal, key = extract_identity_evidence(variant, include_existing=True)
+    assert proposal["fields"]["storage_gb"] == 256
+    assert key is not None
+    assert post.called
+    variant.refresh_from_db()
+    assert variant.attributes == before
+    assert not BaseProduct.objects.exists()
+
+
+def test_full_audit_does_not_offer_a_contradiction_of_stored_identity(source, record):
+    record["attributes"] = {"storage_gb": 256, "package": "standard"}
+    record["variants"][0]["_selected_properties"] = [
+        {"label": "storage_gb", "value": "128 GB", "source": "fixture.other_capacity"}
+    ]
+    variant = ingest_record(source, record)[0]
+    _, permitted, _ = extraction_payload(variant, ["storage_gb"], include_existing=True)
+    assert not permitted
 
 
 def test_verified_claims_are_cached_proposals_without_mutating_catalog(

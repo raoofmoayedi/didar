@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from catalog.colors import normalize_color
 from catalog.profiles import EXACT_FIELDS, normalize_text
 
+from .approved_identity_mapping import approved_identity_claims
 from .http import CrawlError, SafeHTTPClient, validate_source_url
 from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
@@ -855,8 +856,37 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     product_id=product_id,
                                     variant_id=child_id,
                                 )
+                        mapped_product_facts = (
+                            approved_identity_claims(
+                                child_meta["category"],
+                                product_rows
+                                + [
+                                    row
+                                    for excerpt in selected_text
+                                    for row in labelled_text_rows(
+                                        excerpt["text"], excerpt["source"]
+                                    )
+                                ],
+                                self.source.config,
+                                "schema.product",
+                            )
+                            if not has_type(child, "ProductGroup")
+                            and not unresolved
+                            and len(expanded) <= 1
+                            else []
+                        )
                         for offer in expanded or [{}]:
                             offer_rows = bounded_property_rows(property_rows(offer, "schema.offer"))
+                            mapped_offer_facts = (
+                                approved_identity_claims(
+                                    child_meta["category"],
+                                    offer_rows,
+                                    self.source.config,
+                                    "schema.offer",
+                                )
+                                if not has_type(child, "ProductGroup") and not unresolved
+                                else []
+                            )
                             # A parent's color or the configured default can
                             # describe a hero/default option rather than this
                             # SKU. Only observations at the selected leaf or
@@ -880,6 +910,19 @@ class JSONLDCrawler(BaseStoreCrawler):
                             offer_colors = selected_color_observations(
                                 offer, offer_rows, "schema.offer"
                             )
+                            for observations, facts in (
+                                (product_colors, mapped_product_facts),
+                                (offer_colors, mapped_offer_facts),
+                            ):
+                                observations.extend(
+                                    {
+                                        **_color_observation(claim["raw"], claim["source"]),
+                                        "approved_mapping": claim["approved_mapping"],
+                                        "raw_label": claim["raw_label"],
+                                    }
+                                    for claim in facts
+                                    if claim["field"] == "colorway"
+                                )
                             color_evidence = _color_evidence(product_colors + offer_colors)
                             color = color_evidence["value"]
                             offer_image = own_image(offer)
@@ -1021,15 +1064,20 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     or defaults.get("currency"),
                                     "price_kind": kind,
                                 }
-                                selected_facts = product_facts + (
-                                    []
-                                    if has_type(child, "ProductGroup")
-                                    else schema_claims(
-                                        selected_schema(offer),
-                                        "schema.offer",
-                                        category=child_meta["category"],
-                                        properties=offer_rows,
+                                selected_facts = (
+                                    product_facts
+                                    + (
+                                        []
+                                        if has_type(child, "ProductGroup")
+                                        else schema_claims(
+                                            selected_schema(offer),
+                                            "schema.offer",
+                                            category=child_meta["category"],
+                                            properties=offer_rows,
+                                        )
                                     )
+                                    + mapped_product_facts
+                                    + mapped_offer_facts
                                 )
                                 if child_meta["category"] == "clothing":
                                     selected_facts = [
@@ -1042,6 +1090,11 @@ class JSONLDCrawler(BaseStoreCrawler):
                                             "raw": claim["raw"],
                                             "source": claim["source"],
                                             "value": claim["normalized"],
+                                            **{
+                                                key: claim[key]
+                                                for key in ("approved_mapping", "raw_label")
+                                                if key in claim
+                                            },
                                         }
                                         for claim in color_evidence["observations"]
                                         if claim["normalized"]

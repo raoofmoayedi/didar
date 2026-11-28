@@ -1,0 +1,116 @@
+"""Approve a reusable source-label interpretation against its original evidence."""
+
+from copy import deepcopy
+
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from catalog.models import ReviewTask, Source, SourceVariant
+from catalog.profiles import EXACT_FIELDS
+from ingestion.approved_identity_mapping import normalize_source_label
+from matching.llm_label_mapping import label_mapping_payload, validate_mappings
+
+
+def approve_identity_label_mapping(review_id, label, field, *, actor=None):
+    """Save a reviewed semantic mapping, scoped to one source and category.
+
+    The approval changes configuration for subsequent crawls. Existing source
+    observations, variant identities and catalog memberships stay immutable.
+    """
+    if actor is not None and (
+        not actor.is_active or not actor.is_staff or not actor.has_perm("catalog.change_source")
+    ):
+        raise PermissionDenied("اجازهٔ تغییر تنظیمات منبع را ندارید.")
+    normalized_label = normalize_source_label(label)
+    if not normalized_label or not isinstance(field, str):
+        raise ValidationError("نام فیلد منبع یا مشخصهٔ مقصد معتبر نیست.")
+    original = (
+        ReviewTask.objects.filter(pk=review_id)
+        .values("variant_id", "variant__page__source_id")
+        .first()
+    )
+    if original is None:
+        raise ValidationError("پروندهٔ بررسی پیدا نشد.")
+
+    with transaction.atomic():
+        source = (
+            Source.objects.select_for_update()
+            .select_related("store")
+            .get(pk=original["variant__page__source_id"])
+        )
+        variant = (
+            SourceVariant.objects.select_for_update(of=("self",))
+            .select_related("category", "page__source__store")
+            .get(pk=original["variant_id"])
+        )
+        task = ReviewTask.objects.select_for_update().get(pk=review_id)
+        category = variant.category.slug
+        if (
+            task.variant_id != variant.pk
+            or task.status != "pending"
+            or not variant.is_current
+            or not source.enabled
+            or not source.store.is_active
+            or source.store.is_demo
+            or field not in EXACT_FIELDS.get(category, ())
+        ):
+            raise ValidationError("این پرونده برای تأیید نگاشت معتبر یا جاری نیست.")
+        result = task.evidence.get("llm_label_mappings", {})
+        if not isinstance(result, dict) or not isinstance(result.get("mappings"), list):
+            raise ValidationError("پیشنهاد معتبر مدل برای نگاشت در پرونده وجود ندارد.")
+        candidates = [
+            mapping
+            for mapping in result["mappings"]
+            if isinstance(mapping, dict)
+            and normalize_source_label(mapping.get("label")) == normalized_label
+            and mapping.get("field") == field
+        ]
+        if len(candidates) != 1:
+            raise ValidationError("این نگاشت به‌طور یکتا در پیشنهاد ثبت‌شده وجود ندارد.")
+        proposal = candidates[0]
+
+        config = deepcopy(source.config)
+        if not isinstance(config, dict):
+            raise ValidationError("تنظیمات منبع معتبر نیست.")
+        mappings = config.setdefault("identity_label_map", {})
+        if not isinstance(mappings, dict):
+            raise ValidationError("تنظیمات نگاشت منبع معتبر نیست.")
+        category_map = mappings.setdefault(category, {})
+        if not isinstance(category_map, dict):
+            raise ValidationError("تنظیمات نگاشت دسته معتبر نیست.")
+        if normalized_label in category_map:
+            existing = category_map[normalized_label]
+            existing_field = existing.get("field") if isinstance(existing, dict) else existing
+            if existing_field == field:
+                return False
+            raise ValidationError("این نام فیلد پیش‌تر برای مشخصه‌ای متفاوت تأیید شده است.")
+
+        _, permitted, context = label_mapping_payload(variant, [field])
+        recorded = result.get("source")
+        relevant = ("variant_id", "revision", "identity_hash", "content_hash")
+        if (
+            not isinstance(recorded, dict)
+            or not context.get("content_hash")
+            or any(recorded.get(key) != context.get(key) for key in relevant)
+        ):
+            raise ValidationError(
+                "شاهد نسخه از زمان پیشنهاد مدل تغییر کرده است؛ دوباره بررسی کنید."
+            )
+        try:
+            validate_mappings({"mappings": [proposal]}, permitted, variant)
+        except (TypeError, ValueError, KeyError) as error:
+            raise ValidationError("پیشنهاد مدل با شاهد خام و مشخصهٔ مقصد سازگار نیست.") from error
+
+        category_map[normalized_label] = {
+            "field": field,
+            "source_label": proposal["label"],
+            "review_id": task.pk,
+            "source_variant_id": variant.pk,
+            "snapshot_hash": context["content_hash"],
+            "approved_at": timezone.now().isoformat(),
+            "approved_by": actor.pk if actor else None,
+        }
+        source.config = config
+        source.save(update_fields=["config"])
+        return True

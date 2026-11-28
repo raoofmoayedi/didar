@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 from catalog.colors import COLOR_ALIASES
 from catalog.profiles import PROFILES, normalize_attributes, normalize_brand, normalize_text
 
+from .approved_identity_mapping import approved_identity_claims
 from .crawlers import JSONLDCrawler, _color_evidence, _color_observation
 from .digital_evidence import (
     digital_property_claims,
@@ -24,8 +25,15 @@ from .digital_evidence import (
 )
 from .discovery import RobotsPolicy
 from .http import CrawlError, SafeHTTPClient
-from .identity_evidence import PUBLIC_IDENTITY_SCOPE, property_claims, schema_claims, title_claims
+from .identity_evidence import (
+    PUBLIC_IDENTITY_SCOPE,
+    labelled_text_rows,
+    property_claims,
+    schema_claims,
+    title_claims,
+)
 from .property_evidence import extract_property_attributes
+from .public_product_evidence import bounded_property_rows
 from .retailer_claims import (
     choose_farnaa_product,
     explicit_package,
@@ -79,7 +87,7 @@ ATTRIBUTE_LABELS = {
         "مدل کارت گرافیک",
     ],
     "resolution": ["رزولوشن", "رزولوشن صفحه نمایش", "وضوح تصویر"],
-    "panel": ["نوع پنل", "پنل", "تکنولوژی پنل"],
+    "panel": ["نوع پنل", "پنل", "تکنولوژی پنل", "تکنولوژی صفحه نمایش"],
     "case_mm": ["اندازه قاب", "قطر قاب", "سایز ساعت"],
     "network_standard": ["استاندارد بی سیم", "استاندارد شبکه بی سیم", "استانداردهای بی سیم"],
 }
@@ -108,6 +116,25 @@ def _selected_description(variant, category, value, source):
     claims = description_claims(category, body, source)
     if claims:
         variant.setdefault("_selected_identity", []).extend(claims)
+
+
+def _selected_offer_properties(offer, source):
+    rows = offer.get("additionalProperty", [])
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
+        return []
+    result = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        label = row.get("name") or row.get("propertyID")
+        value = row.get("value")
+        if isinstance(label, str) and value is not None:
+            result.append(
+                {"label": label, "value": value, "source": f"{source}.additionalProperty[{index}]"}
+            )
+    return bounded_property_rows(result)
 
 
 def image_url(base, value):
@@ -550,6 +577,41 @@ class RetailerCrawler(JSONLDCrawler):
             ]
         for variant in variants:
             selected_facts = [*variant.get("_selected_identity", []), *product_facts]
+            # An explicit offer is always its own scope. Page-wide retailer
+            # properties can describe one SKU only on a singleton listing.
+            selected_properties = list(variant.get("_selected_properties", []))
+            if len(variants) == 1 and variant["external_id"] != "unavailable":
+                rows = (
+                    [{"label": label, "value": value} for label, value in properties.items()]
+                    if isinstance(properties, dict)
+                    else properties
+                )
+                selected_properties.extend(
+                    {
+                        "label": row["label"],
+                        "raw_label": row.get("raw_label", row["label"]),
+                        "value": row.get("value"),
+                        "source": row.get("source") or f"retailer.properties.{row['label']}",
+                    }
+                    for row in rows or []
+                    if isinstance(row, dict) and isinstance(row.get("label"), str)
+                )
+            selected_properties = bounded_property_rows(selected_properties)
+            if selected_properties:
+                variant["_selected_properties"] = selected_properties
+            selected_facts.extend(
+                approved_identity_claims(
+                    category,
+                    selected_properties
+                    + [
+                        row
+                        for excerpt in variant.get("_selected_text", [])
+                        for row in labelled_text_rows(excerpt["text"], excerpt["source"])
+                    ],
+                    self.source.config,
+                    "retailer.selected",
+                )
+            )
             if selected_facts:
                 variant["_selected_identity"] = selected_facts
         return {
@@ -708,6 +770,10 @@ class TechnolifeCrawler(RetailerCrawler):
                 )
                 if selected:
                     variants[-1]["_selected_identity"] = selected
+                if selected_properties := _selected_offer_properties(
+                    offer, "technolife.seller_item"
+                ):
+                    variants[-1]["_selected_properties"] = selected_properties
                 _selected_description(
                     variants[-1],
                     defaults["category"],
@@ -892,6 +958,8 @@ class FarnaaCrawler(RetailerCrawler):
             selected = schema_claims(offer, "farnaa.variant", category=defaults["category"])
             if selected:
                 variant["_selected_identity"] = selected
+            if selected_properties := _selected_offer_properties(offer, "farnaa.variant"):
+                variant["_selected_properties"] = selected_properties
             _selected_description(
                 variant,
                 defaults["category"],

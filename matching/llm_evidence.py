@@ -276,13 +276,26 @@ def _quoted_claims(category, quote, path, fields):
     return claims
 
 
-def _text_options(variant, blocks, requested, permitted):
+def _consistent_existing(variant, field, value):
+    if field == "brand":
+        stored = normalize_brand(variant.brand)
+    elif field == "model":
+        stored = normalize_text(variant.model)
+    else:
+        stored = normalize_attributes(variant.category.slug, variant.attributes).get(field)
+    if normalize_text(stored) in UNKNOWN:
+        return True
+    return type(stored) is type(value) and stored == value
+
+
+def _text_options(variant, blocks, requested, permitted, *, include_existing=False):
     """Independently verify meanings of exact selected-description quotations."""
     category = variant.category.slug
     fields = set(requested) - {"brand", "model"}
     baseline = strict_identity(category, variant.brand, variant.model, variant.attributes)
     possibilities = {}
     values = {}
+    incompatible = set()
     for claim in permitted.values():
         values.setdefault(claim["field"], set()).add(json.dumps(claim["value"], sort_keys=True))
     for block in blocks:
@@ -302,6 +315,9 @@ def _text_options(variant, blocks, requested, permitted):
                     ).get(field)
                     if value is None or not _valid_exact_claim(variant, field, value, baseline):
                         continue
+                    if include_existing and not _consistent_existing(variant, field, value):
+                        incompatible.add(field)
+                        continue
                 except (ValueError, TypeError, KeyError):
                     continue
                 values.setdefault(field, set()).add(json.dumps(value, sort_keys=True))
@@ -311,13 +327,13 @@ def _text_options(variant, blocks, requested, permitted):
                     "quote": quote,
                     "value": value,
                 }
-    disputed = {field for field, distinct in values.items() if len(distinct) > 1}
+    disputed = {field for field, distinct in values.items() if len(distinct) > 1} | incompatible
     return {
         key: claim for key, claim in possibilities.items() if claim["field"] not in disputed
     }, disputed
 
 
-def _permitted_claims(variant, scopes, requested, *, exact_v2):
+def _permitted_claims(variant, scopes, requested, *, exact_v2, include_existing=False):
     rows = _rows(scopes, requested)
     selected_rows = _rows(scopes[:1], requested)
     strict_only = set(EXACT_FIELDS[variant.category.slug]) - set(
@@ -356,6 +372,7 @@ def _permitted_claims(variant, scopes, requested, *, exact_v2):
                 not quote.strip()
                 or len(quote) > 2000
                 or not _valid_exact_claim(variant, field, value, baseline)
+                or (include_existing and not _consistent_existing(variant, field, value))
             ):
                 continue
             claims[(field, path)] = {
@@ -393,6 +410,8 @@ def _permitted_claims(variant, scopes, requested, *, exact_v2):
             continue
         if exact_v2 and not _valid_exact_claim(variant, field, value, baseline):
             continue
+        if include_existing and not _consistent_existing(variant, field, value):
+            continue
         # All rows for a field must be reconciled before exposing a candidate.
         claims[(field, path)] = {
             "field": field,
@@ -410,7 +429,89 @@ def _permitted_claims(variant, scopes, requested, *, exact_v2):
     return claims
 
 
-def extraction_payload(variant, missing_fields=None):
+def _selected_certified_claims(variant, scope, requested):
+    """Read already-certified facts from the exact linked selected snapshot."""
+    prefix, item = scope
+    baseline = strict_identity(
+        variant.category.slug, variant.brand, variant.model, variant.attributes
+    )
+    claims = {}
+    selected = item.get("_selected_entity")
+    if (
+        isinstance(selected, dict)
+        and selected.get("source")
+        and not selected.get("unresolved_options")
+    ):
+        for field, normalize in (("brand", normalize_brand), ("model", normalize_text)):
+            raw = selected.get(field)
+            if (
+                field not in requested
+                or not isinstance(raw, str)
+                or not raw.strip()
+                or len(raw) > 2000
+            ):
+                continue
+            value = normalize(raw)
+            bound = 100 if field == "brand" else 150
+            if (
+                value in UNKNOWN
+                or len(value) > bound
+                or not _consistent_existing(variant, field, value)
+                or not _valid_exact_claim(variant, field, value, baseline)
+            ):
+                continue
+            path = _pointer(prefix, "_selected_entity", field)
+            claims[(field, path)] = {
+                "field": field,
+                "source_path": path,
+                "quote": raw,
+                "value": value,
+            }
+    # evidence_snapshot_for_variant has already replayed the selected observations
+    # against the current identity hash. Only its observed, non-conflicting facts
+    # can become full-audit candidates.
+    evidence = item.get("_identity_evidence")
+    if (
+        item.get("_identity_contract") != EXACT_CONTRACT
+        or variant.attributes.get("identity_contract") != EXACT_CONTRACT
+        or not isinstance(evidence, dict)
+    ):
+        return claims
+    for field in sorted(requested & set(evidence)):
+        entry = evidence[field]
+        if not isinstance(entry, dict) or entry.get("status") != "observed":
+            continue
+        value = entry.get("value")
+        if type(value) not in {str, int, float, bool}:
+            continue
+        if not _consistent_existing(variant, field, value) or not _valid_exact_claim(
+            variant, field, value, baseline
+        ):
+            continue
+        for index, observation in enumerate(entry.get("observations", [])):
+            if (
+                not isinstance(observation, dict)
+                or not observation.get("source")
+                or observation.get("source") == "record.attributes"
+                or type(observation.get("normalized")) is not type(value)
+                or observation.get("normalized") != value
+            ):
+                continue
+            quote = _quote(observation.get("raw"))
+            if not quote.strip() or len(quote) > 2000:
+                continue
+            path = _pointer(prefix, "_identity_evidence", field, "observations", index, "raw")
+            claims[(field, path)] = {
+                "field": field,
+                "source_path": path,
+                "quote": quote,
+                "value": value,
+            }
+            break
+    return claims
+
+
+def extraction_payload(variant, missing_fields=None, *, include_existing=False):
     """Prepare a bounded, revision-specific whitelist and its audit context."""
     linked = evidence_snapshot_for_variant(variant)
     source = source_evidence_context(variant, linked)
@@ -447,15 +548,26 @@ def extraction_payload(variant, missing_fields=None):
     conflicts = attributes.get("identity_conflicts", [])
     if not isinstance(conflicts, list):
         return {}, {}, source
-    requested -= present | set(conflicts)
+    requested -= set(conflicts)
+    if not include_existing:
+        requested -= present
     if not requested:
         return {}, {}, source
     scopes = _scopes(linked["snapshot"].raw_data, variant)
     requested -= _disputed_fields(scopes)
-    claims = _permitted_claims(variant, scopes, requested, exact_v2=exact_v2)
+    claims = _permitted_claims(
+        variant, scopes, requested, exact_v2=exact_v2, include_existing=include_existing
+    )
+    if include_existing and exact_v2:
+        certified = _selected_certified_claims(variant, scopes[0], requested)
+        certified_fields = {field for field, _ in certified}
+        claims = {key: value for key, value in claims.items() if key[0] not in certified_fields}
+        claims.update(certified)
     blocks = _selected_text_blocks(scopes) if exact_v2 else []
     if blocks:
-        options, disputed = _text_options(variant, blocks, requested, claims)
+        options, disputed = _text_options(
+            variant, blocks, requested, claims, include_existing=include_existing
+        )
         requested -= disputed
         claims = {key: value for key, value in claims.items() if value["field"] not in disputed}
         paths = {claim["source_path"] for claim in options.values()}
@@ -469,12 +581,16 @@ def extraction_payload(variant, missing_fields=None):
         "missing_fields": sorted(requested),
         "permitted_evidence": list(claims.values()),
     }
+    if include_existing:
+        payload["include_existing"] = True
     if blocks:
         payload["selected_text"] = blocks
     return payload, claims, source
 
 
-def validate_claims(result, permitted, *, variant=None, selected_text=(), missing_fields=()):
+def validate_claims(
+    result, permitted, *, variant=None, selected_text=(), missing_fields=(), include_existing=False
+):
     """Reject unsupported paths, quotes, types, conflicting values and extra fields."""
     if (
         not isinstance(result, dict)
@@ -485,7 +601,9 @@ def validate_claims(result, permitted, *, variant=None, selected_text=(), missin
     claims = []
     seen = set()
     options, disputed = (
-        _text_options(variant, selected_text, missing_fields, permitted)
+        _text_options(
+            variant, selected_text, missing_fields, permitted, include_existing=include_existing
+        )
         if variant is not None and selected_text
         else ({}, set())
     )
@@ -504,6 +622,12 @@ def validate_claims(result, permitted, *, variant=None, selected_text=(), missin
             or claim != expected
         ):
             raise ValueError("LLM extraction claim does not match verified source evidence.")
+        if (
+            include_existing
+            and variant is not None
+            and not _consistent_existing(variant, field, claim["value"])
+        ):
+            raise ValueError("LLM extraction cannot contradict an existing verified value.")
         claims.append(expected)
         seen.add(field)
     if variant is not None and selected_text:

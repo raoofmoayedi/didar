@@ -15,7 +15,12 @@ from matching.evidence import (
     source_evidence_context,
 )
 from matching.features import hard_conflicts, retrieve_candidates
-from matching.llm import AdjudicationUnavailable, adjudicate, extract_identity_evidence
+from matching.llm import (
+    AdjudicationUnavailable,
+    adjudicate,
+    extract_identity_evidence,
+    suggest_identity_label_mappings,
+)
 
 PUBLIC_ADAPTERS = {"technolife", "farnaa", "phone-jsonld", "jsonld", "clothing"}
 TRUSTED_CATALOG_ADAPTERS = {"technolife", "farnaa", "phone-jsonld"}
@@ -143,19 +148,43 @@ def _source_review_candidates(variant):
     return [item[1] for item in ranked[:8]]
 
 
+def _extract_live_identity(variant, evidence):
+    """Audit all explicit selected facts before any deterministic decision."""
+    try:
+        result, cache_key = extract_identity_evidence(variant, include_existing=True)
+        evidence["llm_extracted_evidence"] = result
+        evidence["llm_extraction_status"] = (
+            "llm_complete" if cache_key is not None else "llm_no_verifiable_claims"
+        )
+        if cache_key is not None:
+            evidence["llm_extraction_cache_key"] = cache_key
+    except AdjudicationUnavailable as error:
+        evidence["llm_extraction_status"] = str(error)
+
+
 def _model_suggestion(variant, identity, evidence, use_llm):
-    if not use_llm:
+    if not use_llm or evidence.get("llm_extraction_status") == "llm_rate_limited":
         return None
     if identity.missing:
-        try:
-            result, cache_key = extract_identity_evidence(variant, identity.missing)
-            if result.get("fields"):
-                evidence["llm_extracted_evidence"] = result
-                evidence["llm_extraction_cache_key"] = cache_key
-        except AdjudicationUnavailable as error:
-            evidence["llm_extraction_status"] = str(error)
-            if str(error) == "llm_rate_limited":
-                return None
+        extracted = set(evidence.get("llm_extracted_evidence", {}).get("fields", {}))
+        remaining = set(identity.missing) - extracted
+        if extracted & {"article_number", "style_code", "part_number", "gtin"}:
+            remaining.discard("article_identifier")
+        if extracted & {"size_range", "measurements"}:
+            remaining.discard("free_size_evidence")
+        if remaining:
+            try:
+                result, cache_key = suggest_identity_label_mappings(variant, sorted(remaining))
+                if result.get("mappings"):
+                    evidence["llm_label_mappings"] = result
+                    evidence["llm_label_mapping_cache_key"] = cache_key
+            except AdjudicationUnavailable as error:
+                evidence["llm_label_mapping_status"] = str(error)
+                if str(error) == "llm_rate_limited":
+                    # The batch worker already uses this common signal to stop
+                    # subsequent provider calls after a free-route limit.
+                    evidence["llm_status"] = str(error)
+                    return None
     # A model may identify a likely candidate for review, never authorize a merge.
     candidates = []
     for candidate in retrieve_candidates(variant, limit=8):
@@ -197,6 +226,8 @@ def match_exact_live(variant, expected, *, use_llm=True):
         "errors": list(identity.errors),
         "exact_key": identity.key,
     }
+    if use_llm:
+        _extract_live_identity(variant, evidence)
     if not identity.eligible:
         suggested = _model_suggestion(variant, identity, evidence, use_llm)
         return _review(
@@ -324,6 +355,17 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
             _validate_pair(member, product)
         decisions = {}
         for index, member in enumerate(members):
+            member_evidence = {**evidence, "source_evidence": member_proofs[member.pk]}
+            if member.pk != locked.pk:
+                # A peer can be cataloged atomically by exact evidence, but an
+                # audit quote from the initiating SKU is not that peer's quote.
+                member_evidence = {
+                    key: value
+                    for key, value in member_evidence.items()
+                    if not key.startswith("llm") and key != "source_variant_candidates"
+                }
+                if "llm_extraction_status" in evidence:
+                    member_evidence["llm_extraction_status"] = "llm_not_initiating_variant"
             decisions[member.pk] = _record(
                 member,
                 product,
@@ -331,7 +373,7 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
                 decision="create" if created and index == 0 else "match",
                 reason="exact_source_identity",
                 human=False,
-                evidence={**evidence, "source_evidence": member_proofs[member.pk]},
+                evidence=member_evidence,
                 version=EXACT_CONTRACT,
             )
         return decisions[locked.pk]

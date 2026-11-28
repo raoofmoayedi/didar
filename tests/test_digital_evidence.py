@@ -5,6 +5,8 @@ from ingestion.digital_evidence import (
     digital_text_claims,
     reconcile_digital_claims,
 )
+from ingestion.identity_evidence import property_claims
+from ingestion.retailers import technical_attributes
 
 
 def values(claims):
@@ -155,6 +157,43 @@ def test_tablet_connectivity_uses_explicit_sim_status_and_mobile_standards():
         digital_property_claims("tablet", {"قابلیت پشتیبانی از سیم کارت": "ندارد"}, "spec")
     ) == {("connectivity", "wifi")}
     assert digital_property_claims("watch", {"قابلیت پشتیبانی از سیم کارت": "ندارد"}, "spec") == []
+
+
+@pytest.mark.parametrize(
+    "raw,configuration,count",
+    [
+        ("دارد - یک سیم کارت", "single_sim", 1),
+        ("تک سیم کارت (نانو سیم)", "single_physical", 1),
+        ("دارد - دو سیم کارت", "dual_sim", 2),
+    ],
+)
+def test_tablet_sim_support_row_preserves_explicit_selected_sim_details(raw, configuration, count):
+    claims = digital_property_claims("tablet", {"قابلیت پشتیبانی از سیم کارت": raw}, "spec")
+    assert values(claims) == {
+        ("connectivity", "cellular"),
+        ("sim_configuration", configuration),
+        ("sim_count", count),
+    }
+    assert all(claim["raw"] == raw for claim in claims)
+
+
+@pytest.mark.parametrize("raw", ["دارد", "دارد با قابلیت مکالمه", "دارد - یک یا دو سیم کارت"])
+def test_tablet_sim_support_without_exact_count_only_proves_connectivity(raw):
+    assert values(
+        digital_property_claims("tablet", {"قابلیت پشتیبانی از سیم کارت": raw}, "spec")
+    ) == {("connectivity", "cellular")}
+
+
+@pytest.mark.parametrize("panel", ["IPS", "PVA", "QLED"])
+def test_explicit_display_technology_label_provides_panel_evidence(panel):
+    rows = {"تکنولوژی صفحه نمایش": panel}
+    claims = property_claims(rows, "spec", category="television")
+    assert len(claims) == 1 and claims[0]["field"] == "panel" and claims[0]["raw"] == panel
+    evidence = {}
+    attrs = technical_attributes("television", rows, "Test TV", "Test TV", evidence=evidence)
+    assert attrs["panel"] == panel.lower()
+    assert evidence["panel"]["status"] == "observed"
+    assert evidence["panel"]["observations"][0]["raw"] == panel
 
 
 def test_connection_title_options_do_not_establish_selected_sku():

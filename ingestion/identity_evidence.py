@@ -70,6 +70,7 @@ PROPERTY_LABELS = {
         "نوع پنل",
         "پنل",
         "تکنولوژی پنل",
+        "تکنولوژی صفحه نمایش",
         "نوع صفحه نمایش",
         "panel type",
         "display technology",

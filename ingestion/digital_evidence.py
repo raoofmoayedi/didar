@@ -468,6 +468,16 @@ def _property_values(category, field, text, raw, label):
     result = [(field, value)]
     if category == "tablet" and field == "network":
         result.append(("connectivity", "cellular"))
+    elif (
+        category == "tablet"
+        and field == "connectivity"
+        and label == "قابلیت پشتیبانی از سیم کارت"
+        and value == "cellular"
+    ):
+        # Some stores put the explicit count/type in their SIM-support row.
+        # The positive capability itself proves no precise SIM configuration.
+        stated_sim = re.sub(r"^دارد\s*[-–—:]\s*", "", text)
+        result.extend(_sim(stated_sim))
     return result
 
 

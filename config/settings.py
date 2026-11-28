@@ -112,6 +112,12 @@ LLM_MODEL = os.getenv("LLM_MODEL", "")
 LLM_RESPONSE_FORMAT = os.getenv("LLM_RESPONSE_FORMAT", "json_object")
 LLM_TIMEOUT = 20
 LLM_AUTO_MATCH_ENABLED = os.getenv("LLM_AUTO_MATCH_ENABLED", "0") == "1"
+LLM_ANALYZE_ALL_PRODUCTS = os.getenv("LLM_ANALYZE_ALL_PRODUCTS", "1") == "1"
+if LLM_ANALYZE_ALL_PRODUCTS and LLM_API_KEY and LLM_MODEL:
+    CELERY_BEAT_SCHEDULE["analyze-current-catalog"] = {
+        "task": "matching.tasks.analyze_current_catalog",
+        "schedule": 21600.0,
+    }
 MODEL_PATH = DATA_DIR / "matching_model.joblib"
 PRICE_MAX_AGE_HOURS = int(os.getenv("PRICE_MAX_AGE_HOURS", "48"))
 LOGGING = {

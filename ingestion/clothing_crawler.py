@@ -9,6 +9,12 @@ from bs4 import BeautifulSoup
 from catalog.colors import normalize_color
 from catalog.profiles import UNKNOWN, normalize_brand, normalize_text
 
+from .approved_identity_mapping import (
+    approved_identity_claims,
+    approved_mapping_field,
+    normalize_source_label,
+    normalized_mapped_claim,
+)
 from .crawlers import (
     JSONLDCrawler,
     _color_evidence,
@@ -19,13 +25,14 @@ from .http import CrawlError
 from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
     description_claims,
+    labelled_text_rows,
     schema_claims,
     selected_claim,
     title_claims,
 )
 from .money import DIGITS, RecordError, normalize_currency, parse_money
 from .retailer_claims import _product_nodes
-from .retailers import image_url
+from .retailers import _selected_offer_properties, image_url
 
 ATTRIBUTES = {
     "size",
@@ -426,52 +433,80 @@ def _product_photo(url, value):
     return photo
 
 
-def _dimension(key):
-    name = normalize_text(unquote(key).removeprefix("attribute_").removeprefix("pa_"))
-    return {
-        "color": "colorway",
-        "colors": "colorway",
-        "رنگ": "colorway",
-        "colorway": "colorway",
-        "size": "size",
-        "sizes": "size",
-        "سایز": "size",
-        "اندازه": "size",
-        "size_system": "size_system",
-        "size system": "size_system",
-        "سیستم سایزبندی": "size_system",
-        "material": "material",
-        "جنس": "material",
-        "fit": "fit",
-        "قواره": "fit",
-        "pattern": "pattern",
-        "طرح": "pattern",
-        "pack_count": "pack_count",
-        "تعداد در بسته": "pack_count",
-        "age_group": "age_group",
-        "گروه سنی": "age_group",
-        "article_number": "article_number",
-        "style_code": "style_code",
-    }.get(name) or _property_field(name)
+def _option_name(key):
+    return normalize_text(unquote(key).removeprefix("attribute_").removeprefix("pa_"))
 
 
-def _selected_options(row, labels, variant_id):
+def _dimension(key, config=None):
+    name = _option_name(key)
+    return (
+        {
+            "color": "colorway",
+            "colors": "colorway",
+            "رنگ": "colorway",
+            "colorway": "colorway",
+            "size": "size",
+            "sizes": "size",
+            "سایز": "size",
+            "اندازه": "size",
+            "size_system": "size_system",
+            "size system": "size_system",
+            "سیستم سایزبندی": "size_system",
+            "material": "material",
+            "جنس": "material",
+            "fit": "fit",
+            "قواره": "fit",
+            "pattern": "pattern",
+            "طرح": "pattern",
+            "pack_count": "pack_count",
+            "تعداد در بسته": "pack_count",
+            "age_group": "age_group",
+            "گروه سنی": "age_group",
+            "article_number": "article_number",
+            "style_code": "style_code",
+        }.get(name)
+        or _property_field(name)
+        or approved_mapping_field(config, "clothing", name)
+    )
+
+
+def _selected_options(row, labels, variant_id, config=None):
     """Resolve exactly what this variation selects; wildcard rows remain incomplete."""
-    selected, claims, unresolved = {}, [], []
+    selected, claims, unresolved, raw_rows = {}, [], [], []
     conflicts = set()
     for key in sorted(set(labels) | set(row)):
         value = row.get(key)
-        dimension = _dimension(key)
+        builtin = _dimension(key)
+        dimension = builtin or _dimension(key, config)
         display = labels.get(key, {}).get(str(value), "") if value else ""
+        source = f"woocommerce.variation.{variant_id}.attributes.{key}"
+        if display and _scalar_property(dimension or "option", display) is not None:
+            raw_rows.append({"label": _option_name(key), "value": display, "source": source})
         if not dimension or dimension not in ATTRIBUTES or not _scalar_property(dimension, display):
             unresolved.append(key)
             continue
-        source = f"woocommerce.variation.{variant_id}.attributes.{key}"
+        mapped = None
+        if not builtin:
+            name = _option_name(key)
+            mapped = normalized_mapped_claim("clothing", name, display, dimension, source)
+            if mapped is None:
+                unresolved.append(key)
+                continue
+            mapped["approved_mapping"] = {
+                "category": "clothing",
+                "label": normalize_source_label(name),
+                "field": dimension,
+            }
         if dimension == "size":
             option, facts = _qualified_size(display, source)
         else:
-            option, facts = display, []
-        claims.extend(facts or [selected_claim(dimension, display, source)])
+            option, facts = mapped["value"] if mapped else display, []
+        if mapped and facts:
+            for fact in facts:
+                fact.update(
+                    raw_label=mapped["raw_label"], approved_mapping=mapped["approved_mapping"]
+                )
+        claims.extend(facts or [mapped or selected_claim(dimension, display, source)])
         normalize = normalize_color if dimension == "colorway" else normalize_text
         if dimension in selected and normalize(selected[dimension]) != normalize(option):
             conflicts.add(dimension)
@@ -480,7 +515,7 @@ def _selected_options(row, labels, variant_id):
             selected[dimension] = option
     for dimension in conflicts:
         selected.pop(dimension, None)
-    return selected, claims, unresolved
+    return selected, claims, unresolved, raw_rows
 
 
 def _size_claims(claims):
@@ -489,6 +524,14 @@ def _size_claims(claims):
         if claim["field"] == "size":
             _, facts = _qualified_size(claim["raw"], claim["source"])
             if facts:
+                for fact in facts:
+                    fact.update(
+                        {
+                            key: claim[key]
+                            for key in ("raw_label", "approved_mapping")
+                            if key in claim
+                        }
+                    )
                 normalized.extend(facts)
                 continue
         normalized.append(claim)
@@ -731,7 +774,7 @@ class ClothingCrawler(JSONLDCrawler):
                 if not isinstance(row, dict) or not isinstance(row.get("attributes"), dict):
                     raise CrawlError("Invalid clothing variation record")
                 attribute_keys.update(row["attributes"])
-        variable_fields = {_dimension(key) for key in attribute_keys}
+        variable_fields = {_dimension(key, self.source.config) for key in attribute_keys}
         variable_fields.discard(None)
         shared_fields = STYLE_FIELDS - variable_fields
         if variable_fields & {"pack_count", "package"}:
@@ -782,10 +825,14 @@ class ClothingCrawler(JSONLDCrawler):
                 if not re.fullmatch(r"\d+", variant_id) or variant_id in seen:
                     raise CrawlError("Missing or duplicate clothing variation identifier")
                 seen.add(variant_id)
-                choices, option_facts, unresolved = _selected_options(
-                    row["attributes"], labels, variant_id
+                choices, option_facts, unresolved, selected_properties = _selected_options(
+                    row["attributes"], labels, variant_id, self.source.config
                 )
                 unresolved_fields = variable_fields - choices.keys()
+                variation_properties = _selected_offer_properties(
+                    row, f"woocommerce.variation.{variant_id}"
+                )
+                selected_properties.extend(variation_properties)
                 selected_facts = _size_claims(
                     [
                         claim
@@ -798,6 +845,23 @@ class ClothingCrawler(JSONLDCrawler):
                 )
                 selected_facts.extend(option_facts)
                 selected_facts.extend(product_facts)
+                selected_facts.extend(
+                    _size_claims(
+                        [
+                            claim
+                            for claim in approved_identity_claims(
+                                "clothing",
+                                variation_properties,
+                                self.source.config,
+                                f"woocommerce.variation.{variant_id}",
+                            )
+                            if claim["field"] not in unresolved_fields
+                            and (
+                                claim["field"] not in SIZE_FIELDS or "size" not in unresolved_fields
+                            )
+                        ]
+                    )
+                )
                 if brand_conflict:
                     unresolved.append("product_brand_conflict")
                 if model_conflict:
@@ -822,6 +886,16 @@ class ClothingCrawler(JSONLDCrawler):
                                 )
                                 if _scalar_property(claim["field"], claim["raw"]) is not None
                             ]
+                        )
+                    )
+                    selected_facts.extend(
+                        _size_claims(
+                            approved_identity_claims(
+                                "clothing",
+                                labelled_text_rows(block["text"], block["source"]),
+                                self.source.config,
+                                block["source"],
+                            )
                         )
                     )
                 selected_model = (
@@ -893,6 +967,7 @@ class ClothingCrawler(JSONLDCrawler):
                         "condition": product.get("itemCondition"),
                         "_option_evidence": row["attributes"],
                         "_selected_identity": selected_facts,
+                        "_selected_properties": selected_properties,
                         "_selected_text": selected_text,
                         "_selected_entity": {
                             "brand": selected_brand,

@@ -7,7 +7,9 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
 from catalog.models import MatchDecision, ReviewTask
+from catalog.profiles import LABELS
 from catalog.services.visibility import live_data
+from matching.label_mapping_approval import approve_identity_label_mapping
 from matching.review import (
     decision_token,
     product_token,
@@ -90,6 +92,16 @@ def review_context(request, task, *, decision_form=None):
         and task.variant.page.source.enabled
         and task.variant.page.source.store.is_active
     )
+    proposed = task.evidence.get("llm_label_mappings", {})
+    label_mappings = (
+        [
+            {**mapping, "field_label": LABELS.get(mapping.get("field"), mapping.get("field"))}
+            for mapping in proposed.get("mappings", [])
+            if isinstance(mapping, dict)
+        ]
+        if isinstance(proposed, dict) and isinstance(proposed.get("mappings"), list)
+        else []
+    )
     return {
         "task": task,
         "evidence": evidence,
@@ -101,6 +113,10 @@ def review_context(request, task, *, decision_form=None):
         "decision_form": decision_form,
         "history_page": history,
         "can_review": can_review,
+        "label_mappings": label_mappings,
+        "can_approve_label_mapping": can_review
+        and task.status == "pending"
+        and request.user.has_perm("catalog.change_source"),
         "search_valid": valid_search,
     }
 
@@ -149,6 +165,26 @@ def review_action(request, pk):
         review_context(request, task, decision_form=form),
         status=400,
     )
+
+
+@require_POST
+@staff_required
+def review_label_mapping(request, pk):
+    task = get_object_or_404(review_tasks(), pk=pk)
+    try:
+        created = approve_identity_label_mapping(
+            task.pk,
+            request.POST.get("label", ""),
+            request.POST.get("field", ""),
+            actor=request.user,
+        )
+    except ValidationError as error:
+        messages.error(request, " ".join(error.messages))
+    else:
+        messages.success(
+            request, "نگاشت برای کرال بعدی ثبت شد." if created else "این نگاشت قبلاً ثبت شده است."
+        )
+    return redirect("review_detail", pk=task.pk)
 
 
 def decision_context(decision, *, undo_form=None):
