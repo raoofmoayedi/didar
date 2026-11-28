@@ -83,6 +83,78 @@ def test_exact_model_search_understands_store_region_suffix_without_mixing_capac
     assert response["model_query"] and response["source_offer_count"] == 2
 
 
+def test_macbook_chip_search_uses_part_number_catalog_entries_and_specifications(client):
+    category = Category.objects.create(slug="laptop", name="لپ‌تاپ")
+    store = Store.objects.create(name="فروشگاه", slug="shop")
+    source = Source.objects.create(store=store, key="shop", base_url="https://shop.example")
+    samples = [
+        ("Pro", "M5", "mde34", 1024),
+        ("Pro", "M5 Pro", "mge44", 1024),
+        ("Pro", "M4 Pro", "mx2x3", 512),
+        ("Air", "M5", "mdve4", 1024),
+    ]
+    products = []
+    for family, chip, part, storage in samples:
+        products.append(
+            BaseProduct.objects.create(
+                category=category,
+                title=f"Apple MacBook {family} {part.upper()}",
+                brand="Apple",
+                model=part,
+                identity_key=part,
+                attributes={"cpu": chip.lower(), "storage_gb": storage},
+            )
+        )
+    page = ProductPage.objects.create(
+        source=source, external_id="one", url="https://shop.example/one"
+    )
+    variant = SourceVariant.objects.create(
+        page=page,
+        category=category,
+        title="لپ تاپ اپل MacBook Pro M5 MDE54",
+        brand="apple",
+        model="mde54",
+        identity_hash="mde54",
+        attributes={"cpu": "m5", "storage_gb": 1024},
+    )
+    offer = Offer.objects.create(variant=variant, seller=store, price_toman=1_000_000)
+    search = client.get(reverse("api_search"), {"q": "مک بوک پرو M5"}).json()
+    assert {p["id"] for p in search["results"]} == {products[0].pk, products[1].pk}
+    assert [o["id"] for o in search["source_offers"]] == [offer.pk]
+    assert search_products("مک بوک پرو M5 Pro") == [products[1]]
+    assert search_products("MDE34") == [products[0]]
+    assert [o.pk for o in search_products("مکبوک ۱ ترابایت").source_offers] == [offer.pk]
+    assert not search_products("مک بوک پرو M5 512GB")
+
+
+def test_explicit_smartphone_search_filters_basic_phones_and_ranks_recorded_specs():
+    category = Category.objects.create(slug="phone", name="موبایل")
+    store = Store.objects.create(name="فروشگاه", slug="shop")
+    source = Source.objects.create(store=store, key="shop", base_url="https://shop.example")
+    offers = []
+    for index, specs in enumerate(
+        ({"ram_gb": 0.032, "storage_gb": 0.032}, {}, {"screen_inches": 6.5, "storage_gb": 64})
+    ):
+        page = ProductPage.objects.create(
+            source=source, external_id=str(index), url=f"https://shop.example/{index}"
+        )
+        variant = SourceVariant.objects.create(
+            page=page,
+            category=category,
+            title=f"گوشی Q{index}",
+            identity_hash=str(index),
+            attributes=specs,
+        )
+        offers.append(Offer.objects.create(variant=variant, seller=store, price_toman=100 + index))
+    assert search_products("گوشی").source_offers == offers
+    assert search_products("من دنبال یک گوشی موبایل هوشمند می‌گردم").source_offers == [
+        offers[2],
+        offers[1],
+    ]
+    assert parse_query("گلکسی A56")["category"] == "phone"
+    assert parse_query("گلکسی تب A9")["category"] == "tablet"
+
+
 def test_visual_search_retrieves_untitled_features_and_respects_offer_scope(
     client, settings, tmp_path, monkeypatch
 ):

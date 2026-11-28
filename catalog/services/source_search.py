@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color, normalize_color
 from catalog.profiles import UNKNOWN, normalize_attributes, normalize_text
-from catalog.services.model_search import model_tokens
+from catalog.services.model_search import model_tokens, smartphone_relevance
 from catalog.services.observed_pricing import public_observed_offers
 from catalog.services.search_aliases import (
     clothing_search_text,
@@ -36,8 +36,9 @@ def listing_matches(requested, variant):
         _ACCESSORY.search(normalize_text(variant.title))
     ):
         return False
-    if requested.matches(variant):
-        return True
+    model_match = requested.matches(variant)
+    if model_match or requested.macbook:
+        return model_match
     # Prefer the supplied model; titles fill missing models, not contradictions.
     text = variant.model if normalize_text(variant.model) not in UNKNOWN else variant.title
     tokens = model_tokens(text, strip_region=not requested.region_requested)
@@ -106,6 +107,7 @@ def search_source_offers(
     max_price=None,
     sort="relevance",
     in_stock=False,
+    smartphone=False,
     preferred_color="",
     product_terms="",
     visual=None,
@@ -134,6 +136,9 @@ def search_source_offers(
     tokens = terms.split()
     for offer in offers.order_by("pk"):
         variant = offer.variant
+        form_factor = smartphone_relevance(variant) if smartphone else 0
+        if form_factor is None:
+            continue
         if brand and normalize_search_brand(variant.brand) != normalize_search_brand(brand):
             continue
         if requested is not None and not listing_matches(requested, variant):
@@ -180,17 +185,18 @@ def search_source_offers(
             lexical += 0.15 if phrase_hit else 0
         if not text_hit and visual is None:
             continue
-        candidates.append((offer, lexical, text_hit, color_hit))
+        candidates.append((offer, lexical, text_hit, color_hit, form_factor))
 
     scores = visual.scores(offer.variant.image_url for offer, *_ in candidates) if visual else {}
     result = []
-    for offer, lexical, text_hit, color_hit in candidates:
+    for offer, lexical, text_hit, color_hit, form_factor in candidates:
         similarity = scores.get(offer.variant.image_url, 0)
         if not similarity and (not text_hit or (preferred_color and not color_hit)):
             continue
         if preferred_color and not offer.variant.image_color_confirmed:
             similarity *= 0.85
         offer.search_rank = visual_rank(lexical, similarity) + (0.35 if color_hit else 0)
+        offer.search_rank += 0.25 * form_factor
         offer.is_stale = offer.last_seen_at < stale_before
         offer.match_confirmed = False
         offer.comparison_eligible = False

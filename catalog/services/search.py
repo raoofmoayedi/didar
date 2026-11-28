@@ -17,8 +17,15 @@ from catalog.profiles import (
     BRAND_ALIASES,
     CLOTHING_ATTRIBUTES,
     normalize_attributes,
+    normalize_text,
 )
-from catalog.services.model_search import SearchResults, model_query, query_storage
+from catalog.services.model_search import (
+    SearchResults,
+    model_query,
+    query_storage,
+    smartphone_relevance,
+    without_storage,
+)
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
@@ -52,6 +59,10 @@ _BUDGET = re.compile(
 )
 _IN_STOCK = re.compile(r"(?<!\w)(?:فقط\s+موجود(?:ها|ی)?|در\s+انبار\s+موجود)(?!\w)")
 _PURPOSE = re.compile(r"(?<!\w)(?:برای|که)\s+")
+_GALAXY_PHONE = re.compile(r"(?<!\w)galaxy\s+(?:[asfm]\s*\d{1,3}|z\s+(?:fold|flip))(?!\d)")
+_SMARTPHONE_QUERY = re.compile(
+    r"(?<!\w)(?:گوشی(?: موبایل)? هوشمند|تلفن(?: همراه)? هوشمند|smartphone|smart phone)(?!\w)"
+)
 _RAM = re.compile(
     r"(?<!\d)(\d+)\s*(?:گیگ(?:ابایت)?|gb)?\s*رم\b"
     r"|\bرم\s*(\d+)(?:\s*(?:گیگ(?:ابایت)?|gb))?"
@@ -111,7 +122,10 @@ def _budget_value(match):
 def parse_query(query):
     text = normalize_search_text(query)
     result = {}
-    for terms in (CATEGORY_TERMS, FAMILY_CATEGORIES):
+    family_categories = (
+        FAMILY_CATEGORIES | {"galaxy": "phone"} if _GALAXY_PHONE.search(text) else FAMILY_CATEGORIES
+    )
+    for terms in (CATEGORY_TERMS, family_categories):
         categories = {
             slug
             for word, slug in terms.items()
@@ -166,6 +180,12 @@ def _query_terms(query, *, color_span=None):
         "که",
         "دارای",
         "یکم",
+        "من",
+        "دنبال",
+        "بگرد",
+        "پیدا",
+        "کن",
+        "گردم",
     }
     return " ".join(
         word for word in re.findall(r"[^\W_]+(?:[+./-][^\W_]+)*\+?", text) if word not in stop
@@ -188,6 +208,7 @@ def search_products(
     normalized_query = normalize_search_text(query)
     inferred = parse_query(query)
     category = category or inferred.get("category", "")
+    smartphone = category == "phone" and bool(_SMARTPHONE_QUERY.search(normalize_text(query)))
     if not category and any(filters.get(key) for key in CLOTHING_ATTRIBUTES):
         category = "clothing"
     appearance = APPEARANCE.search(normalized_query)
@@ -233,6 +254,8 @@ def search_products(
     storage = query_storage(terms) if category != "clothing" else None
     if "storage_gb" not in requested and storage is not None:
         requested["storage_gb"] = storage
+    if storage is not None:
+        terms = without_storage(terms)
     clothing_size = _clothing_size(normalize_search_text(query)) if category == "clothing" else ""
     if "size" not in requested and clothing_size:
         requested["size"] = clothing_size
@@ -294,6 +317,10 @@ def search_products(
     )
     if requested_model:
         terms = " ".join(requested_model.tokens)
+        exact_model_ids = {p.pk for p in products if requested_model.matches(p)}
+        products = [p for p in products if p.pk in exact_model_ids or requested_model.related(p)]
+    else:
+        exact_model_ids = set()
     vector_scores = np.zeros(len(products))
     if products and terms and mode != "lexical":
         corpus = tuple(
@@ -377,6 +404,9 @@ def search_products(
     for i, product in enumerate(products):
         if product.pk not in eligible_ids:
             continue
+        form_factor = smartphone_relevance(product) if smartphone else 0
+        if form_factor is None:
+            continue
         haystack = normalize_search_text(
             f"{product.title} {product.brand} {product.model} {product.category.name}"
             + (
@@ -397,7 +427,7 @@ def search_products(
             if mode == "vector"
             else lexical * 0.6 + float(vector_scores[i]) * 0.4
         )
-        exact_model = requested_model is not None and requested_model.matches(product)
+        exact_model = product.pk in exact_model_ids
         similarity = max(
             (
                 visual_scores.get(url, 0) * weight
@@ -425,6 +455,7 @@ def search_products(
             continue
         product.matched_search_color = preferred_color if confirmed_color else ""
         product.rank = visual_rank(score, similarity) + (0.35 if confirmed_color else 0)
+        product.rank += 0.25 * form_factor
         result.append(product)
     if sort == "price_asc":
         result.sort(key=lambda p: (p.display_price is None, p.display_price or 0))
@@ -442,7 +473,7 @@ def search_products(
     else:
         result.sort(key=lambda p: (-p.rank, p.display_price is None, p.is_demo, p.title))
     if requested_model:
-        exact = [product for product in result if requested_model.matches(product)]
+        exact = [product for product in result if product.pk in exact_model_ids]
         exact_ids = {product.pk for product in exact}
         categories = {product.category_id for product in exact}
         alternatives = [
@@ -463,6 +494,7 @@ def search_products(
                 min_price=min_price,
                 max_price=max_price,
                 in_stock=in_stock,
+                smartphone=smartphone,
                 sort=sort,
                 **filters,
             )
@@ -486,6 +518,7 @@ def search_products(
                 min_price=min_price,
                 max_price=max_price,
                 in_stock=in_stock,
+                smartphone=smartphone,
                 preferred_color=preferred_color,
                 product_terms=product_terms,
                 visual=visual,
