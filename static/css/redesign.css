@@ -58,6 +58,7 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .observed-price-status{display:flex;flex-direction:column;gap:3px;margin-top:8px;font-size:12px;line-height:1.8;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
 .detail-price .observed-price-status{font-size:13px}
 .source-quote-title{max-width:290px;min-width:160px;margin-top:8px;line-height:1.8;overflow-wrap:anywhere}
+a.source-quote-title{color:#284861;text-decoration:underline;text-underline-offset:3px}
 .observed-prices{margin-top:24px}
 
 .attribute-chips {

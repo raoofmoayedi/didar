@@ -85,6 +85,11 @@ def test_unmatched_offer_price_is_visible_without_changing_review_or_match(
     assert store.context["page_obj"].paginator.count == 0
     assert store.context["offer_page_obj"].paginator.count == 1
     assert "۲۰,۰۰۰,۰۰۰" in store.content.decode()
+    listing = BeautifulSoup(store.content, "html.parser")
+    title = listing.select_one("a.source-quote-title")
+    assert title.get_text(strip=True) == pending_offer.variant.title
+    assert title["href"] == reverse("offer", args=[pending_offer.pk])
+    assert listing.select_one(".source-quote-item .store-name").name == "span"
     pending_offer.refresh_from_db()
     pending_offer.variant.refresh_from_db()
     assert pending_offer.last_seen_at == before_seen
