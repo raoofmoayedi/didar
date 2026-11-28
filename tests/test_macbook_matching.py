@@ -16,7 +16,7 @@ from matching.services import match_variant
 pytestmark = pytest.mark.django_db
 
 
-def retailer_record(slug, title, *, merchant_code=None, selected_group=False):
+def retailer_record(slug, title, *, merchant_code=None, selected_group=False, properties=None):
     Category.objects.get_or_create(slug="laptop", defaults={"name": "Laptop"})
     origin = f"https://{slug}.example"
     store = Store.objects.create(name=slug, slug=slug, website=origin)
@@ -34,6 +34,10 @@ def retailer_record(slug, title, *, merchant_code=None, selected_group=False):
     }
     if merchant_code:
         node["mpn"] = merchant_code
+    if properties:
+        node["additionalProperty"] = [
+            {"@type": "PropertyValue", "name": label, "value": value} for label, value in properties
+        ]
     brand = {"@type": "Brand", "name": "Apple"}
     if selected_group:
         node = {"@type": "ProductGroup", "name": title, "brand": brand, "hasVariant": [node]}
@@ -83,6 +87,53 @@ def test_a_conflicting_manufacturer_part_is_not_treated_as_a_merchant_sku():
     assert variant.model == "mde64"
 
 
+def test_short_laptop_table_labels_supply_the_missing_matching_specs():
+    first, title = retailer_record("first", "MacBook Pro MX2X3 M4 Pro 24 GB RAM 512GB SSD")
+    second, table = retailer_record(
+        "second",
+        "MacBook Pro MX2X3 M4 Pro",
+        properties=[("رم", "24 GB"), ("هارد", "512GB SSD Storage")],
+    )
+    (left,) = ingest_record(first, title)
+    (right,) = ingest_record(second, table)
+    assert right.attributes["ram_gb"] == 24
+    assert right.attributes["storage_gb"] == right.attributes["ssd_gb"] == 512
+    assert right.attributes["disk_type"] == "ssd"
+    match_variant(right)
+    left.refresh_from_db()
+    right.refresh_from_db()
+    assert left.product_id and left.product_id == right.product_id
+
+
+def test_macbook_finish_conflict_keeps_the_conflicting_offer_out_of_existing_group():
+    title = "MacBook Pro M5 MJ3D4 32GB 1TB SSD"
+    rows = []
+    for index, suffix in enumerate((" رنگ مشکی فضایی", "", " Silver", " Space Black")):
+        source, record = retailer_record(f"seller-{index}", title + suffix)
+        (variant,) = ingest_record(source, record)
+        rows.append(variant)
+        if index == 1:
+            match_variant(rows[0])
+    match_variant(rows[3])
+    match_variant(rows[2])
+    for row in rows:
+        row.refresh_from_db()
+    product = BaseProduct.objects.get()
+    assert product.attributes["macbook_finish"] == "space black"
+    assert {rows[i].product_id for i in (0, 1, 3)} == {product.pk}
+    assert rows[2].product_id is None
+    assert rows[2].reviews.get(status="pending").reason == "exact_canonical_reverification"
+
+
+def test_unknown_macbook_finish_cannot_bridge_two_conflicting_finishes():
+    title = "MacBook Pro M5 MJ3D4 32GB 1TB SSD"
+    for index, suffix in enumerate((" Space Black", " Silver", "")):
+        source, record = retailer_record(f"seller-{index}", title + suffix)
+        (variant,) = ingest_record(source, record)
+    match_variant(variant)
+    assert not BaseProduct.objects.exists()
+
+
 def test_reprocessing_keeps_the_observation_time_and_old_offer_link(client):
     source, record = retailer_record("one", "MacBook Pro M5 MDE34 24GB 1TB SSD")
     observed_at = timezone.now() - timedelta(hours=2)
@@ -114,3 +165,25 @@ def test_reprocessing_keeps_the_observation_time_and_old_offer_link(client):
     (refreshed,) = ingest_record(source, record)
     assert refreshed.pk == corrected.pk
     assert client.get(reverse("offer", args=[offer.pk])).status_code == 302
+
+    from ingestion.services import materialize_selected_claims
+
+    def reparse_claims(category, item, config):
+        materialize_selected_claims(category, item, config)
+        item["_selected_identity"].append(
+            {"field": "screen_inches", "value": 14.2, "source": "html.product.table", "raw": "14.2"}
+        )
+
+    new_offer.refresh_from_db()
+    snapshot = new_offer.observations.order_by("-observed_at", "-pk").first().snapshot
+    with patch("ingestion.services.materialize_selected_claims", side_effect=reparse_claims):
+        (latest,) = ingest_record(
+            source,
+            snapshot.raw_data,
+            observed_at=new_offer.last_seen_at,
+            replay_snapshot_id=snapshot.pk,
+        )
+    url = reverse("offer", args=[latest.offers.get().pk])
+    for previous in (offer, new_offer):
+        response = client.get(reverse("offer", args=[previous.pk]))
+        assert response.status_code == 302 and response.url == url

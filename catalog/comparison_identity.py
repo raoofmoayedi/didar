@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 
 from .exact_identity import StrictIdentity, strict_identity
-from .macbook import apple_retail_part, apple_silicon_chip
+from .macbook import apple_retail_part, apple_silicon_chip, macbook_finishes
 from .profiles import (
     EXACT_FIELDS,
     UNKNOWN,
@@ -256,7 +256,7 @@ def _macbook_retail_unit(category, identity, attrs):
     )
 
 
-def comparison_identity(category, brand, model, attributes, *, contract=None):
+def comparison_identity(category, brand, model, attributes, *, contract=None, title=""):
     """Project a complete, orderable identity without inventing a default package."""
     if contract is None:
         contract = LEGACY_COMPARISON_CONTRACT if category == "clothing" else COMPARISON_CONTRACT
@@ -337,6 +337,11 @@ def comparison_identity(category, brand, model, attributes, *, contract=None):
             # The selected Apple retail part fixes graphics and panel details.
             # RAM and storage must still be observed for the offered unit.
             basis, identifier = "apple_retail_part", "part_number"
+            finishes = macbook_finishes(title, attrs.get("macbook_finish"))
+            if len(finishes) > 1 or attrs.get("macbook_finish_conflict"):
+                errors.append("macbook_finish_conflict")
+            elif finishes:
+                attrs["macbook_finish"] = finishes.pop()
             fixed_fields |= {
                 "package",
                 "pack_count",
@@ -412,7 +417,11 @@ def comparison_conflicts(category, left, right):
             attrs["package_signature"] = signature
         if package := normalize_package_type(attrs.get("package")):
             attrs["package"] = package
-    return identity_conflicts(category, *sides)
+    conflicts = identity_conflicts(category, *sides)
+    left_finish, right_finish = (attrs.get("macbook_finish") for attrs in sides)
+    if category == "laptop" and left_finish and right_finish and left_finish != right_finish:
+        conflicts.append("macbook_finish")
+    return conflicts
 
 
 def is_comparison_catalog(product):
@@ -427,7 +436,9 @@ def catalog_identity(product, entity=None):
     entity = entity if entity is not None else product
     values = (entity.category.slug, entity.brand, entity.model, entity.attributes)
     if is_comparison_catalog(product):
-        return comparison_identity(*values, contract=product.attributes["comparison_contract"])
+        return comparison_identity(
+            *values, contract=product.attributes["comparison_contract"], title=entity.title
+        )
     return strict_identity(*values)
 
 

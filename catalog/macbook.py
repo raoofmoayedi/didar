@@ -20,6 +20,25 @@ _CORE_PAIR = re.compile(
     r"(?<!\w)([0-9]{1,2})\s*c\s*/\s*([0-9]{1,2})\s*c\b|"
     r"(?<!\w)([0-9]{1,2})\s*-\s*([0-9]{1,2})\s*cores?\b"
 )
+_FINISHES = {
+    "space black": r"(?:space[ -]+)?black|مشکی(?: فضایی)?|سیاه",
+    "silver": r"silver|نقره[ -]*ای|نقره ای",
+    "space gray": r"(?:space[ -]+)?gr[ae]y|خاکستری(?: فضایی)?|طوسی",
+    "midnight": r"midnight|میدنایت|مید نایت",
+    "starlight": r"starlight|استارلایت|استار لایت",
+    "sky blue": r"sky[ -]+blue|آبی آسمانی",
+    "gold": r"gold|طلایی",
+}
+
+
+def macbook_finishes(*labels):
+    """Collect known finish names from the selected product title or color label."""
+    labels = [normalize_text(label) for label in labels if label]
+    return {
+        name
+        for name, aliases in _FINISHES.items()
+        if any(re.search(rf"(?<!\w)(?:{aliases})(?!\w)", label) for label in labels)
+    }
 
 
 def apple_retail_part(value):

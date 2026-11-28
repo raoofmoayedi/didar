@@ -49,6 +49,7 @@ PROPERTY_LABELS = {
         "storage capacity",
     ),
     "ram_gb": (
+        "رم",
         "حافظه رم",
         "حافظه ram",
         "ظرفیت رم",

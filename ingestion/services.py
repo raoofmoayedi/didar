@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from catalog.colors import normalize_color
+from catalog.macbook import macbook_finishes
 from catalog.models import (
     BaseProduct,
     Category,
@@ -166,8 +167,20 @@ def _prepare(source, record):
         )
         attributes.pop("replayed_from_variant", None)
         attributes.pop("macbook_retail_unit", None)
-        if raw_items[index].get("_model_evidence", {}).get("kind") == "selected_title_part":
+        attributes.pop("macbook_finish", None)
+        attributes.pop("macbook_finish_conflict", None)
+        selected = raw_items[index]
+        if selected.get("_model_evidence", {}).get("kind") == "selected_title_part":
             attributes["macbook_retail_unit"] = True
+            color_claim = selected.get("_color_evidence") or {}
+            if color_claim.get("status") == "observed":
+                finishes = macbook_finishes(color_claim.get("value"))
+                if len(finishes) == 1:
+                    attributes["macbook_finish"] = finishes.pop()
+                elif finishes:
+                    attributes["macbook_finish_conflict"] = True
+            elif color_claim.get("status") == "conflict":
+                attributes["macbook_finish_conflict"] = True
         if attributes.get("identity_contract") == EXACT_CONTRACT:
             raw_items[index]["_identity_contract"] = EXACT_CONTRACT
             raw_items[index]["_identity_evidence"] = identity_evidence

@@ -71,21 +71,41 @@ def public_observed_offer(pk):
         .values("seller_id", "variant_id", "variant__page_id", "variant__external_id")
         .first()
     )
-    if previous:
-        return offers.filter(
-            seller_id=previous["seller_id"],
-            variant__page_id=previous["variant__page_id"],
-            variant__external_id=previous["variant__external_id"],
-            variant__attributes__replayed_from_variant=previous["variant_id"],
+    if not previous:
+        return None
+    current = offers.filter(
+        seller_id=previous["seller_id"],
+        variant__page_id=previous["variant__page_id"],
+        variant__external_id=previous["variant__external_id"],
+    ).first()
+    if not current:
+        return None
+    target = previous["variant_id"]
+    revision = current.variant
+    while True:
+        predecessor = revision.attributes.get("replayed_from_variant")
+        if type(predecessor) is not int or not target <= predecessor < revision.pk:
+            return None
+        if predecessor == target:
+            return current
+        revision = SourceVariant.objects.filter(
+            pk=predecessor, page_id=revision.page_id, external_id=revision.external_id
         ).first()
-    return None
+        if not revision:
+            return None
 
 
 def _compatible_lineage(variant, product, category_slug):
-    from catalog.comparison_identity import comparison_conflicts, is_comparison_catalog
+    from catalog.comparison_identity import (
+        comparison_conflicts,
+        compatible_catalog_member,
+        is_comparison_catalog,
+    )
 
     if variant.category_id != product.category_id:
         return False
+    if category_slug == "laptop" and product.attributes.get("macbook_retail_unit") is True:
+        return compatible_catalog_member(product, variant)
     try:
         left = normalize_attributes(category_slug, variant.attributes)
         right = normalize_attributes(category_slug, product.attributes)

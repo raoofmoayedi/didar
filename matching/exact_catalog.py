@@ -34,7 +34,9 @@ TRUSTED_CATALOG_ADAPTERS = {"technolife", "farnaa", "phone-jsonld"}
 
 
 def exact_identity_for(entity):
-    return comparison_identity(entity.category.slug, entity.brand, entity.model, entity.attributes)
+    return comparison_identity(
+        entity.category.slug, entity.brand, entity.model, entity.attributes, title=entity.title
+    )
 
 
 def _source_proof(variant, identity=None):
@@ -97,6 +99,7 @@ def _source_proof(variant, identity=None):
         title_facts = macbook_title_facts(selected_title)
         if (
             not marked
+            or normalize_text(selected_title) != normalize_text(variant.title)
             or title_facts.get("part_number") != identity.model
             or title_facts.get("cpu") != identity.attributes["cpu"]
         ):
@@ -386,7 +389,9 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
 
         if existing is not None and not _usable_canonical(existing, locked, identity):
             return _review(locked, "exact_canonical_conflict", evidence, expected=expected)
-        if existing is not None and existing.identity_key != identity.key:
+        if existing is not None and (
+            existing.identity_key != identity.key or identity.package_basis == "apple_retail_part"
+        ):
             members = [row for row in members if compatible_catalog_member(existing, row)]
             evidence["exact_peer_ids"] = [row.pk for row in members]
             evidence["independent_store_count"] = len({row.page.source.store_id for row in members})

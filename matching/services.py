@@ -81,6 +81,7 @@ def _validate_cluster(values):
                 value.model,
                 entity(value)["attributes"],
                 contract=contract,
+                title=value.title,
             )
             if (
                 not current.eligible
@@ -545,7 +546,9 @@ def create_product_from_variant(variant, *, actor=None, reason="", evidence=None
         if not variant.page.source.store.is_demo and attrs.get("identity_contract") == "exact-v2":
             from matching.exact_catalog import _catalog_candidates, _source_proof, _usable_canonical
 
-            exact = comparison_identity(variant.category.slug, brand, model, attrs)
+            exact = comparison_identity(
+                variant.category.slug, brand, model, attrs, title=variant.title
+            )
             if not exact.eligible:
                 raise ValidationError(
                     "Exact identity is incomplete: " + ", ".join([*exact.missing, *exact.errors])

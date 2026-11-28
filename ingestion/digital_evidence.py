@@ -453,7 +453,9 @@ def _property_values(category, field, text, raw, label):
         if label == field and re.fullmatch(r"\d+(?:\.\d+)?", text):
             value = text
         else:
-            match = re.fullmatch(rf"({_CAPACITY})(?:\s*(?:از نوع\s*)?(?:ssd|hdd))?", text)
+            match = re.fullmatch(
+                rf"({_CAPACITY})(?:\s*(?:از نوع\s*)?(?:ssd|hdd)(?:\s+storage)?)?", text
+            )
             value = match[1] if match else None
     else:
         value = None
@@ -466,6 +468,10 @@ def _property_values(category, field, text, raw, label):
     except (KeyError, TypeError, ValueError):
         return []
     result = [(field, value)]
+    if category == "laptop" and field == "storage_gb":
+        disk = re.search(r"\b(ssd|hdd)(?:\s+storage)?$", text)
+        if disk:
+            result.extend([("disk_type", disk[1]), (f"{disk[1]}_gb", value)])
     if category == "tablet" and field == "network":
         result.append(("connectivity", "cellular"))
     elif (
@@ -492,6 +498,8 @@ def digital_property_claims(category, properties, source):
             continue
         label = _plain(row["label"]).rstrip(":：").strip()
         field = next((key for key in sorted(fields) if label in {key, *_LABELS.get(key, ())}), None)
+        if category == "laptop" and label == "هارد":
+            field = "storage_gb"
         if category == "watch" and label in _LABELS["network"]:
             field = "connectivity"
         suffix = re.fullmatch(r"(.+?)\s*\(([^()]+)\)", label)
