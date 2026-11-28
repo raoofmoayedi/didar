@@ -105,7 +105,7 @@ def search_source_offers(
     sort="relevance",
     **filters,
 ):
-    offers = public_observed_offers().filter(variant__product__isnull=True)
+    offers = public_observed_offers(unlinked_only=True).defer("variant__page__source__config")
     if category:
         offers = offers.filter(variant__category__slug=category)
     if min_price not in (None, ""):

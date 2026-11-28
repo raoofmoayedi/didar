@@ -154,11 +154,13 @@ def test_source_cards_replace_empty_state_and_link_to_existing_offer_detail(make
     assert "مدل دقیق پیدا نشد" not in html
     assert offer.variant.title in html
     assert "۱۰۰,۰۰۰,۰۰۰" in html
-    assert "نیازمند به‌روزرسانی" in html
+    assert "قیمت قدیمی" in html
     assert "ناموجود" in html
     assert "تطبیق مشخصات بررسی نشده" in html
     assert reverse("offer", args=[offer.pk]) in html
-    assert offer.variant.page.url in html
+    detail = client.get(reverse("offer", args=[offer.pk]))
+    assert detail.context["source_url"] == offer.variant.page.url
+    assert reverse("visit_offer", args=[offer.pk]) in detail.content.decode()
     assert 'class="compare-checkbox"' not in html
     payload = client.get(reverse("api_search"), {"q": "iphone 13"}).json()
     assert payload["total_count"] == payload["source_offer_count"] == 1

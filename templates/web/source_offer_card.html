@@ -1,16 +1,15 @@
 {% load market %}
 {% url 'offer' offer.pk as card_url %}
-<article class="product-card">
+<article class="product-card compact-card">
   {% include 'web/components/card_art.html' with visual_product=offer.variant category_slug=offer.variant.category.slug card_url=card_url only %}
   <div class="card-body">
-    <a class="eyebrow" href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a>
     <h3><a href="{{ card_url }}" dir="auto">{{ offer.variant.title }}</a></h3>
-    {% if offer.variant.category.slug == 'clothing' and offer.variant.attributes.size %}<p class="muted">سایز: {{ offer.variant.attributes.size }}</p>{% endif %}
-    {% if offer.color %}<p class="muted">رنگ: {{ offer.color }}{% if offer|offer_image_confirmed %} · عکس همین رنگ{% elif offer.variant.image_url %} · تصویر عمومی محصول{% endif %}</p>{% endif %}
-    <div class="card-price">{% include 'web/components/price.html' with price=offer.price_toman prefix='قیمت ثبت‌شده' only %}</div>
-    {% include 'web/observed_price_status.html' %}
-    <p class="muted">آخرین دریافت: <time datetime="{{ offer.last_seen_at|date:'c' }}">{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time></p>
-    <div class="card-bottom"><a class="button secondary small" href="{% url 'offer' offer.pk %}">جزئیات پیشنهاد ←</a></div>
-    {% with source_url=offer.variant.page|source_product_url %}{% if source_url and not offer.seller.is_demo and not offer.variant.page.source.store.is_demo %}<a class="source-product-link" href="{{ source_url }}" target="_blank" rel="noopener noreferrer">مشاهده در فروشگاه ↗</a>{% endif %}{% endwith %}
+    <div class="card-price">{% include 'web/components/price.html' with price=offer.price_toman only %}</div>
+    <div class="compact-card-meta">
+      <a href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a>
+      {% if offer.availability != 'in_stock' %}<span>{{ offer.availability|display }}</span>{% endif %}
+      {% if offer.price_kind == 'installment' %}<span>اقساطی</span>{% elif offer.price_kind != 'cash' %}<span>نوع قیمت نامشخص</span>{% endif %}
+      {% if offer.is_stale %}<span>قیمت قدیمی</span>{% endif %}
+    </div>
   </div>
 </article>

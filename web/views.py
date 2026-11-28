@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import timedelta
 from functools import wraps
 from urllib.parse import urlencode
@@ -53,7 +54,6 @@ from catalog.services.observed_pricing import (
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import (
     catalog_price_summaries,
-    catalog_sellers,
     eligible_offers,
     exact_registration,
     offer_price_history,
@@ -90,7 +90,6 @@ def product_rows(product):
 
 def decorate(products):
     products = list(products)
-    sellers = catalog_sellers(products)
     summaries = catalog_price_summaries([p for p in products if not hasattr(p, "min_price")])
     quotes = observed_price_quotes([p for p in products if not hasattr(p, "observed_quotes")])
     qualify_offer_images(
@@ -102,7 +101,6 @@ def decorate(products):
     now = timezone.now()
     oldest_observation = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
     latest_observation = now + timedelta(minutes=5)
-    source_links = {}
     offers_by_id = {}
     for offer in (
         Offer.objects.filter(
@@ -128,13 +126,6 @@ def decorate(products):
         )
         availability.setdefault(product_id, set()).add(stock)
         offers_by_id[offer.pk] = offer
-        if not offer.seller.is_demo:
-            url = source_product_url(offer.variant.page)
-            if url:
-                source_links.setdefault(product_id, {})[url] = {
-                    "url": url,
-                    "name": offer.seller.name,
-                }
     for product in products:
         summary = None
         if not hasattr(product, "min_price"):
@@ -144,7 +135,6 @@ def decorate(products):
             getattr(product, "observed_quotes", quotes.get(product.pk, [])),
             summary=summary,
         )
-        product.spec_preview = product_rows(product)[:3]
         offer = product.display_offer or offers_by_id.get(getattr(product, "price_offer_id", None))
         attach_product_color_display(
             product,
@@ -153,17 +143,6 @@ def decorate(products):
             priced_offer=offer,
         )
         product.price_source = offer_source(offer) if offer else None
-        for quote in product.observed_quotes:
-            source = offer_source(quote)
-            if source:
-                source_links.setdefault(product.pk, {})[source["url"]] = source
-        product.source_links = [
-            link
-            for link in source_links.get(product.pk, {}).values()
-            if not product.price_source or link["url"] != product.price_source["url"]
-        ]
-        product.catalog_sellers = sellers.get(product.pk, [])
-        product.other_store_count = max(0, len(product.catalog_sellers) - product.store_count)
         product.empty_price_label = "قیمت قابل نمایش موجود نیست"
         if availability.get(product.pk) and availability[product.pk] <= {
             "out_of_stock",
@@ -208,29 +187,49 @@ def home(request):
             )
         ).order_by("order", "pk")
     )
-    results = search_products(sort="popular")
-    qualify_offer_images(results.source_offers)
+    results = search_products(sort="popular", include_source_offers=False)
     featured = {}
     for product in sorted(results, key=lambda p: (p.is_demo, p.display_price is None)):
         featured.setdefault(product.category_id, product)
     products = decorate(
         [featured[category.pk] for category in categories if category.pk in featured]
     )
+    now = timezone.now()
+    stale_before = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
+    observed = public_observed_offers(now=now, unlinked_only=True)
+    rows = list(
+        observed.order_by().values_list(
+            "variant__page_id",
+            "variant__category_id",
+            "last_seen_at",
+            "availability",
+            "price_toman",
+            "pk",
+        )
+    )
+    counts = Counter(row[1] for row in rows)
+    for category in categories:
+        category.observed_offer_count = counts[category.pk]
+
+    # Select the home cards using scalar rows. Full product and source records
+    # are needed only for the selected pages and their clothing options.
+    pages = {}
+    for page_id, _, seen, stock, price, pk in sorted(
+        rows, key=lambda row: (row[2] < stale_before, row[3] != "in_stock", row[4], row[5])
+    ):
+        pages.setdefault(page_id, (seen < stale_before, stock != "in_stock", -seen.timestamp()))
+    selected_ids = sorted(pages, key=pages.get)[:12]
+    selected_offers = list(observed.filter(variant__page_id__in=selected_ids).order_by("pk"))
+    for offer in selected_offers:
+        offer.is_stale = offer.last_seen_at < stale_before
+    selected_offers.sort(
+        key=lambda o: (o.is_stale, o.availability != "in_stock", o.price_toman, o.pk)
+    )
     observed_by_page = {}
-    observed_by_category = {}
-    for offer in results.source_offers:
-        observed_by_category.setdefault(offer.variant.category_id, set()).add(offer.pk)
-    for item in group_source_offers(results.source_offers):
+    for item in group_source_offers(selected_offers):
         offer = item.representative if isinstance(item, ClothingGroup) else item
         observed_by_page.setdefault(offer.variant.page_id, item)
-    for category in categories:
-        category.observed_offer_count = len(observed_by_category.get(category.pk, ()))
-
-    def featured_rank(item):
-        offer = item.representative if isinstance(item, ClothingGroup) else item
-        return (offer.is_stale, offer.availability != "in_stock", -offer.last_seen_at.timestamp())
-
-    featured_display = sorted(observed_by_page.values(), key=featured_rank)[:12]
+    featured_display = [observed_by_page[pk] for pk in selected_ids if pk in observed_by_page]
     featured_offers = [
         item.representative if isinstance(item, ClothingGroup) else item
         for item in featured_display
@@ -242,7 +241,7 @@ def home(request):
             "products": products,
             "observed_offers": featured_offers[:12],
             "observed_display": featured_display,
-            "observed_offer_count": len(results.source_offers),
+            "observed_offer_count": len(rows),
             "categories": categories,
             "product_count": BaseProduct.objects.filter(live_data(), is_active=True).count(),
             "store_count": Store.objects.filter(live_data(), is_active=True).count(),
@@ -261,7 +260,6 @@ def search_data(request, category_slug=None):
     query = data.pop("q", "")
     products = search_products(query, **data)
     selected_color = getattr(products, "selected_color", "") or normalize_color(data.get("color"))
-    qualify_offer_images(products.source_offers)
     page = Paginator(products, 12).get_page(request.GET.get("page"))
     products.source_offer_page = Paginator(products.source_offers, 12).get_page(
         request.GET.get("offer_page")
@@ -287,6 +285,7 @@ def search_data(request, category_slug=None):
     products.source_display_page = Paginator(products.source_display_groups, 12).get_page(
         request.GET.get("source_group_page") or request.GET.get("offer_page")
     )
+    qualify_offer_images(products.source_offer_page)
     products.display_products = group_verified_clothing(products, **group_options)
     products.display_product_page = Paginator(products.display_products, 12).get_page(
         request.GET.get("page")

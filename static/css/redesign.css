@@ -22,7 +22,6 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .source-quote-item{display:flex;align-items:center;gap:12px}
 .source-quote-photo{display:block;width:76px;height:76px;flex:0 0 76px}
 .source-quote-photo .product-photo{padding:3px}
-.source-offer-detail-photo{width:min(100%,320px);height:240px;margin:16px 0 24px}
 .source-specs{margin-top:28px}.source-specs dd{white-space:pre-line;overflow-wrap:anywhere}
 .price-source{margin-top:12px;padding-top:10px;border-top:1px solid var(--line,#e5e7eb);line-height:1.8}
 .source-product-link{display:inline-block;color:#17618c;text-decoration:underline;text-underline-offset:3px;font-weight:600;font-size:12px;overflow-wrap:anywhere}
@@ -167,3 +166,16 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .spec-disclosure-content{padding-top:10px;border-top:1px solid var(--line)}
 .spec-disclosure-content h3:not(:first-child){margin-top:20px}
 .spec-disclosure-content .spec-list dd{overflow-wrap:anywhere}
+
+.compact-card .product-art{block-size:auto;aspect-ratio:1.22;min-height:0;padding:8px;margin:0;background:#f5f7f7}
+.compact-card .product-art::before,.compact-card .product-art::after{content:none}
+.compact-card .product-visual{height:100%;min-height:0;overflow:hidden}
+.compact-card .product-visual>.product-photo{background:white;padding:6px;border-radius:7px}
+.compact-card .card-body{display:flex;flex:1;flex-direction:column;gap:7px;padding:10px 12px;min-height:0}
+.compact-card .card-body h3{min-height:0;margin:0;font-size:.88rem;line-height:1.6}
+.compact-card .card-body h3 a{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.compact-card .card-price{min-height:0;height:auto;margin:auto 0 0;padding:3px 0 0}
+.compact-card .card-price strong{font-size:1.05rem}
+.compact-card-meta{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px;color:var(--muted);font-size:.72rem}
+.compact-card-meta a{color:#284861}
+@media(max-width:760px){.compact-card .card-body{padding:8px}.compact-card .card-body h3{font-size:.78rem}}

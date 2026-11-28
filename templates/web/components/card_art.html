@@ -1,5 +1,4 @@
 <a class="product-art art-{{ category_slug }}" href="{{ card_url }}" tabindex="-1" aria-hidden="true">
   {% include 'web/product_visual.html' with category_slug=category_slug visual_product=visual_product %}
-  {% if visual_product.brand %}<span class="art-brand">{{ visual_product.brand }}</span>{% endif %}
   {% if visual_product.is_demo %}<span class="demo-badge">داده نمونه</span>{% endif %}
 </a>

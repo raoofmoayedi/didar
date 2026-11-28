@@ -26,7 +26,7 @@ from catalog.services.pricing import exact_registration
 from catalog.services.visibility import compatible_authenticity, live_data
 
 
-def public_observed_offers(*, now=None, include_unpriced=False):
+def public_observed_offers(*, now=None, include_unpriced=False, unlinked_only=False):
     """Return visible current observations, including unlinked items.
 
     Old, unavailable, noncash and unreviewed records remain inspectable. Future
@@ -36,11 +36,13 @@ def public_observed_offers(*, now=None, include_unpriced=False):
     unavailable or unpriced options for a public listing's variant selector.
     """
     now = now or timezone.now()
-    product_visible = Q(variant__product__isnull=True) | (
-        Q(variant__product__is_active=True)
-        & live_data("variant__product__")
-        & compatible_authenticity()
-    )
+    product_visible = Q(variant__product__isnull=True)
+    if not unlinked_only:
+        product_visible |= (
+            Q(variant__product__is_active=True)
+            & live_data("variant__product__")
+            & compatible_authenticity()
+        )
     offers = Offer.objects.filter(
         live_data("seller__", "variant__page__source__store__"),
         product_visible,
@@ -53,8 +55,9 @@ def public_observed_offers(*, now=None, include_unpriced=False):
         "seller",
         "variant__category",
         "variant__page__source__store",
-        "variant__product__category",
     )
+    if not unlinked_only:
+        offers = offers.select_related("variant__product__category")
     return offers if include_unpriced else offers.filter(price_toman__gt=0)
 
 

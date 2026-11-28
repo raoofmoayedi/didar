@@ -30,8 +30,8 @@
   border-radius:11px;
   min-width:0;
 }
-.item-media .product-visual{display:block;position:relative;width:100%;height:186px}
-.item-media .product-photo,.item-media .product-render{width:100%;height:100%;object-fit:contain}
+.item-media .product-visual{display:block;position:relative;width:100%;height:186px;overflow:hidden}
+.item-media .product-visual>:is(.product-photo,.product-render){position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:contain;padding:0}
 .item-media figcaption{color:var(--muted);text-align:center;font-size:.72rem;line-height:1.65}
 .item-intro{min-width:0}
 .item-intro h1{font-size:clamp(1.25rem,2.45vw,1.9rem);line-height:1.55;overflow-wrap:anywhere}
@@ -115,7 +115,7 @@
 .seller-offer-meta,.seller-offer-terms{display:flex;flex-wrap:wrap;gap:1px 12px}
 .seller-offer-time{display:block;margin-top:3px}
 .seller-offer-terms{font-size:.79rem;margin-top:2px}
-.seller-offer-content .observed-price-status{margin-block:3px 5px}
+.seller-offer-content .observed-price-status{flex-direction:row;flex-wrap:wrap;gap:2px 12px;margin-block:3px 5px}
 .seller-offer-buy{display:grid;align-content:start;justify-items:start;gap:2px;border-inline-start:1px solid var(--item-rule);padding-inline-start:17px;min-width:0}
 .seller-offer-buy :is(form,.item-primary){margin-top:4px}
 .seller-offer-buy form .item-primary{margin-top:0}

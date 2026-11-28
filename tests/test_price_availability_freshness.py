@@ -211,7 +211,6 @@ def test_retired_same_source_item_shows_price_without_review_approval(
     assert item.min_price is None and item.store_count == 0
     assert item.display_price == 19_000_000 and item.display_store_count == 1
     assert item.price_source["url"] == replacement.page.url
-    assert item.source_links == []
     replacement.refresh_from_db()
     previous.refresh_from_db()
     assert replacement.product_id is None

@@ -12,7 +12,7 @@
   <div class="item-detail-main">
 <section class="item-overview">
   <figure class="item-media">
-    {% include 'web/product_visual.html' with category_slug=offer.variant.category.slug visual_product=offer.variant %}
+    {% include 'web/product_visual.html' with category_slug=offer.variant.category.slug visual_product=offer.variant eager=True %}
     {% if offer.color and offer.variant.image_url %}
       <figcaption>{% if offer|offer_image_confirmed %}عکس متناظر با رنگ {{ offer.color }} در فروشگاه{% else %}تصویر عمومی محصول؛ رنگ عکس تأیید نشده است{% endif %}</figcaption>
     {% endif %}

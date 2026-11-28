@@ -27,7 +27,7 @@
 </div>{% include 'web/pagination.html' %}
 {% if source_display_page.paginator.count %}
 <section aria-labelledby="source-search-results" id="source-results">
-  <div class="section-heading"><div><h2 id="source-search-results">پیشنهادهای فروشگاه‌ها{% if form.q.value %} برای «{{ form.q.value }}»{% endif %}</h2><p>قیمت‌های ثبت‌شده از فروشگاه‌ها. تطبیق بین فروشگاه‌ها در انتظار بررسی است.</p></div></div>
+  <div class="section-heading"><div><h2 id="source-search-results">پیشنهادهای فروشگاه‌ها{% if form.q.value %} برای «{{ form.q.value }}»{% endif %}</h2><p>تطبیق مشخصات بررسی نشده</p></div></div>
   <div class="product-grid search-grid">
     {% for item in source_display_page %}
       {% if item.is_clothing_group %}{% include 'web/clothing_group_card.html' with group=item %}

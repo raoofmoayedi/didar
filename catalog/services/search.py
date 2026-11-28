@@ -138,6 +138,7 @@ def search_products(
     max_price=None,
     mode="hybrid",
     sort="relevance",
+    include_source_offers=True,
     **filters,
 ):
     inferred = parse_query(query)
@@ -299,15 +300,19 @@ def search_products(
         ]
         if sort == "relevance":
             alternatives.sort(key=requested_model.alternative_rank)
-        source_offers = search_source_offers(
-            requested_model,
-            category=category,
-            brand=brand,
-            attributes=requested,
-            min_price=min_price,
-            max_price=max_price,
-            sort=sort,
-            **filters,
+        source_offers = (
+            search_source_offers(
+                requested_model,
+                category=category,
+                brand=brand,
+                attributes=requested,
+                min_price=min_price,
+                max_price=max_price,
+                sort=sort,
+                **filters,
+            )
+            if include_source_offers
+            else []
         )
         output = SearchResults(
             exact,
@@ -327,7 +332,9 @@ def search_products(
                 max_price=max_price,
                 sort=sort,
                 **filters,
-            ),
+            )
+            if include_source_offers
+            else [],
         )
     output.selected_color = selected_color
     return output

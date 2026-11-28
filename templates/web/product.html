@@ -12,7 +12,7 @@
   <div class="item-detail-main">
 <section class="item-overview">
   <figure class="item-media">
-    {% include 'web/product_visual.html' with category_slug=product.category.slug visual_product=product %}
+    {% include 'web/product_visual.html' with category_slug=product.category.slug visual_product=product eager=True %}
     {% if product.color_image_caption %}<figcaption>{{ product.color_image_caption }}</figcaption>{% endif %}
   </figure>
   <div class="item-intro">

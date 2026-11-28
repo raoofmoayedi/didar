@@ -1,35 +1,22 @@
 {% load market %}
 {% url 'product' item.pk as card_url %}
 {% with card_url=item.detail_url|default:card_url %}
-<article class="product-card">
+<article class="product-card compact-card">
   {% include 'web/components/card_art.html' with visual_product=item category_slug=item.category.slug card_url=card_url only %}
   <div class="card-body">
-    <a href="{% url 'category' item.category.slug %}" class="eyebrow">{{ item.category.name }}</a>
     <h3><a href="{{ card_url }}" dir="auto">{{ item.clothing_family_title|default:item.title }}</a></h3>
-    {% if item.attributes.identity_contract == 'exact-v2' %}{% if item.attributes.registration == 'registered' %}<small>رجیستر شده</small>{% elif item.attributes.registration == 'unregistered' %}<small>رجیستر نشده</small>{% endif %}{% endif %}
-    {% if item.is_clothing_family %}
-      {% include 'web/components/attribute_chips.html' with values=item.clothing_family_sizes label='سایز' size_labels=True only %}
-      {% include 'web/components/attribute_chips.html' with values=item.clothing_family_colors label='رنگ' only %}
-    {% else %}
-      <div class="spec-chips">{% for label,value in item.spec_preview %}<span title="{{ label }}">{{ value|spec_value }}</span>{% endfor %}</div>
-    {% endif %}
     <div class="card-price">
       {% if item.price_is_observed %}
-        {% include 'web/components/price.html' with price=item.display_price prefix='قیمت ثبت‌شده' empty_label=item.empty_price_label only %}
+        {% include 'web/components/price.html' with price=item.display_price empty_label=item.empty_price_label only %}
         {% if item.display_price != None %}{% include 'web/observed_price_status.html' with offer=item.display_offer %}{% endif %}
       {% else %}
         {% include 'web/components/price.html' with price=item.display_price prefix='از' empty_label=item.empty_price_label only %}
         {% if item.display_price != None and item.registration_unconfirmed %}<small class="block muted">رجیستری متفاوت یا اعلام‌نشده</small>{% endif %}
       {% endif %}
     </div>
-    {% if item.is_clothing_family and item.display_price != None %}<p class="muted clothing-card-note">قیمت سایز {{ item.attributes.size|upper|fa }}{% if item.display_price_color %}، رنگ {{ item.display_price_color }}{% endif %}</p>{% elif item.display_price_color and item.display_price != None %}<p class="muted">رنگ این قیمت: {{ item.display_price_color }}</p>{% endif %}
-    {% if item.color_image_caption %}<small class="muted">{{ item.color_image_caption }}</small>{% endif %}
-    {% include 'web/price_source.html' with source=item.price_source %}
-    {% if item.source_links %}<div class="other-source-links">{% for source in item.source_links %}<a class="source-product-link" href="{{ source.url }}" target="_blank" rel="noopener noreferrer">صفحه محصول در {{ source.name }} ↗</a>{% endfor %}</div>{% endif %}
-    <p class="card-sellers"><a href="{{ card_url }}{% if not item.is_clothing_family %}#offers{% endif %}" aria-label="مشاهدهٔ فروشندگان و قیمت‌های {{ item.clothing_family_title|default:item.title }}">{% if item.is_clothing_family %}سایزها و قیمت‌ها ←{% elif item.observed_summary.offer_count %}قیمت {{ item.observed_summary.store_count|fa }} فروشنده ←{% else %}جزئیات محصول ←{% endif %}</a></p>
-    {% if item.other_store_count %}<small class="muted">{{ item.other_store_count|fa }} فروشگاه دیگر با وضعیت رجیستری متفاوت یا اعلام‌نشده</small>{% endif %}
-    <div class="card-bottom">
-      <span class="store-count"><span class="status-dot"></span>{{ item.display_store_count|default:0|fa }} فروشنده{% if item.is_clothing_family %} در سایز {{ item.attributes.size|upper|fa }}{% endif %}</span>
+    <div class="compact-card-meta">
+      <a href="{{ card_url }}{% if not item.is_clothing_family %}#offers{% endif %}" aria-label="مشاهدهٔ فروشندگان و قیمت‌های {{ item.clothing_family_title|default:item.title }}">{% if item.is_clothing_family %}سایزها و قیمت‌ها{% elif item.observed_summary.offer_count %}قیمت {{ item.observed_summary.store_count|fa }} فروشنده{% else %}جزئیات محصول{% endif %}</a>
+      {% if item.price_source %}<a href="{{ item.price_source.url }}" target="_blank" rel="noopener noreferrer">منبع قیمت ↗</a>{% endif %}
       {% if not item.is_clothing_family %}<label class="compare-choice"><input class="compare-checkbox" type="checkbox" data-id="{{ item.pk }}" data-category="{{ item.category.slug }}" data-title="{{ item.title }}"> مقایسه</label>{% endif %}
     </div>
   </div>

@@ -155,8 +155,6 @@ def test_catalog_and_api_hide_inactive_source_links_and_prices(client, public_ma
     product = list(category_response.context["page_obj"])[0]
     assert product.min_price is None
     assert product.store_count == 0
-    assert product.catalog_sellers == []
-    assert product.source_links == []
     assert product.price_source is None
     assert "https://store.example/p1" not in category_response.content.decode()
     assert "ناموجود در فروشگاه‌های بررسی‌شده" not in category_response.content.decode()

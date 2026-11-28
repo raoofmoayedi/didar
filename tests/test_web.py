@@ -742,7 +742,6 @@ def test_unavailable_product_shows_observed_price_and_source_without_comparison_
     assert item.display_offer.availability == "out_of_stock"
     assert item.price_source["url"] == "https://store.example/p1"
     assert item.price_source["checked_at"] == market["offer"].last_seen_at
-    assert item.source_links == []
     assert "موجودی هنگام دریافت: ناموجود" in response.content.decode()
     assert 'href="https://store.example/p1"' in response.content.decode()
 
@@ -755,7 +754,7 @@ def test_source_link_never_exposes_an_unrelated_origin(client, market):
     market["source"].save()
     response = client.get(reverse("category", args=["phone"]))
     item = list(response.context["page_obj"])[0]
-    assert item.price_source is None and item.source_links == []
+    assert item.price_source is None
     assert 'href="https://store.example/p1"' not in response.content.decode()
     api = client.get(reverse("api_product", args=[market["product"].pk])).json()
     assert api["offers"][0]["source_url"] == ""
