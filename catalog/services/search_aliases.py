@@ -1,6 +1,7 @@
 """Explicit search vocabulary, separate from product identity normalization."""
 
 import re
+from difflib import get_close_matches
 
 from catalog.comparison_identity import supplementary_fields
 from catalog.profiles import (
@@ -382,6 +383,58 @@ def normalize_search_text(text):
     return normalize_text(
         _PATTERN.sub(lambda match: " " + _ALIASES[match[0]] + " ", normalize_text(text))
     )
+
+
+_DISPLAY_NAMES = ("تلویزیون", "مانیتور")
+_INCH_NUMBER = r"(?<![\w.٫])(?P<inches>\d{1,3}(?:[.٫]\d{1,2})?)\s*-?\s*"
+SCREEN_MEASUREMENT = re.compile(_INCH_NUMBER + r"(?:اینچی?|inch(?:es)?)(?!\w)")
+_INCH_TYPO = re.compile(_INCH_NUMBER + r"(?P<unit>این[آ-ی])(?!\w)")
+_SIZE_ALTERNATIVE = re.compile(r"(?:\d+(?:[.٫]\d+)?)\s*(?:یا|تا|و|[-–/])\s*$")
+_SIZE_ALTERNATIVE_AFTER = re.compile(r"\s*(?:یا|تا|و|[-–/])\s*\d")
+
+
+def normalize_display_query(query, *, category=""):
+    text = normalize_search_text(query)
+    if not (SCREEN_MEASUREMENT.search(text) or _INCH_TYPO.search(text)):
+        return text
+    known = {
+        term
+        for term in CATEGORY_TERMS.keys() | FAMILY_CATEGORIES.keys()
+        if re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text)
+    }
+    if not known:
+        corrections = {}
+        for word in re.findall(r"[آ-ی]{5,}", text):
+            close = get_close_matches(word, _DISPLAY_NAMES, n=2, cutoff=0.79)
+            if len(close) == 1:
+                corrections[word] = close[0]
+        if len(corrections) == 1:
+            wrong, right = next(iter(corrections.items()))
+            text = re.sub(r"(?<!\w)" + re.escape(wrong) + r"(?!\w)", right, text)
+            known = {right}
+    if known <= set(_DISPLAY_NAMES) and (known or category in {"television", "monitor"}):
+        text = _INCH_TYPO.sub(
+            lambda match: (
+                match[0]
+                if match["unit"] in {"اینچ", "اینه", "اینم", "اینک"}
+                else match["inches"] + " اینچ"
+            ),
+            text,
+        )
+    return text
+
+
+def screen_measurement(text):
+    matches = list(SCREEN_MEASUREMENT.finditer(text))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    if _SIZE_ALTERNATIVE.search(text[: match.start()]) or _SIZE_ALTERNATIVE_AFTER.match(
+        text, match.end()
+    ):
+        return None
+    inches = float(match["inches"].replace("٫", "."))
+    return inches if 1 <= inches <= 300 else None
 
 
 def normalize_search_brand(value):

@@ -45,6 +45,27 @@ def test_aliases_do_not_rewrite_inside_unrelated_words(word):
     assert "category" not in parse_query(word)
 
 
+@pytest.mark.parametrize(
+    "query,inches",
+    [
+        ("تلوززون 32 اینع", 32),
+        ("تلوززون ۳۲ اینچ", 32),
+        ("تلویزیون ۳۲ اینع", 32),
+        ("TV 32-inch", 32),
+        ("تلویزیون ۳۱٫۵ اینچی", 31.5),
+    ],
+)
+def test_display_query_recovers_spelling_and_reads_inches(query, inches):
+    assert parse_query(query) == {"category": "television", "screen_inches": inches}
+
+
+@pytest.mark.parametrize(
+    "query", ["تلویزیون ۳۲ یا ۴۳ اینچ", "تلویزیون ۳۲ اینچ یا ۴۳", "آیفون ۱۷ اینه"]
+)
+def test_display_query_keeps_ambiguous_or_unrelated_numbers_out_of_screen_filter(query):
+    assert "screen_inches" not in parse_query(query)
+
+
 @pytest.fixture
 def catalog(db):
     phone = Category.objects.create(slug="phone", name="موبایل")
@@ -101,6 +122,44 @@ def test_category_brand_and_model_aliases_compose(catalog):
     assert search_products("aifon 14") == []
     assert search_products("tv", category="phone") == []
     assert parse_query("tv زیر ۳۰ میلیون") == {"category": "television", "max_price": 30_000_000}
+
+
+def test_tv_typo_uses_screen_specs_in_web_and_merchant_results(catalog, client):
+    tv = catalog[-1]
+    tv.attributes = {"screen_inches": 32}
+    tv.save(update_fields=["attributes"])
+    BaseProduct.objects.create(
+        category=tv.category,
+        title="تلویزیون 43 اینچ",
+        model="43c",
+        brand="lg",
+        identity_key="other-screen",
+        attributes={"screen_inches": 43},
+    )
+    store = Store.objects.create(slug="screen-store", name="Shop")
+    source = Source.objects.create(key="screen-store", store=store, base_url="https://shop.example")
+    for inches in (32, 43):
+        page = ProductPage.objects.create(
+            source=source, external_id=str(inches), url=f"https://shop.example/{inches}"
+        )
+        variant = SourceVariant.objects.create(
+            page=page,
+            category=tv.category,
+            title=f"تلویزیون رده {inches}",
+            identity_hash=f"screen-{inches}",
+            attributes={"screen_inches": inches},
+        )
+        offer = Offer.objects.create(variant=variant, seller=store, price_toman=1_000_000)
+        if inches == 32:
+            wanted = offer.pk
+    query = {"q": "تلوززون 32 اینع"}
+    payload = client.get(reverse("api_search"), query).json()
+    assert [row["id"] for row in payload["results"]] == [tv.pk]
+    assert [row["id"] for row in payload["source_offers"]] == [wanted]
+    assert payload["model_query"] is False
+    response = client.get(reverse("search"), query)
+    assert response.status_code == 200
+    assert response.context["result_count"] == 1
 
 
 @pytest.mark.django_db

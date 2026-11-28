@@ -35,9 +35,12 @@ from catalog.services.search_aliases import (
     BRAND_GROUPS,
     CATEGORY_TERMS,
     FAMILY_CATEGORIES,
+    SCREEN_MEASUREMENT,
     clothing_search_text,
+    normalize_display_query,
     normalize_search_brand,
     normalize_search_text,
+    screen_measurement,
     supplementary_search_text,
 )
 from catalog.services.search_preferences import PREFERENCES, preference_score
@@ -69,6 +72,7 @@ _BRAND_QUERY = re.compile(
     + r")(?!\w)"
 )
 _GALAXY_PHONE = re.compile(r"(?<!\w)galaxy\s+(?:[asfm]\s*\d{1,3}|z\s+(?:fold|flip))(?!\d)")
+_SCREEN_CATEGORIES = {"television", "monitor", "laptop", "tablet", "phone"}
 _SMARTPHONE_QUERY = re.compile(
     r"(?<!\w)(?:گوشی(?: موبایل)? هوشمند|تلفن(?: همراه)? هوشمند|smartphone|smart phone)(?!\w)"
 )
@@ -129,7 +133,10 @@ def _budget_value(match):
 
 
 def parse_query(query):
-    text = normalize_search_text(query)
+    return _parse_query(normalize_display_query(query))
+
+
+def _parse_query(text, *, category=""):
     result = {}
     family_categories = (
         FAMILY_CATEGORIES | {"galaxy": "phone"} if _GALAXY_PHONE.search(text) else FAMILY_CATEGORIES
@@ -155,13 +162,17 @@ def parse_query(query):
             result["ram_gb"] = value
     if result.get("category") == "clothing" and (size := _clothing_size(text)):
         result["size"] = size
+    if (category or result.get("category")) in _SCREEN_CATEGORIES:
+        inches = screen_measurement(text)
+        if inches is not None:
+            result["screen_inches"] = inches
     color, _ = query_color(text, result.get("category", ""))
     if color:
         result["color"] = color
     return result
 
 
-def _query_terms(query, *, color_span=None):
+def _query_terms(query, *, color_span=None, remove_screen=False):
     text = normalize_search_text(query)
     if color_span is not None:
         start, end = color_span
@@ -169,6 +180,8 @@ def _query_terms(query, *, color_span=None):
     text = _BUDGET.sub(" ", text)
     text = _RAM.sub(" ", text)
     text = _IN_STOCK.sub(" ", text)
+    if remove_screen:
+        text = SCREEN_MEASUREMENT.sub(" ", text)
     for alias, brand in sorted(BRAND_ALIASES.items(), key=lambda item: -len(item[0])):
         text = re.sub(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", brand, text)
     stop = {
@@ -214,8 +227,8 @@ def search_products(
     in_stock=False,
     **filters,
 ):
-    normalized_query = normalize_search_text(query)
-    inferred = parse_query(query)
+    normalized_query = normalize_display_query(query, category=category)
+    inferred = _parse_query(normalized_query, category=category)
     category = category or inferred.get("category", "")
     smartphone = category == "phone" and bool(_SMARTPHONE_QUERY.search(normalize_text(query)))
     if not category and any(filters.get(key) for key in CLOTHING_ATTRIBUTES):
@@ -259,7 +272,10 @@ def search_products(
     }
     if category != "clothing" and "ram_gb" not in requested and inferred.get("ram_gb"):
         requested["ram_gb"] = inferred["ram_gb"]
-    terms = _query_terms(query, color_span=color_span)
+    if "screen_inches" in inferred:
+        requested.setdefault("screen_inches", inferred["screen_inches"])
+    remove_screen = "screen_inches" in inferred
+    terms = _query_terms(normalized_query, color_span=color_span, remove_screen=remove_screen)
     storage = query_storage(terms) if category != "clothing" else None
     if "storage_gb" not in requested and storage is not None:
         requested["storage_gb"] = storage
@@ -292,12 +308,19 @@ def search_products(
         model_phrase = normalized_query[: purpose.start()]
         _, phrase_color_span = query_color(model_phrase, category)
         requested_model = (
-            model_query(_query_terms(model_phrase, color_span=phrase_color_span)) or requested_model
+            model_query(
+                _query_terms(
+                    model_phrase, color_span=phrase_color_span, remove_screen=remove_screen
+                )
+            )
+            or requested_model
         )
     if requested_model and appearance:
         model_phrase = normalized_query[: appearance.start()]
         _, phrase_color_span = query_color(model_phrase, category)
-        visible_model = model_query(_query_terms(model_phrase, color_span=phrase_color_span))
+        visible_model = model_query(
+            _query_terms(model_phrase, color_span=phrase_color_span, remove_screen=remove_screen)
+        )
         explicit_model = re.search(r"(?<!\w)مدل\s+(\S+)", normalized_query[appearance.end() :])
         requested_model = visible_model or (
             model_query(explicit_model[1]) if explicit_model else None
