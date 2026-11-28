@@ -72,6 +72,26 @@ def test_malformed_cross_origin_schema_url_is_rejected():
     assert any("Malformed product URL" in error["error"] for error in errors)
 
 
+def test_breadcrumb_labels_do_not_conflict_with_product_page_url():
+    records, errors = parse(
+        {
+            "@graph": [
+                {"@type": "WebPage", "@id": URL, "name": "Phone one | Store"},
+                {
+                    "@type": "BreadcrumbList",
+                    "itemListElement": [
+                        {"@type": "ListItem", "position": 1, "item": {"@id": URL, "name": "Phone one"}}
+                    ],
+                },
+                sku("one", **{"@id": URL + "#product", "url": URL}),
+            ],
+        }
+    )
+    assert not errors
+    assert records[0]["url"] == URL
+    assert all_variants(records)[0]["price"] == 10_000_000
+
+
 def test_nested_group_and_reference_nodes_preserve_all_child_identities():
     data = {
         "@graph": [

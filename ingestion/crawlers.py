@@ -354,10 +354,17 @@ class JSONLDCrawler(BaseStoreCrawler):
                         pending.clear()
                         break
                     nodes.append(value)
+                    # Breadcrumb labels are navigation text, not definitions of
+                    # the commerce entities whose URLs they reuse.
+                    ignored_keys = (
+                        {"@context", "itemListElement"}
+                        if has_type(value, "BreadcrumbList")
+                        else {"@context"}
+                    )
                     pending.extend(
                         (item, depth + 1)
                         for key, item in reversed(list(value.items()))
-                        if key != "@context" and isinstance(item, (dict, list))
+                        if key not in ignored_keys and isinstance(item, (dict, list))
                     )
 
         index = {}
@@ -434,6 +441,11 @@ class JSONLDCrawler(BaseStoreCrawler):
             value = deref(value)
             if isinstance(value, dict):
                 value = value.get("name", value.get("value", value.get("@value", "")))
+            return identifier(value)
+
+        def url_value(value):
+            if isinstance(value, dict):
+                value = value.get("url") or value.get("@id")
             return identifier(value)
 
         def own_image(node):
@@ -703,7 +715,7 @@ class JSONLDCrawler(BaseStoreCrawler):
             product_id = identifier(raw_product.get("sku") or raw_product.get("@id")) or url
             try:
                 product = resolved(raw_product, "Product")
-                product_url = urljoin(url, text_value(product.get("url")) or url)
+                product_url = urljoin(url, url_value(product.get("url")) or url)
                 if any(char.isspace() for char in product_url) or re.search(
                     r"%(?![0-9a-fA-F]{2})", product_url
                 ):
@@ -758,7 +770,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                         else:
                             discriminator = {
                                 **technical,
-                                "url": text_value(child.get("url")),
+                                "url": url_value(child.get("url")),
                                 "color": child_meta["color"],
                                 "mpn": text_value(child.get("mpn")),
                             }
