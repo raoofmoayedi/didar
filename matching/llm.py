@@ -1,4 +1,4 @@
-"""Optional OpenAI-compatible adjudicator with strict output validation and cache."""
+"""Optional LLM review with strict output validation and cache."""
 
 import hashlib
 import json
@@ -17,6 +17,7 @@ PROMPT_VERSION = "identity-adjudication-v2"
 EXTRACTION_PROMPT_VERSION = "identity-extraction-v3"
 FULL_EXTRACTION_PROMPT_VERSION = "identity-extraction-all-v1"
 LABEL_MAPPING_PROMPT_VERSION = "identity-label-mapping-v1"
+LOCAL_PROVIDERS = ("ollama", "llama_cpp")
 
 
 class AdjudicationUnavailable(ValueError):
@@ -71,12 +72,12 @@ def _strict_json(value):
     return json.loads(value, object_pairs_hook=unique_keys, parse_constant=invalid_constant)
 
 
-def _read_response(response, started):
+def _read_response(response, started, timeout):
     if not 200 <= response.status_code < 300:
         raise ValueError("LLM endpoint returned an unsuccessful status or redirect.")
     chunks, total = [], 0
     for chunk in response.iter_content(chunk_size=16384):
-        if time.monotonic() - started > float(getattr(settings, "LLM_TIMEOUT", 20)):
+        if time.monotonic() - started > timeout:
             raise ValueError("LLM response exceeded its total deadline.")
         total += len(chunk)
         if total > 1_000_000:
@@ -89,9 +90,13 @@ def _read_response(response, started):
 
 
 def _configuration(*, free_only=False):
+    provider = getattr(settings, "LLM_PROVIDER", "auto")
+    if provider not in ("auto", *LOCAL_PROVIDERS):
+        raise AdjudicationUnavailable("llm_provider_invalid")
+    local = provider in LOCAL_PROVIDERS
     api_key = getattr(settings, "LLM_API_KEY", "")
     model = getattr(settings, "LLM_MODEL", "")
-    if not api_key or not model:
+    if not model or (not local and not api_key):
         raise AdjudicationUnavailable("llm_credentials_missing")
     if not isinstance(model, str) or not model.strip() or len(model) > 100:
         raise AdjudicationUnavailable("llm_model_invalid")
@@ -114,9 +119,26 @@ def _configuration(*, free_only=False):
         or parsed.fragment
     ):
         raise AdjudicationUnavailable("llm_endpoint_invalid")
+    if local:
+        # The native endpoint must be loopback-only. A private SSH relay can
+        # listen on another local port when the worker and inference host differ.
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in ("127.0.0.1", "localhost")
+            or parsed.path not in ("", "/v1")
+            or not port
+        ):
+            raise AdjudicationUnavailable("llm_endpoint_invalid")
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+(?::[a-zA-Z0-9_.-]+)?", model):
+            raise AdjudicationUnavailable("llm_model_invalid")
+        if "cloud" in model.casefold():
+            raise AdjudicationUnavailable("llm_local_model_required")
+        # Use the numeric loopback address even when configuration says localhost.
+        base_url = f"http://127.0.0.1:{port}"
+        api_key = ""
     hostname = parsed.hostname.rstrip(".")
     openrouter = hostname == "openrouter.ai"
-    if free_only and not openrouter:
+    if free_only and not (openrouter or local):
         raise AdjudicationUnavailable("llm_free_provider_required")
     if openrouter:
         if parsed.scheme != "https" or parsed.path != "/api/v1" or port not in (None, 443):
@@ -126,11 +148,23 @@ def _configuration(*, free_only=False):
     response_format = getattr(settings, "LLM_RESPONSE_FORMAT", "json_object")
     if response_format not in ("json_object", "json_schema"):
         raise AdjudicationUnavailable("llm_response_format_invalid")
-    return api_key, model, base_url, openrouter, response_format
+    timeout_setting = "LLM_LOCAL_TIMEOUT" if local else "LLM_TIMEOUT"
+    try:
+        timeout = float(getattr(settings, timeout_setting, 180 if local else 20))
+    except (ValueError, TypeError, OverflowError):
+        raise AdjudicationUnavailable("llm_timeout_invalid") from None
+    if not 0 < timeout <= 900 or (local and timeout < 5):
+        raise AdjudicationUnavailable("llm_timeout_invalid")
+    if openrouter:
+        provider = "openrouter"
+    elif not local:
+        provider = "compatible"
+    return api_key, model, base_url, provider, response_format, timeout
 
 
 def _complete_json(configuration, payload, system, prompt_version, validate, schema):
-    api_key, model, base_url, openrouter, response_format = configuration
+    api_key, model, base_url, provider, response_format, timeout = configuration
+    local = provider in LOCAL_PROVIDERS
     response_spec = {"type": response_format}
     if response_format == "json_schema":
         response_spec["json_schema"] = {
@@ -146,6 +180,8 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
     }
     if response_format != "json_object":
         cache_payload["response_format"] = response_spec
+    if local:
+        cache_payload["provider"] = provider
     cache_key = hashlib.sha256(
         json.dumps(cache_payload, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
@@ -156,16 +192,31 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
         except ValueError:
             cached.status = "invalid"
             cached.save(update_fields=["status"])
-    request = {
-        "model": model,
-        "temperature": 0,
-        "response_format": response_spec,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-        ],
-    }
-    if openrouter:
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+    ]
+    headers = {"Content-Type": "application/json"}
+    if local:
+        endpoint = base_url + "/api/chat"
+        request = {
+            "model": model,
+            "messages": messages,
+            "format": schema if response_format == "json_schema" else "json",
+            "options": {"temperature": 0, "num_gpu": 0, "num_predict": 1500, "num_ctx": 8192},
+            "think": False,
+            "stream": False,
+        }
+    else:
+        endpoint = base_url + "/chat/completions"
+        headers["Authorization"] = "Bearer " + api_key
+        request = {
+            "model": model,
+            "temperature": 0,
+            "response_format": response_spec,
+            "messages": messages,
+        }
+    if provider == "openrouter":
         # Explicit free variants and provider price caps prevent a retry from
         # consuming paid credits. An unsupported output format fails closed.
         request["provider"] = {
@@ -174,25 +225,45 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
             "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
         }
         request["max_tokens"] = 1500
-    response = None
+    response = session = None
     try:
+        post = requests.post
+        if local:
+            # Bypass machine-wide proxy and netrc settings for a local connection.
+            session = requests.Session()
+            session.trust_env = False
+            post = session.post
         started = time.monotonic()
-        response = requests.post(
-            base_url + "/chat/completions",
-            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        response = post(
+            endpoint,
+            headers=headers,
             json=request,
-            timeout=(5, getattr(settings, "LLM_TIMEOUT", 20)),
+            timeout=(5, timeout),
             allow_redirects=False,
             stream=True,
         )
         response.raise_for_status()
-        body = _read_response(response, started)
-        content = body["choices"][0]["message"]["content"]
+        body = _read_response(response, started, timeout)
+        if local:
+            if body.get("done") is not True or body.get("done_reason") != "stop":
+                raise ValueError("Local model response did not complete.")
+            content = body["message"]["content"]
+            prompt_tokens, output_tokens = body.get("prompt_eval_count"), body.get("eval_count")
+            tokens = (
+                prompt_tokens + output_tokens
+                if type(prompt_tokens) is int
+                and type(output_tokens) is int
+                and prompt_tokens >= 0
+                and output_tokens >= 0
+                else 0
+            )
+        else:
+            content = body["choices"][0]["message"]["content"]
+            usage = body.get("usage")
+            tokens = usage.get("total_tokens", 0) if isinstance(usage, dict) else 0
         if not isinstance(content, str) or len(content) > 40_000:
             raise ValueError("LLM message invalid.")
         result = validate(_strict_json(content))
-        usage = body.get("usage")
-        tokens = usage.get("total_tokens", 0) if isinstance(usage, dict) else 0
         if type(tokens) is not int or not 0 <= tokens <= 2_147_483_647:
             tokens = 0
         AIResult.objects.update_or_create(
@@ -228,6 +299,8 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
     finally:
         if response is not None:
             response.close()
+        if session is not None:
+            session.close()
 
 
 def _identity_prompt_payload(payload):
@@ -359,7 +432,7 @@ def extract_identity_evidence(variant, missing_fields=None, *, include_existing=
 
 
 def suggest_identity_label_mappings(variant, missing_fields):
-    """Ask a free model to interpret unfamiliar property labels for staff review."""
+    """Ask the configured local or free model to interpret unfamiliar labels for staff review."""
     from matching.llm_label_mapping import label_mapping_payload, validate_mappings
 
     try:

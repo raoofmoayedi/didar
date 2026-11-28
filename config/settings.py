@@ -107,13 +107,24 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "auto")
+LLM_BASE_URL = os.getenv(
+    "LLM_BASE_URL",
+    "http://127.0.0.1:11434"
+    if LLM_PROVIDER in ("ollama", "llama_cpp")
+    else "https://api.openai.com/v1",
+)
 LLM_MODEL = os.getenv("LLM_MODEL", "")
 LLM_RESPONSE_FORMAT = os.getenv("LLM_RESPONSE_FORMAT", "json_object")
 LLM_TIMEOUT = 20
+LLM_LOCAL_TIMEOUT = os.getenv("LLM_LOCAL_TIMEOUT", "180")
 LLM_AUTO_MATCH_ENABLED = os.getenv("LLM_AUTO_MATCH_ENABLED", "0") == "1"
 LLM_ANALYZE_ALL_PRODUCTS = os.getenv("LLM_ANALYZE_ALL_PRODUCTS", "0") == "1"
-if LLM_ANALYZE_ALL_PRODUCTS and LLM_API_KEY and LLM_MODEL:
+if (
+    LLM_ANALYZE_ALL_PRODUCTS
+    and LLM_MODEL
+    and (LLM_API_KEY or LLM_PROVIDER in ("ollama", "llama_cpp"))
+):
     CELERY_BEAT_SCHEDULE["analyze-current-catalog"] = {
         "task": "matching.tasks.analyze_current_catalog",
         "schedule": 21600.0,

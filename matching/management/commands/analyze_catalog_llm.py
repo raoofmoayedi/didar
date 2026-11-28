@@ -6,7 +6,7 @@ from matching.tasks import analyze_current_catalog
 
 
 class Command(BaseCommand):
-    help = "Analyze every current live SKU using the configured free LLM and recorded evidence."
+    help = "Analyze every current live SKU using the configured local or free LLM and recorded evidence."
 
     def add_arguments(self, parser):
         parser.add_argument("--limit", type=int, default=0, help="Zero scans the complete catalog.")

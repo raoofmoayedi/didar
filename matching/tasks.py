@@ -60,7 +60,7 @@ def analyze_current_catalog(limit=0, after_id=0, category="", source_key=""):
     Pending records use the ordinary evidence-bound matching path. Linked or
     deferred records receive a separate model analysis in the existing cache;
     their memberships and human decisions are preserved. Unchanged evidence
-    reuses a cached result, and a free-provider rate limit ends this batch.
+    reuses a cached result, and a provider rate limit ends this batch.
     """
     from django.core.exceptions import ValidationError
 

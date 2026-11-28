@@ -42,7 +42,23 @@ Price-only or stock-only changes do not invalidate a selected identity result: c
 
 Digital colors remain offer-level options under the exact technical product; color, price, availability and the displayed image are scoped to the selected offer. Verified clothing article/style families may display size and color siblings together, with a separate BaseProduct, offer cohort and price for every exact configuration. Equivalent basic color labels are normalized on new selected clothing evidence using the versioned policy; historical keys and snapshots remain unchanged. A historical canonical with an equivalent color label and a different stored key requires reverification before membership is changed. Search and price filters recognize equivalent existing labels without rewriting the catalog.
 
-For CPU-only operation with no paid inference, set `LLM_BASE_URL=https://openrouter.ai/api/v1`, provide `LLM_API_KEY` privately, select a currently available explicit `:free` model in `LLM_MODEL` and set `LLM_RESPONSE_FORMAT=json_object` (or `json_schema` for a provider supporting it). Live requests enforce the free model suffix, zero provider price caps and disabled paid fallbacks. Leaving the key/model empty or using `--no-llm` keeps the deterministic flow functional. No local model or GPU is required.
+For API-based operation with no paid inference, keep `LLM_PROVIDER=auto`, set `LLM_BASE_URL=https://openrouter.ai/api/v1`, provide `LLM_API_KEY` privately, select a currently available explicit `:free` model in `LLM_MODEL` and set `LLM_RESPONSE_FORMAT=json_object` (or `json_schema` for a provider supporting it). Live requests enforce the free model suffix, zero provider price caps and disabled paid fallbacks. Leaving the key/model empty or using `--no-llm` keeps the deterministic flow functional.
+
+Local CPU inference is another supported provider. Start Ollama with its server bound to loopback, GPU devices disabled and `OLLAMA_NO_CLOUD=1`. Download a suitable local model, then configure the Django or Celery process. For example, on Windows PowerShell:
+
+```powershell
+$env:LLM_PROVIDER = 'ollama'
+$env:LLM_API_KEY = ''
+$env:LLM_BASE_URL = 'http://127.0.0.1:11434'
+$env:LLM_MODEL = 'qwen3:4b'
+$env:LLM_RESPONSE_FORMAT = 'json_schema'
+$env:LLM_LOCAL_TIMEOUT = '180'
+python manage.py match_pending --include-reviewed --limit 10
+```
+
+Local requests send `num_gpu=0`, an 8192-token context, up to 1500 output tokens, the structured response schema and disabled thinking. The endpoint must use a numeric loopback address or localhost and a local model name. Requests use a direct connection with machine HTTP proxy and credential discovery disabled. Ollama does not require a key for local inference. An unavailable local service or invalid response routes through the existing review fallback. Verify Ollama model residency with `ollama ps` and check that the processor is 100% CPU. An inference host separated from the worker requires a separately configured private relay terminating at the worker's loopback interface. [Ollama native chat API](https://docs.ollama.com/api/chat), [server settings and CPU verification](https://docs.ollama.com/faq).
+
+The optional llama.cpp bridge implements the same local `/api/chat` request and response contract. With the bridge running locally, select `LLM_PROVIDER=llama_cpp`, set `LLM_BASE_URL` to its loopback address and port, and use the model name that the bridge serves. It uses the same evidence validation and a separate provider-specific cache namespace. See the [local CPU inference setup](../docs/local-llm.md).
 
 The example environment uses `baidu/ernie-5.5-flash-preview:free` with `json_schema`. OpenRouter lists this model as free and schema-compatible; its real product-matching quality requires an API-key-backed evaluation, and availability may change. [Model details](https://openrouter.ai/baidu/ernie-5.5-flash-preview:free).
 

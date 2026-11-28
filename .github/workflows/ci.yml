@@ -11,6 +11,16 @@ env:
   UV_PYTHON: '3.12'
 
 jobs:
+  local-llm-bridge-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check scripts/local_llm_server.mjs
+      - run: node --test scripts/local_llm_server.test.mjs
+
   sqlite-tests:
     runs-on: ubuntu-latest
     defaults:

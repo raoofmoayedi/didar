@@ -6,7 +6,10 @@ param(
     [switch]$SkipTraining,
     [switch]$ForceDemoTraining,
     [switch]$SkipAutoCrawl,
-    [switch]$SkipDiscovery
+    [switch]$SkipDiscovery,
+    [switch]$LocalLLM,
+    [ValidateRange(1, 65535)]
+    [int]$LocalLLMPort = 11434
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +20,15 @@ $env:CATALOG_DEMO_ENABLED = if ($Demo) { '1' } else { '0' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $projectRoot
 try {
+    if ($LocalLLM) {
+        & (Join-Path $PSScriptRoot 'start_local_llm.ps1') -Port $LocalLLMPort
+        $env:LLM_PROVIDER = 'llama_cpp'
+        $env:LLM_BASE_URL = "http://127.0.0.1:$LocalLLMPort"
+        $env:LLM_MODEL = 'qwen3:4b'
+        $env:LLM_RESPONSE_FORMAT = 'json_schema'
+        $env:LLM_LOCAL_TIMEOUT = '180'
+        $env:LLM_ANALYZE_ALL_PRODUCTS = '0'
+    }
     $pythonPath = Join-Path $projectRoot '.venv\Scripts\python.exe'
     if (-not (Test-Path -LiteralPath $pythonPath)) {
         $uvPath = Join-Path (Split-Path -Parent $projectRoot) '.tools\uv\uv.exe'
