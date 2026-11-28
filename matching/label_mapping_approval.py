@@ -57,9 +57,11 @@ def approve_identity_label_mapping(review_id, label, field, *, actor=None):
             or field not in EXACT_FIELDS.get(category, ())
         ):
             raise ValidationError("این پرونده برای تأیید نگاشت معتبر یا جاری نیست.")
-        result = task.evidence.get("llm_label_mappings", {})
+        result = task.evidence.get("label_mapping_candidates") or task.evidence.get(
+            "llm_label_mappings", {}
+        )
         if not isinstance(result, dict) or not isinstance(result.get("mappings"), list):
-            raise ValidationError("پیشنهاد معتبر مدل برای نگاشت در پرونده وجود ندارد.")
+            raise ValidationError("پیشنهاد معتبر نگاشت در پرونده وجود ندارد.")
         candidates = [
             mapping
             for mapping in result["mappings"]
@@ -126,7 +128,7 @@ def approve_identity_label_mapping(review_id, label, field, *, actor=None):
         try:
             validate_mappings({"mappings": [proposal]}, permitted, variant)
         except (TypeError, ValueError, KeyError) as error:
-            raise ValidationError("پیشنهاد مدل با شاهد خام و مشخصهٔ مقصد سازگار نیست.") from error
+            raise ValidationError("نگاشت پیشنهادی با شاهد خام و مشخصهٔ مقصد سازگار نیست.") from error
 
         category_map[normalized_label] = {
             "field": field,

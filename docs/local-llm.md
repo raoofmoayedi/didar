@@ -1,6 +1,6 @@
 # Local CPU inference (Qwen3 4B)
 
-Didar supports a locally hosted language model for optional product identity extraction, unfamiliar label interpretation and candidate review. Both the Ollama provider and the llama.cpp provider use the same existing evidence validators. The llama.cpp bridge is useful on Windows when the standalone Ollama download is unavailable. It does not require an API key.
+Didar retains a locally hosted language model for explicitly invoked, independent evidence diagnostics. Normal product matching, unknown-label review and scheduled crawling do not use it. Both the Ollama provider and the llama.cpp provider use the same existing evidence validators. The llama.cpp bridge is useful on Windows when the standalone Ollama download is unavailable. It does not require an API key.
 
 ## Windows runtime
 
@@ -51,10 +51,10 @@ $env:LLM_BASE_URL = 'http://127.0.0.1:11434'
 $env:LLM_MODEL = 'qwen3:4b'
 $env:LLM_RESPONSE_FORMAT = 'json_schema'
 $env:LLM_LOCAL_TIMEOUT = '180'
-$env:LLM_ANALYZE_ALL_PRODUCTS = '0'
+python manage.py analyze_catalog_llm --limit 10
 ```
 
-The inference endpoint supports the chat request used by Didar with only text system and user messages. It applies a JSON schema grammar, disables Qwen thinking, limits context to 8192 tokens and output to 1500 tokens, rejects GPU options, and aborts generation if the connection closes or the configured deadline expires. The server returns HTTP 429 while busy so the matching worker can continue through deterministic fallback. A complete JSON response is still checked by the existing Python identity evidence validators. An unavailable service or rejected response therefore follows the ordinary review path.
+The inference endpoint supports the diagnostic chat request used by Didar with only text system and user messages. It applies a JSON schema grammar, disables Qwen thinking, limits context to 8192 tokens and output to 1500 tokens, rejects GPU options, and aborts generation if the connection closes or the configured deadline expires. The server returns HTTP 429 while busy. A complete JSON response is still checked by the existing Python identity evidence validators. An unavailable service or rejected response affects only the independent diagnostic, not product memberships or scheduled matching.
 
 ## Smoke test
 
@@ -90,6 +90,6 @@ node --test scripts/local_llm_server.test.mjs
 
 ## Connecting a deployed worker
 
-The listener is local to the inference machine. A worker on the VPS needs a private authenticated link that terminates on the worker's own loopback interface, including when the worker is containerized. The VPS must be reachable and that connection must be established before its worker can use this model. Keeping the bridge on loopback avoids exposing an unauthenticated inference port to the Internet. If the laptop sleeps or the link drops, Didar continues with its ordinary matching fallback.
+The listener is local to the inference machine. A process on the VPS that explicitly requests a diagnostic needs a private authenticated link that terminates on its own loopback interface, including when containerized. The VPS must be reachable and that connection must be established before the diagnostic can use this model. Keeping the bridge on loopback avoids exposing an unauthenticated inference port to the Internet. If the laptop sleeps or the link drops, ordinary matching is unaffected.
 
 References: [CPU runtime options](https://node-llama-cpp.withcat.ai/api/type-aliases/LlamaOptions), [Qwen chat wrapper](https://node-llama-cpp.withcat.ai/api/classes/QwenChatWrapper), [JSON schema grammar](https://node-llama-cpp.withcat.ai/guide/grammar).

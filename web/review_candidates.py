@@ -8,9 +8,15 @@ rows in memory while inspecting that same scope. Neither grants merge authority.
 import heapq
 import re
 
+from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db.models import Q
 
+from catalog.comparison_identity import (
+    catalog_identity,
+    comparison_conflicts,
+    is_comparison_catalog,
+)
 from catalog.models import BaseProduct
 from catalog.profiles import normalize_brand, normalize_text
 from catalog.services.visibility import live_data
@@ -50,6 +56,16 @@ def candidate_row(variant, product):
         result["conflicts"] = hard_conflicts(variant, product)
         result["missing_source"] = missing(variant)
         result["missing_product"] = missing(product)
+        if is_comparison_catalog(product) and variant.category_id == product.category_id:
+            source, target = catalog_identity(product, variant), catalog_identity(product)
+            result["missing_source"] = [*source.missing, *source.errors]
+            result["missing_product"] = [*target.missing, *target.errors]
+            result["conflicts"] = sorted(
+                (set(result["conflicts"]) & {"brand", "model"})
+                | set(comparison_conflicts(target.category, source.attributes, target.attributes))
+            )
+            if source.key != target.key or target.key != product.identity_key:
+                result["conflicts"].append("exact_identity")
         features = pair_features(variant, product)
         result["ranking_score"] = round(
             5 * features[2]
@@ -63,6 +79,14 @@ def candidate_row(variant, product):
         result["pair_compatible"] = not (
             result["conflicts"] or result["missing_source"] or result["missing_product"]
         )
+        if result["pair_compatible"] and is_comparison_catalog(product):
+            from matching.services import _validate_pair
+
+            try:
+                _validate_pair(variant, product, cluster=False)
+            except ValidationError:
+                result["pair_compatible"] = False
+                result["conflicts"].append("exact_source_evidence")
     except (AttributeError, KeyError, TypeError, ValueError):
         # Keep a malformed legacy candidate visible for diagnosis, never eligible.
         result["invalid_data"] = True

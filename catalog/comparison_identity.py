@@ -1,0 +1,365 @@
+"""Evidence-based comparison keys, distinct from immutable source-revision keys.
+
+The exact-v2 source hash is deliberately unchanged.  A new canonical product
+uses a separate, versioned projection of declared identity discriminators.
+Additional known observations still participate in contradiction checks.
+"""
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+
+from .exact_identity import StrictIdentity, strict_identity
+from .profiles import (
+    EXACT_FIELDS,
+    UNKNOWN,
+    identity_conflicts,
+    normalize_attributes,
+    normalize_gtin,
+    normalize_text,
+)
+
+COMPARISON_CONTRACT = "exact-v3"
+
+# These are supplemental only when the required, exact category configuration
+# is established. An observed contradiction is still a review blocker.
+_SUPPLEMENTARY = {
+    "clothing": {"material", "fit", "gender", "style", "pattern", "age_group", "age_range"},
+}
+_FREE_SIZES = {
+    "free",
+    "free size",
+    "free-size",
+    "free_size",
+    "one size",
+    "onesize",
+    "one size fits all",
+    "فری سایز",
+    "تک سایز",
+}
+_PACKAGE_UNKNOWN = UNKNOWN | {
+    "-",
+    "—",
+    "–",
+    "*",
+    "any",
+    "متغیر",
+    "تصادفی",
+    "مشخص نشده",
+    "طبق تصویر",
+    "مطابق تصویر",
+    "not specified",
+}
+_PACKAGE_CONDITIONAL = re.compile(
+    r"(?<!\w)(?:یا|بسته به|در صورت|در صورتی|ممکن است|قابل انتخاب|"
+    r"بنا به موجودی|اختیاری|or|optional|depending on|may|choose|varies)(?!\w)"
+)
+_PACKAGE_TYPES = {
+    "standard",
+    "body",
+    "bundle",
+    "kit",
+    "full set",
+}
+_PACKAGE_ALIASES = {
+    "استاندارد": "standard",
+    "بسته استاندارد": "standard",
+    "بسته بندی استاندارد": "standard",
+    "standard package": "standard",
+    "standard retail package": "standard",
+    "فقط بدنه": "body",
+    "body only": "body",
+    "باندل": "bundle",
+    "پک": "bundle",
+    "ست": "bundle",
+    "کیت": "kit",
+}
+_OFFER_AND_PROVENANCE = {
+    "source_identity",
+    "unverified_identity_attributes",
+    "identity_conflicts",
+    "color",
+    "warranty",
+    "condition",
+    "shipping",
+    "shipping_toman",
+    "price",
+    "price_toman",
+    "price_kind",
+    "availability",
+    "merchant_name",
+    "comparison_contract",
+}
+
+
+@dataclass(frozen=True)
+class ComparisonIdentity(StrictIdentity):
+    discriminators: dict
+    supplementary: dict
+    package_basis: str
+
+
+def normalize_package_signature(value):
+    """Canonicalize a declared list, without assuming any missing accessory.
+
+    Only reorder explicitly separated top-level items. Keep quantities,
+    model suffixes, repetitions, and punctuation inside parentheses intact.
+    A slash within a part number is not treated as an item separator.
+    """
+    if not isinstance(value, str):
+        return ""
+    value = normalize_text(value)
+    if value in _PACKAGE_UNKNOWN or len(value) > 2000 or _PACKAGE_CONDITIONAL.search(value):
+        return ""
+    if not value:
+        return ""
+    items, stack, start = [], [], 0
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    for index, char in enumerate(value):
+        if char in pairs:
+            stack.append(pairs[char])
+        elif char in pairs.values():
+            if not stack or stack.pop() != char:
+                return ""
+        elif not stack and (
+            (
+                char in ",،;؛|"
+                and not (
+                    char in ",،"
+                    and 0 < index < len(value) - 1
+                    and value[index - 1].isdigit()
+                    and value[index + 1].isdigit()
+                )
+            )
+            or char == "/"
+            and (
+                (index > 0 and value[index - 1].isspace())
+                or (index + 1 < len(value) and value[index + 1].isspace())
+            )
+        ):
+            item = value[start:index].strip()
+            if not item or item in _PACKAGE_UNKNOWN:
+                return ""
+            items.append(item)
+            start = index + 1
+    last = value[start:].strip()
+    if stack or not last or last in _PACKAGE_UNKNOWN:
+        return ""
+    items.append(last)
+    return " | ".join(sorted(items))
+
+
+def normalize_package_type(value):
+    if not isinstance(value, str):
+        return ""
+    text = normalize_text(value)
+    text = _PACKAGE_ALIASES.get(text, text)
+    return text if text in _PACKAGE_TYPES or re.fullmatch(r"mesh [1-9]\d{0,2}", text) else ""
+
+
+def supplementary_fields(category, attrs):
+    """Offer-specific options and uncertain variants are never display-only."""
+    fields = set(_SUPPLEMENTARY.get(category, ()))
+    if category in {"phone", "tablet"} and attrs.get("sim_configuration") in {
+        "single_sim",
+        "dual_sim",
+        "single_physical",
+        "dual_physical",
+        "physical_esim",
+        "dual_esim",
+    }:
+        # The exact configuration already determines the independently checked
+        # count. eSIM-only does not specify the number of enabled profiles.
+        fields.add("sim_count")
+    if category == "clothing" and attrs.get("size") not in _FREE_SIZES:
+        # Measurements are essential when an orderable size is a range or
+        # free-size. Fixed, explicitly qualified sizes can carry extra charts.
+        fields.update(("measurements", "size_range"))
+    if category == "laptop":
+        if attrs.get("disk_type") == "ssd":
+            fields.add("ssd_gb")  # Total capacity and disk type already identify it.
+        elif attrs.get("disk_type") == "hdd":
+            fields.add("hdd_gb")
+    return fields
+
+
+def comparison_identity(category, brand, model, attributes):
+    """Project a complete, orderable identity without inventing a default package."""
+    baseline = strict_identity(category, brand, model, attributes)
+    attrs = dict(baseline.attributes)
+    attrs.pop("comparison_contract", None)
+    missing, errors = list(baseline.missing), list(baseline.errors)
+    if category not in EXACT_FIELDS:
+        return ComparisonIdentity(
+            category,
+            baseline.brand,
+            baseline.model,
+            attrs,
+            baseline.missing,
+            baseline.errors,
+            None,
+            {},
+            {},
+            "",
+        )
+    signature = normalize_package_signature(attrs.get("package_signature"))
+    if "package_signature" in attrs:
+        if signature:
+            attrs["package_signature"] = signature
+        else:
+            errors.append("invalid_package_signature")
+    package = attrs.get("package")
+    basis = ""
+    if package:
+        declared = normalize_package_type(package)
+        if not declared:
+            errors.append("ambiguous_package")
+        else:
+            basis = "declared"
+            attrs["package"] = declared
+            if (
+                declared in {"bundle", "kit", "full set"}
+                and not signature
+                and not (category == "camera" and declared == "kit" and attrs.get("lens"))
+            ):
+                missing.append("package_signature")
+            if declared == "kit" and category == "camera" and not attrs.get("lens"):
+                missing.append("lens")
+            if declared.startswith("mesh ") and attrs.get("pack_count") != int(declared.split()[1]):
+                errors.append("conflicting_package_quantity")
+    elif signature:
+        # Explicit declared contents can distinguish commercial packages even
+        # when the merchant never calls one a "standard" box.
+        basis = "contents"
+    elif normalize_gtin(attrs.get("gtin")):
+        # A selected, valid retail-unit identifier is an alternative, not a
+        # claim that the unit is standard or includes an unspecified accessory.
+        basis = "gtin"
+    elif (
+        category == "clothing"
+        and attrs.get("pack_count") == 1
+        and any(attrs.get(field) for field in ("article_number", "style_code", "part_number"))
+    ):
+        basis = "single_article"
+    if basis:
+        missing = [field for field in missing if field != "package"]
+
+    extra = supplementary_fields(category, attrs)
+    discriminators = {
+        field: attrs[field]
+        for field in EXACT_FIELDS[category]
+        if field in attrs and field not in extra
+    }
+    supplementary = {
+        field: value
+        for field, value in attrs.items()
+        if field not in discriminators
+        and field not in _OFFER_AND_PROVENANCE | {"identity_contract"}
+    }
+    missing, errors = tuple(dict.fromkeys(missing)), tuple(dict.fromkeys(errors))
+    key = None
+    if not missing and not errors and basis:
+        key = hashlib.sha256(
+            json.dumps(
+                [
+                    COMPARISON_CONTRACT,
+                    category,
+                    baseline.brand,
+                    baseline.model,
+                    basis,
+                    discriminators,
+                ],
+                ensure_ascii=False,
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+    return ComparisonIdentity(
+        category,
+        baseline.brand,
+        baseline.model,
+        attrs,
+        missing,
+        errors,
+        key,
+        discriminators,
+        supplementary,
+        basis,
+    )
+
+
+def comparison_conflicts(category, left, right):
+    """Known differences, including known descriptive differences, are not ignored."""
+    sides = [normalize_attributes(category, attrs) for attrs in (left, right)]
+    for attrs in sides:
+        if signature := normalize_package_signature(attrs.get("package_signature")):
+            attrs["package_signature"] = signature
+        if package := normalize_package_type(attrs.get("package")):
+            attrs["package"] = package
+    return identity_conflicts(category, *sides)
+
+
+def is_comparison_catalog(product):
+    return (
+        isinstance(product.attributes, dict)
+        and product.attributes.get("comparison_contract") == COMPARISON_CONTRACT
+    )
+
+
+def catalog_identity(product, entity=None):
+    """Evaluate a candidate using the canonical product's original policy."""
+    entity = entity if entity is not None else product
+    function = comparison_identity if is_comparison_catalog(product) else strict_identity
+    return function(entity.category.slug, entity.brand, entity.model, entity.attributes)
+
+
+def compatible_catalog_member(product, variant, *, canonical=None):
+    """Price/display membership guard for old exact-v2 and new comparison catalogs."""
+    if product.category_id != variant.category_id:
+        return False
+    canonical = canonical or catalog_identity(product)
+    candidate = catalog_identity(product, variant)
+    if (
+        not canonical.eligible
+        or candidate.key != product.identity_key
+        or canonical.key != candidate.key
+    ):
+        return False
+    return not is_comparison_catalog(product) or not comparison_conflicts(
+        canonical.category, canonical.attributes, candidate.attributes
+    )
+
+
+def compatible_member_ids(product, variants):
+    canonical = catalog_identity(product)
+    accepted = []
+    aggregate = dict(canonical.attributes)
+    for variant in variants:
+        if not compatible_catalog_member(product, variant, canonical=canonical):
+            continue
+        if is_comparison_catalog(product):
+            current = catalog_identity(product, variant)
+            if comparison_conflicts(canonical.category, aggregate, current.attributes):
+                # A damaged membership must not publish an ambiguous comparison
+                # merely because the canonical did not record the disputed field.
+                return []
+            aggregate.update(current.attributes)
+        accepted.append(variant.pk)
+    return accepted
+
+
+def canonical_attributes(identity, peers=()):
+    """Keep verified display specifications separately from the comparison key."""
+    attrs = {
+        **identity.discriminators,
+        "identity_contract": identity.attributes["identity_contract"],
+    }
+    values = {}
+    for peer in (identity, *peers):
+        for field, value in peer.supplementary.items():
+            values.setdefault(field, []).append(value)
+    for field, observations in values.items():
+        if all(value == observations[0] for value in observations):
+            attrs[field] = observations[0]
+    attrs["comparison_contract"] = COMPARISON_CONTRACT
+    return attrs

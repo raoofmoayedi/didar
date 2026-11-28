@@ -4,14 +4,18 @@ from matching.tasks import match_pending_variants
 
 
 class Command(BaseCommand):
-    help = "Match current source variants under the exact identity policy and optional LLM review."
+    help = "Match current source variants deterministically using selected source evidence."
 
     def add_arguments(self, parser):
         parser.add_argument("--limit", type=int, default=100)
         parser.add_argument(
             "--after-id", type=int, default=0, help="Resume after a source variant ID."
         )
-        parser.add_argument("--no-llm", action="store_true")
+        parser.add_argument(
+            "--no-llm",
+            action="store_true",
+            help="Compatibility flag; matching is always model-free.",
+        )
         parser.add_argument(
             "--include-reviewed",
             action="store_true",
@@ -23,7 +27,7 @@ class Command(BaseCommand):
             raise CommandError("after-id must be nonnegative")
         result = match_pending_variants(
             limit=max(1, options["limit"]),
-            use_llm=not options["no_llm"],
+            use_llm=False,
             include_reviewed=options["include_reviewed"],
             after_id=options["after_id"],
         )

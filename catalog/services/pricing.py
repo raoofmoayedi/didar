@@ -62,26 +62,20 @@ def _exact_member_offers(offers, products):
 
 
 def _exact_member_ids(products, *, current_only):
-    from catalog.exact_identity import strict_identity
+    from collections import defaultdict
 
-    valid = {
-        pk: product.identity_key
-        for pk, product in products.items()
-        if strict_identity(
-            product.category.slug, product.brand, product.model, product.attributes
-        ).key
-        == product.identity_key
-    }
-    variants = SourceVariant.objects.filter(product_id__in=valid).select_related("category")
+    from catalog.comparison_identity import compatible_member_ids
+
+    variants = SourceVariant.objects.filter(product_id__in=products).select_related("category")
     if current_only:
         variants = variants.filter(is_current=True)
+    members = defaultdict(list)
+    for variant in variants:
+        members[variant.product_id].append(variant)
     return [
-        variant.pk
-        for variant in variants
-        if strict_identity(
-            variant.category.slug, variant.brand, variant.model, variant.attributes
-        ).key
-        == valid[variant.product_id]
+        member_id
+        for product_id, rows in members.items()
+        for member_id in compatible_member_ids(products[product_id], rows)
     ]
 
 

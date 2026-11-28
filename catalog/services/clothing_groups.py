@@ -8,7 +8,11 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.colors import normalize_color
-from catalog.exact_identity import strict_identity
+from catalog.comparison_identity import (
+    COMPARISON_CONTRACT,
+    catalog_identity,
+    is_comparison_catalog,
+)
 from catalog.models import Offer
 from catalog.profiles import (
     EXACT_CONTRACT,
@@ -185,7 +189,10 @@ def clothing_family_key(product):
             family.category_id != product.category_id
             or normalize_brand(family.brand) != normalize_brand(product.brand)
             or normalize_text(family.model) != normalize_text(product.model)
-            or missing_identity("clothing", product.brand, product.model, attrs)
+            or (
+                not is_comparison_catalog(product)
+                and missing_identity("clothing", product.brand, product.model, attrs)
+            )
         ):
             return ("product", product.pk)
     except (TypeError, ValueError):
@@ -194,13 +201,16 @@ def clothing_family_key(product):
         # An article/style identifier establishes the shared design. GTIN,
         # part number, measurements, size and color may identify individual
         # orderable variants; their prices still belong to separate products.
-        if not strict_identity("clothing", product.brand, product.model, attrs).eligible or not (
-            attrs.get("article_number") or attrs.get("style_code")
+        identity = catalog_identity(product)
+        if (
+            not identity.eligible
+            or identity.key != product.identity_key
+            or not (attrs.get("article_number") or attrs.get("style_code"))
         ):
             return ("product", product.pk)
         option_fields = {"size", "colorway", "gtin", "part_number", "size_range", "measurements"}
         fields = [field for field in EXACT_FIELDS["clothing"] if field not in option_fields]
-        contract = EXACT_CONTRACT
+        contract = COMPARISON_CONTRACT if is_comparison_catalog(product) else EXACT_CONTRACT
     else:
         fields = [field for field in PROFILES["clothing"]["identity"] if field != "size"]
         contract = "legacy"

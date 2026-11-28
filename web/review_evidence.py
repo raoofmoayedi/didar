@@ -3,6 +3,13 @@
 import json
 from types import SimpleNamespace
 
+from catalog.comparison_identity import (
+    COMPARISON_CONTRACT,
+    catalog_identity,
+    comparison_conflicts,
+    comparison_identity,
+    is_comparison_catalog,
+)
 from catalog.exact_identity import strict_identity
 from catalog.profiles import (
     EXACT_CONTRACT,
@@ -137,6 +144,8 @@ def _field_rows(variant, linked, *, exact=None):
         required.update(EXACT_REQUIRED.get(category, ()))
         required.update(exact.missing)
         keys.extend(EXACT_FIELDS.get(category, ()))
+        if getattr(exact, "package_basis", "") and "package" not in exact.missing:
+            required.discard("package")
     attributes = variant.attributes if isinstance(variant.attributes, dict) else {}
     conflicts = attributes.get("identity_conflicts", [])
     conflicts = set(conflicts) if isinstance(conflicts, list) else set()
@@ -200,6 +209,12 @@ def _candidate_comparison(variant, product, fields):
         canonical = entity(product)
         conflict_keys = set(hard_conflicts(variant, product))
         missing_keys = missing(product)
+        if is_comparison_catalog(product) and variant.category_id == product.category_id:
+            conflict_keys = (conflict_keys & {"brand", "model"}) | set(
+                comparison_conflicts(product.category.slug, variant.attributes, product.attributes)
+            )
+            identity = catalog_identity(product)
+            missing_keys = [*identity.missing, *identity.errors]
     except (TypeError, ValueError, KeyError):
         source = {"brand": variant.brand, "model": variant.model, "attributes": {}}
         canonical = {"brand": product.brand, "model": product.model, "attributes": {}}
@@ -248,6 +263,13 @@ def build_review_evidence(variant, candidates=(), *, task=None):
     task_evidence = getattr(task, "evidence", {})
     stored_attrs = variant.attributes if isinstance(variant.attributes, dict) else {}
     if (
+        not variant.page.source.store.is_demo
+        and stored_attrs.get("identity_contract") == EXACT_CONTRACT
+    ) or (isinstance(task_evidence, dict) and task_evidence.get("policy") == COMPARISON_CONTRACT):
+        exact = comparison_identity(
+            variant.category.slug, variant.brand, variant.model, variant.attributes
+        )
+    elif (
         stored_attrs.get("identity_contract") == EXACT_CONTRACT
         or isinstance(task_evidence, dict)
         and task_evidence.get("policy") == EXACT_CONTRACT

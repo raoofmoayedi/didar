@@ -60,6 +60,7 @@ LABELS = {
     "exact_source_identity": "هویت دقیق با شاهد فروشگاه",
     "hard_conflict": "تعارض در مشخصات هویتی",
     "no_candidates": "نامزد خودکار پیدا نشده",
+    "deterministic_review_required": "شواهد کافی برای تصمیم خودکار وجود ندارد",
     "replica_requires_review": "ادعای کالای کپی نیازمند بررسی",
     "decision_undone": "تصمیم قبلی بازگردانده شده",
     "wrong_price": "قیمت نادرست",

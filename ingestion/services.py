@@ -29,6 +29,7 @@ from catalog.profiles import (
 )
 
 from .crawlers import CrawlerRegistry
+from .deterministic_claims import materialize_selected_claims
 from .http import validate_source_url
 from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
@@ -145,14 +146,16 @@ def _prepare(source, record):
         attrs = item.get("attributes") or {}
         if not isinstance(attrs, dict):
             raise RecordError("Variant attributes must be an object")
-        if item.get("_selected_identity") or item.get("_color_evidence"):
+        if public_identity:
+            materialize_selected_claims(category_slug, raw_items[index], source.config)
+        if raw_items[index].get("_selected_identity") or item.get("_color_evidence"):
             raw_items[index]["_selected_claim_policy"] = SELECTED_CLAIM_POLICY
         attributes, identity_evidence = source_identity_attributes(
             category_slug,
             raw,
             raw_items[index],
             enrich=public_identity
-            or bool(item.get("_selected_identity"))
+            or bool(raw_items[index].get("_selected_identity"))
             or attrs.get("identity_contract") == EXACT_CONTRACT
             or common_attrs.get("identity_contract") == EXACT_CONTRACT,
         )

@@ -1064,3 +1064,44 @@ def test_retailer_description_evidence_stays_with_selected_offer(multiple):
     else:
         assert registrations == [["unregistered"]]
         assert variants[0]["_selected_text"][0]["text"] == "وضعیت رجیستری: رجیستر نشده"
+
+
+@pytest.mark.django_db
+def test_page_package_properties_never_certify_multiple_selected_retailer_options():
+    from ingestion.identity_evidence import selected_claim
+
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(slug="farnaa-packages", name="Seller")
+    source = Source.objects.create(
+        store=store,
+        key="farnaa-packages",
+        adapter="farnaa",
+        base_url="https://farnaa.com",
+        config={"allow_structured_identity": True},
+    )
+    variants = [
+        {
+            "external_id": "selected",
+            "price": 100,
+            "currency": "IRT",
+            "_selected_identity": [selected_claim("package_signature", "cable", "offer.box")],
+        },
+        {"external_id": "other", "price": 200, "currency": "IRT"},
+    ]
+    raw = FarnaaCrawler(source).record(
+        url="https://farnaa.com/product/1",
+        external_id="page",
+        title="Example X",
+        brand="example",
+        model="x",
+        category="phone",
+        properties={"package": "standard", "اقلام همراه": "cable, adapter", "pack_count": 1},
+        image="",
+        variants=variants,
+        evidence={},
+    )
+    assert not ({"package", "package_signature", "pack_count"} & set(raw["attributes"]))
+    first, second = ingest_record(source, raw)
+    assert first.attributes["package_signature"] == "cable"
+    assert "package_signature" not in second.attributes
+    assert "package" not in second.attributes and "pack_count" not in second.attributes

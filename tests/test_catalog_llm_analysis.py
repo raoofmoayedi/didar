@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 import pytest
 
 from catalog.models import BaseProduct, Category, ReviewTask, Source, Store
@@ -65,17 +63,10 @@ def test_full_catalog_analysis_includes_matched_and_deferred_skus(variants, sett
     settings.LLM_BASE_URL = "https://openrouter.ai/api/v1"
     settings.LLM_MODEL = "example/test:free"
     settings.LLM_ANALYZE_ALL_PRODUCTS = False
-    matches, analyses = [], []
+    analyses = []
 
-    def match(variant, *, use_llm, full_llm_analysis):
-        assert use_llm and full_llm_analysis
-        matches.append(variant.pk)
-        return SimpleNamespace(
-            evidence={
-                "llm_extracted_evidence": {"fields": {"storage_gb": 128}},
-                "llm_extraction_cache_key": "pending-fixture",
-            }
-        )
+    def match(*args, **kwargs):
+        pytest.fail("Explicit model diagnostic must not change catalog matching")
 
     def extract(variant, *, include_existing):
         assert include_existing
@@ -85,8 +76,9 @@ def test_full_catalog_analysis_includes_matched_and_deferred_skus(variants, sett
     monkeypatch.setattr("matching.services.match_variant", match)
     monkeypatch.setattr("matching.llm.extract_identity_evidence", extract)
     report = analyze_current_catalog()
-    assert matches == [variants[0].pk]
-    assert analyses == [variants[1].pk, variants[2].pk]
+    assert analyses == [variant.pk for variant in variants]
+    assert ReviewTask.objects.count() == 1
+    assert variants[0].__class__.objects.get(pk=variants[0].pk).status == "unmatched"
     assert report["selected"] == report["processed"] == report["model_evaluated"] == 3
     assert report["verified_claims"] == 3 and report["remaining"] == 0
 
@@ -97,14 +89,10 @@ def test_rate_limit_leaves_later_records_for_resume(variants, settings, monkeypa
     settings.LLM_API_KEY = "test-only"
     settings.LLM_BASE_URL = "https://openrouter.ai/api/v1"
     settings.LLM_MODEL = "example/test:free"
-    monkeypatch.setattr(
-        "matching.services.match_variant",
-        lambda *a, **k: SimpleNamespace(
-            evidence={"llm_extracted_evidence": {"fields": {}}, "llm_extraction_cache_key": "first"}
-        ),
-    )
 
-    def limited(*args, **kwargs):
+    def limited(variant, **kwargs):
+        if variant.pk == variants[0].pk:
+            return {"fields": {}}, "first"
         raise AdjudicationUnavailable("llm_rate_limited")
 
     monkeypatch.setattr("matching.llm.extract_identity_evidence", limited)

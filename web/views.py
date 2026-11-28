@@ -84,7 +84,7 @@ def staff_required(view):
 
 def product_rows(product):
     labels = PROFILES.get(product.category.slug, {}).get("labels", {})
-    return [(labels.get(key, key), value) for key, value in product.attributes.items()]
+    return [(labels[key], value) for key, value in product.attributes.items() if key in labels]
 
 
 def decorate(products):
@@ -568,7 +568,11 @@ def compare(request):
     if products:
         decorate(products)
         labels = PROFILES.get(products[0].category.slug, {}).get("labels", {})
-        keys = list(dict.fromkeys(key for product in products for key in product.attributes))
+        keys = list(
+            dict.fromkeys(
+                key for product in products for key in product.attributes if key in labels
+            )
+        )
         rows = [
             {
                 "label": labels.get(key, key),

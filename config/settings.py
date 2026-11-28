@@ -118,17 +118,10 @@ LLM_MODEL = os.getenv("LLM_MODEL", "")
 LLM_RESPONSE_FORMAT = os.getenv("LLM_RESPONSE_FORMAT", "json_object")
 LLM_TIMEOUT = 20
 LLM_LOCAL_TIMEOUT = os.getenv("LLM_LOCAL_TIMEOUT", "180")
-LLM_AUTO_MATCH_ENABLED = os.getenv("LLM_AUTO_MATCH_ENABLED", "0") == "1"
-LLM_ANALYZE_ALL_PRODUCTS = os.getenv("LLM_ANALYZE_ALL_PRODUCTS", "0") == "1"
-if (
-    LLM_ANALYZE_ALL_PRODUCTS
-    and LLM_MODEL
-    and (LLM_API_KEY or LLM_PROVIDER in ("ollama", "llama_cpp"))
-):
-    CELERY_BEAT_SCHEDULE["analyze-current-catalog"] = {
-        "task": "matching.tasks.analyze_current_catalog",
-        "schedule": 21600.0,
-    }
+# Legacy settings are retained as inert values for old deployment files.
+# Only an explicit diagnostic command may call a model for catalog evidence.
+LLM_AUTO_MATCH_ENABLED = False
+LLM_ANALYZE_ALL_PRODUCTS = False
 MODEL_PATH = DATA_DIR / "matching_model.joblib"
 PRICE_MAX_AGE_HOURS = int(os.getenv("PRICE_MAX_AGE_HOURS", "48"))
 LOGGING = {

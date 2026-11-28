@@ -11,6 +11,7 @@ from catalog.models import (
     MatchDecision,
     MatchLabel,
     Offer,
+    PriceObservation,
     ReviewTask,
     Source,
     Store,
@@ -128,6 +129,167 @@ def test_independent_exact_peers_form_one_canonical_and_remain_idempotent(make_v
     third = make_variant("third")
     assert match_variant(third, use_llm=False).product_id == product.pk
     assert price_summary(product)["store_count"] == 3
+
+
+def test_explicit_selected_contents_replace_missing_package_label_without_guessing(make_variant):
+    left = make_variant("left", omit=("package",), package_signature="USB-C cable, 20W adapter")
+    right = make_variant("right", omit=("package",), package_signature="20W adapter / USB-C cable")
+    assert left.identity_hash != right.identity_hash  # Immutable source keys stay distinct.
+    decision = match_variant(left)
+    assert isinstance(decision, MatchDecision)
+    assert decision.product.attributes["comparison_contract"] == "exact-v3"
+    assert "package" not in decision.product.attributes
+    assert decision.evidence["package_basis"] == "contents"
+    right.refresh_from_db()
+    assert right.product_id == decision.product_id
+    assert price_summary(decision.product)["store_count"] == 2
+    assert len(observed_price_quotes([decision.product])[decision.product_id]) == 2
+    different = make_variant("third", omit=("package",), package_signature="USB-C cable")
+    other = make_variant("fourth", omit=("package",), package_signature="USB-C cable")
+    assert match_variant(different).product_id != decision.product_id
+    other.refresh_from_db()
+    assert other.product_id == different.__class__.objects.get(pk=different.pk).product_id
+    assert BaseProduct.objects.count() == 2
+
+
+def test_supplementary_sim_count_does_not_split_valid_phone(make_variant):
+    first = make_variant("left")
+    second = make_variant("right", sim_count=2)
+    assert first.identity_hash != second.identity_hash
+    assert exact_identity_for(first).key == exact_identity_for(second).key
+    product = match_variant(first).product
+    assert product.attributes["sim_count"] == 2
+    assert price_summary(product)["store_count"] == 2
+    from catalog.services.search import search_products
+    from web.views import product_rows
+
+    assert product.pk in {
+        result.pk for result in search_products("تعداد سیم کارت", category="phone", mode="lexical")
+    }
+    assert ("تعداد سیم‌کارت", 2) in product_rows(product)
+    assert not any(label == "comparison_contract" for label, _ in product_rows(product))
+    contradictory = make_variant("third", sim_count=1)
+    assert match_variant(contradictory).reason == "exact_identity_incomplete"
+    assert BaseProduct.objects.count() == 1
+
+
+def test_valid_selected_gtin_is_a_distinct_package_basis(make_variant):
+    left = make_variant("left", omit=("package",), gtin="4006381333931")
+    right = make_variant("right", omit=("package",), gtin="04006381333931")
+    product = match_variant(left).product
+    assert product.attributes["gtin"] == "04006381333931"
+    assert "package" not in product.attributes
+    right.refresh_from_db()
+    assert right.product_id == product.pk
+    invalid = make_variant("third", omit=("package",), gtin="4006381333932")
+    assert isinstance(match_variant(invalid), ReviewTask)
+    assert not invalid.product_id
+
+
+def test_clothing_article_quantity_can_certify_package_but_size_and_color_remain_exact(
+    make_variant,
+):
+    first = make_variant("left", category="clothing", omit=("package",), material="cotton")
+    second = make_variant("right", category="clothing", omit=("package",))
+    product = match_variant(first).product
+    assert product.attributes["material"] == "cotton"
+    assert "package" not in product.attributes
+    second.refresh_from_db()
+    assert second.product_id == product.pk
+    other_size = make_variant("left", sku="small", category="clothing", omit=("package",), size="S")
+    make_variant("right", sku="small", category="clothing", omit=("package",), size="S")
+    assert match_variant(other_size).product_id != product.pk
+    other_color = make_variant(
+        "left", sku="red", category="clothing", omit=("package",), colorway="red"
+    )
+    make_variant("right", sku="red", category="clothing", omit=("package",), colorway="red")
+    assert match_variant(other_color).product_id != product.pk
+    assert BaseProduct.objects.count() == 3
+
+
+def test_missing_supplement_cannot_bridge_conflicting_materials(make_variant):
+    unknown = make_variant("unknown", category="clothing")
+    make_variant("cotton", category="clothing", material="cotton")
+    make_variant("wool", category="clothing", material="wool")
+    review = match_variant(unknown)
+    assert review.reason == "exact_canonical_conflict"
+    assert "group_conflict" in review.evidence
+    assert not BaseProduct.objects.exists()
+    assert not MatchDecision.objects.exists()
+
+
+def test_later_supplement_is_recorded_and_conflicting_member_is_rejected(make_variant):
+    first = make_variant("left", category="clothing")
+    make_variant("right", category="clothing")
+    product = match_variant(first).product
+    third = make_variant("third", category="clothing", material="cotton")
+    assert match_variant(third).product_id == product.pk
+    product.refresh_from_db()
+    assert product.attributes["material"] == "cotton"
+    fourth = make_variant("fourth", category="clothing", material="wool", price=1)
+    assert isinstance(match_variant(fourth), ReviewTask)
+    assert price_summary(product)["store_count"] == 3
+
+
+def test_recrawl_with_new_supplement_keeps_canonical_and_observation_history(
+    make_variant, monkeypatch
+):
+    first = make_variant("left", price=1500000)
+    make_variant("right", price=1750000)
+    product = match_variant(first).product
+    updated = make_variant("left", sim_count=2, price=1400000)
+    first.refresh_from_db()
+    assert not first.is_current and updated.pk != first.pk
+    assert first.identity_hash != updated.identity_hash
+    monkeypatch.setattr("matching.llm.requests.post", lambda *a, **k: pytest.fail("No provider"))
+    assert match_pending_variants(variant_ids=[updated.pk], use_llm=True) == {
+        "processed": 1,
+        "selected": 1,
+    }
+    updated.refresh_from_db()
+    assert updated.product_id == first.product_id == product.pk
+    assert price_summary(product)["min_price"] == 1400000
+    assert set(
+        PriceObservation.objects.filter(offer__variant__product=product).values_list(
+            "price_toman", flat=True
+        )
+    ) == {1400000, 1500000, 1750000}
+    # The public chart aggregates the daily minimum, not every raw observation.
+    assert price_history(product)[-1]["price"] == 1400000
+    assert BaseProduct.objects.count() == 1
+
+
+def test_corrupted_supplementary_cohort_cannot_publish_ambiguous_comparison_prices(make_variant):
+    first = make_variant("left", category="clothing")
+    make_variant("right", category="clothing")
+    product = match_variant(first).product
+    for seller, material in (("third", "cotton"), ("fourth", "wool")):
+        candidate = make_variant(seller, category="clothing", material=material, price=1)
+        # Simulate a legacy/database-level invalid membership bypassing matching.
+        candidate.product = product
+        candidate.status = "matched"
+        candidate.save(update_fields=["product", "status"])
+    assert price_summary(product)["min_price"] is None
+    assert not observed_price_quotes([product])[product.pk]
+
+
+def test_existing_exact_v2_canonical_is_reused_without_rewriting_history(make_variant):
+    first = make_variant("left")
+    product = BaseProduct.objects.create(
+        category=first.category,
+        brand=first.brand,
+        model=first.model,
+        title=first.title,
+        attributes=first.attributes,
+        identity_key=first.identity_hash,
+    )
+    decision = match_variant(first)
+    assert isinstance(decision, MatchDecision) and decision.product_id == product.pk
+    product.refresh_from_db()
+    assert product.identity_key == first.identity_hash
+    assert "comparison_contract" not in product.attributes
+    assert price_summary(product)["store_count"] == 1
+    assert BaseProduct.objects.count() == 1
 
 
 def test_registration_is_identity_and_price_scope(make_variant):
@@ -262,22 +424,15 @@ def test_deferred_peer_cannot_be_reassigned_by_another_store(make_variant):
     assert not BaseProduct.objects.exists()
 
 
-def test_llm_extracted_identity_is_review_evidence_only(make_variant, monkeypatch):
+def test_incomplete_identity_uses_no_provider_even_when_requested(make_variant, monkeypatch):
     variant = make_variant("left", omit=("registration",))
-    extraction = {
-        "fields": {"registration": "registered"},
-        "evidence": {"registration": {"quote": "registered"}},
-    }
-    calls = []
-
-    def extract(current, missing_fields=None, *, include_existing=False):
-        calls.append((current.pk, set(missing_fields or []), include_existing))
-        return extraction, "fixture"
-
-    monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", extract)
-    review = match_variant(variant)
-    assert calls == [(variant.pk, {"registration"}, False)]
-    assert review.evidence["llm_extracted_evidence"] == extraction
+    monkeypatch.setattr(
+        "matching.llm.requests.post", lambda *a, **k: pytest.fail("No provider calls")
+    )
+    review = match_variant(variant, use_llm=True, full_llm_analysis=True)
+    assert review.evidence["matching_method"] == "deterministic"
+    assert "registration" in review.evidence["missing"]
+    assert not any(key.startswith("llm") for key in review.evidence)
     variant.refresh_from_db()
     assert "registration" not in variant.attributes
     assert variant.product_id is None and not BaseProduct.objects.exists()
@@ -291,7 +446,7 @@ def test_complete_exact_match_uses_no_model_calls(make_variant, monkeypatch):
         pytest.fail("Deterministic exact matching does not require a model call.")
 
     for function in ("extract_identity_evidence", "suggest_identity_label_mappings", "adjudicate"):
-        monkeypatch.setattr(f"matching.exact_catalog.{function}", unexpected)
+        monkeypatch.setattr(f"matching.llm.{function}", unexpected)
     decision = match_variant(initiating)
     assert isinstance(decision, MatchDecision)
     peer.refresh_from_db()
@@ -301,24 +456,22 @@ def test_complete_exact_match_uses_no_model_calls(make_variant, monkeypatch):
     assert BaseProduct.objects.count() == 1
 
 
-def test_complete_exact_match_can_explicitly_run_full_identity_audit(make_variant, monkeypatch):
+def test_legacy_full_analysis_flag_does_not_call_model_or_change_peer_evidence(
+    make_variant, monkeypatch
+):
     initiating = make_variant("left")
     peer = make_variant("right")
-    calls = []
-
-    def audit(variant, **kwargs):
-        calls.append((variant.pk, kwargs))
-        return {"fields": {"storage_gb": 128}, "source": {"variant_id": variant.pk}}, "fixture"
-
-    monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", audit)
+    monkeypatch.setattr(
+        "matching.llm.extract_identity_evidence",
+        lambda *a, **k: pytest.fail("Matching must not perform model analysis"),
+    )
     decision = match_variant(initiating, use_llm=True, full_llm_analysis=True)
     assert isinstance(decision, MatchDecision)
-    assert calls == [(initiating.pk, {"include_existing": True})]
-    assert decision.evidence["llm_extraction_status"] == "llm_complete"
-    assert decision.evidence["llm_extracted_evidence"]["source"]["variant_id"] == initiating.pk
+    assert decision.evidence["matching_method"] == "deterministic"
+    assert decision.evidence["source_evidence"]["variant_id"] == initiating.pk
     peer_decision = MatchDecision.objects.get(variant=peer)
-    assert "llm_extracted_evidence" not in peer_decision.evidence
-    assert peer_decision.evidence["llm_extraction_status"] == "llm_not_initiating_variant"
+    assert peer_decision.evidence["source_evidence"]["variant_id"] == peer.pk
+    assert not any(key.startswith("llm") for key in peer_decision.evidence)
     assert BaseProduct.objects.count() == 1
 
 
@@ -421,20 +574,13 @@ def test_audit_preview_distinguishes_existing_catalog_from_legacy_color_candidat
     assert MatchDecision.objects.count() == 2
 
 
-def test_rate_limit_finishes_batch_without_repeating_model_calls(make_variant, monkeypatch):
-    from matching.llm import AdjudicationUnavailable
-
+def test_batch_finishes_without_any_model_calls(make_variant, monkeypatch):
     make_variant("left", omit=("registration",))
     make_variant("right", omit=("registration",))
-    calls = []
-
-    def rate_limited(*args, **kwargs):
-        calls.append(args)
-        raise AdjudicationUnavailable("llm_rate_limited")
-
-    monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", rate_limited)
-    assert match_pending_variants(limit=2) == {"processed": 2, "selected": 2}
-    assert len(calls) == 1
+    monkeypatch.setattr(
+        "matching.llm.requests.post", lambda *a, **k: pytest.fail("No provider calls")
+    )
+    assert match_pending_variants(limit=2, use_llm=True) == {"processed": 2, "selected": 2}
     assert ReviewTask.objects.filter(reason="exact_identity_incomplete").count() == 2
     assert not BaseProduct.objects.exists()
 
@@ -453,21 +599,19 @@ def test_adaptive_backlog_can_resume_after_variant_id(make_variant):
     ) == {"processed": 0, "selected": 0, "last_variant_id": second.pk}
 
 
-def test_backlog_reports_cursor_before_rate_limit(make_variant, monkeypatch):
-    from matching.llm import AdjudicationUnavailable
-
+def test_backlog_reports_deterministic_cursor_even_if_legacy_flag_enabled(
+    make_variant, monkeypatch
+):
     first = make_variant("left", omit=("registration",))
     second = make_variant("right", omit=("registration",))
 
-    def rate_limited(*args, **kwargs):
-        raise AdjudicationUnavailable("llm_rate_limited")
-
-    monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", rate_limited)
-    report = match_pending_variants(limit=2, include_reviewed=True, after_id=0)
+    monkeypatch.setattr(
+        "matching.llm.requests.post", lambda *a, **k: pytest.fail("No provider calls")
+    )
+    report = match_pending_variants(limit=2, include_reviewed=True, after_id=0, use_llm=True)
     assert report == {
         "processed": 2,
         "selected": 2,
         "last_variant_id": second.pk,
-        "llm_retry_after_id": 0,
     }
     assert ReviewTask.objects.filter(variant=first, status="pending").exists()

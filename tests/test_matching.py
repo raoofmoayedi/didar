@@ -22,7 +22,7 @@ from catalog.models import (
 )
 from catalog.profiles import identity_key
 from matching.features import hard_conflicts
-from matching.llm import adjudicate, validate_result
+from matching.llm import AdjudicationUnavailable, adjudicate, validate_result
 from matching.ml import (
     evaluate_model,
     group_rows,
@@ -245,7 +245,7 @@ def test_hard_conflict_stops_even_perfect_ml_and_llm(factory, monkeypatch):
         "matching.services.load_model", Mock(side_effect=AssertionError("must not score"))
     )
     monkeypatch.setattr(
-        "matching.services.adjudicate", Mock(side_effect=AssertionError("must not ask LLM"))
+        "matching.llm.adjudicate", Mock(side_effect=AssertionError("must not ask LLM"))
     )
     result = match_variant(variant)
     assert result.reason == "hard_conflict"
@@ -281,7 +281,7 @@ def test_synthetic_model_cannot_approve_live_data(factory, monkeypatch, settings
     monkeypatch.setattr("matching.services.score_pairs", lambda artifact, pairs: [0.999])
     result = match_variant(variant)
     assert isinstance(result, ReviewTask)
-    assert result.evidence["policy"] == "exact-v2"
+    assert result.evidence["policy"] == "exact-v3"
     assert result.reason in {"exact_identity_incomplete", "exact_source_evidence_missing"}
     variant.refresh_from_db()
     assert variant.product_id is None
@@ -296,35 +296,30 @@ def test_missing_credentials_queues_review_without_network(factory, monkeypatch,
         "matching.llm.requests.post", Mock(side_effect=AssertionError("network not permitted"))
     )
     result = match_variant(variant)
-    assert result.reason == "llm_credentials_missing" and result.suggested_product == product
+    assert result.reason == "deterministic_review_required" and result.suggested_product == product
     assert match_variant(variant).pk == result.pk
 
 
 @pytest.mark.django_db
-def test_llm_uncertain_and_no_llm_paths_queue_review(factory, monkeypatch):
-    variant, product = factory(), factory(product=True)
+def test_uncertain_demo_model_queues_review_regardless_of_legacy_llm_flag(factory, monkeypatch):
+    variant = factory()
+    factory(product=True)
     monkeypatch.setattr(
         "matching.services.load_model", lambda: {"version": "low", "dataset_kind": "labeled"}
     )
     monkeypatch.setattr("matching.services.score_pairs", lambda artifact, pairs: [0.6])
     monkeypatch.setattr(
-        "matching.services.adjudicate",
-        lambda *args: (
-            {
-                "decision": "unsure",
-                "candidate_id": product.pk,
-                "confidence": 0.4,
-                "evidence": ["uncertain"],
-            },
-            "cache",
-        ),
+        "matching.llm.adjudicate",
+        Mock(side_effect=AssertionError("Must not call a model")),
     )
-    assert match_variant(variant).reason == "llm_uncertain_or_rejected"
-    assert match_variant(variant, use_llm=False).reason == "ml_uncertain_llm_disabled"
+    assert match_variant(variant, use_llm=True).reason == "deterministic_review_required"
+    assert match_variant(variant, use_llm=False).reason == "deterministic_review_required"
 
 
 @pytest.mark.django_db
-def test_llm_high_confidence_requires_human_and_is_cached(factory, monkeypatch, settings):
+def test_explicit_model_diagnostic_is_cached_and_cannot_drive_matching(
+    factory, monkeypatch, settings
+):
     variant, product = factory(), factory(product=True)
     settings.LLM_API_KEY, settings.LLM_MODEL = "test-only", "test-model"
     settings.LLM_AUTO_MATCH_ENABLED = False
@@ -344,35 +339,27 @@ def test_llm_high_confidence_requires_human_and_is_cached(factory, monkeypatch, 
     monkeypatch.setattr("matching.llm.requests.post", post)
     monkeypatch.setattr("matching.services.load_model", lambda: None)
     adjudicate(variant, [product])
+    adjudicate(variant, [product])
     decision = match_variant(variant)
-    assert (
-        isinstance(decision, ReviewTask) and decision.reason == "llm_recommendation_requires_review"
-    )
+    assert isinstance(decision, ReviewTask) and decision.reason == "deterministic_review_required"
     assert decision.suggested_product == product and post.call_count == 1
     assert AIResult.objects.get().tokens == 55
 
 
 @pytest.mark.django_db
-def test_opt_in_llm_requires_exact_identity_independent_of_confidence(
-    factory, monkeypatch, settings
-):
+def test_legacy_llm_opt_in_cannot_enable_model_memberships(factory, monkeypatch, settings):
     settings.LLM_AUTO_MATCH_ENABLED = True
-    variant, product = factory(), factory(product=True)
+    variant = factory()
+    factory(product=True)
     monkeypatch.setattr("matching.services.load_model", lambda: None)
     monkeypatch.setattr(
-        "matching.services.adjudicate",
-        lambda *args: (
-            {
-                "decision": "match",
-                "candidate_id": product.pk,
-                "confidence": 0.2,
-                "evidence": ["identity"],
-            },
-            "cache",
-        ),
+        "matching.llm.adjudicate",
+        Mock(side_effect=AssertionError("Matching does not call LLMs")),
     )
-    result = match_variant(variant)
-    assert result.method == "llm_identity_policy" and result.score is None
+    result = match_variant(variant, use_llm=True, full_llm_analysis=True)
+    assert isinstance(result, ReviewTask) and result.reason == "deterministic_review_required"
+    variant.refresh_from_db()
+    assert variant.product_id is None
     # Compatible incomplete optional identity does not satisfy exact identity.
     partial = factory(attributes={"ram_gb": ""})
     assert isinstance(match_variant(partial), ReviewTask)
@@ -408,16 +395,19 @@ def test_llm_schema_rejects_invalid_outputs(invalid):
 
 
 @pytest.mark.django_db
-def test_llm_bad_schema_falls_back_and_records_failure(factory, monkeypatch, settings):
+def test_explicit_llm_bad_schema_records_failure_without_changing_matching(
+    factory, monkeypatch, settings
+):
     variant = factory()
-    factory(product=True)
+    product = factory(product=True)
     settings.LLM_API_KEY, settings.LLM_MODEL = "test-only", "test-model"
     response = llm_response({"choices": [{"message": {"content": '{"approve":true}'}}]})
     monkeypatch.setattr("matching.llm.requests.post", Mock(return_value=response))
     monkeypatch.setattr("matching.services.load_model", lambda: None)
-    result = match_variant(variant)
-    assert result.reason == "llm_provider_error_or_invalid_schema"
+    with pytest.raises(AdjudicationUnavailable, match="llm_provider_error_or_invalid_schema"):
+        adjudicate(variant, [product])
     assert AIResult.objects.get().status == "invalid"
+    assert match_variant(variant).reason == "deterministic_review_required"
 
 
 @pytest.mark.django_db
@@ -741,7 +731,9 @@ def test_exact_canonical_candidate_survives_noisy_retrieval(factory):
 @pytest.mark.parametrize(
     "usage", [None, "malformed", {"total_tokens": 10**100}, {"total_tokens": -1}]
 )
-def test_malformed_llm_usage_does_not_crash_review_routing(factory, monkeypatch, settings, usage):
+def test_malformed_llm_usage_does_not_crash_explicit_diagnostic(
+    factory, monkeypatch, settings, usage
+):
     variant, product = factory(), factory(product=True)
     settings.LLM_API_KEY, settings.LLM_MODEL = "test", "test"
     settings.LLM_AUTO_MATCH_ENABLED = False
@@ -757,7 +749,8 @@ def test_malformed_llm_usage_does_not_crash_review_routing(factory, monkeypatch,
     post = Mock(return_value=response)
     monkeypatch.setattr("matching.llm.requests.post", post)
     monkeypatch.setattr("matching.services.load_model", lambda: None)
-    assert match_variant(variant).reason == "llm_recommendation_requires_review"
+    parsed, _ = adjudicate(variant, [product])
+    assert parsed["decision"] == "match"
     assert AIResult.objects.get().tokens == 0
     assert post.call_args.kwargs["stream"] and not post.call_args.kwargs["allow_redirects"]
     response.close.assert_called_once()
@@ -765,7 +758,7 @@ def test_malformed_llm_usage_does_not_crash_review_routing(factory, monkeypatch,
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("malformed", ["duplicate", "huge_confidence", "oversized", "redirect"])
-def test_adversarial_llm_output_is_bounded_and_fails_to_review(
+def test_adversarial_llm_output_is_bounded_in_explicit_diagnostic(
     factory, monkeypatch, settings, malformed
 ):
     variant, product = factory(), factory(product=True)
@@ -788,7 +781,8 @@ def test_adversarial_llm_output_is_bounded_and_fails_to_review(
         response.iter_content.return_value = [b"x" * 600000, b"x" * 600000]
     monkeypatch.setattr("matching.llm.requests.post", Mock(return_value=response))
     monkeypatch.setattr("matching.services.load_model", lambda: None)
-    assert match_variant(variant).reason == "llm_provider_error_or_invalid_schema"
+    with pytest.raises(AdjudicationUnavailable, match="llm_provider_error_or_invalid_schema"):
+        adjudicate(variant, [product])
     assert AIResult.objects.get().status == "invalid"
     response.close.assert_called_once()
 
@@ -842,15 +836,17 @@ def test_unknown_database_label_is_not_silently_a_negative(factory, tmp_path):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("invalid_model", ["   ", "x" * 101])
-def test_invalid_llm_model_configuration_queues_review_without_database_error(
+def test_invalid_llm_model_configuration_does_not_affect_matching(
     factory, monkeypatch, settings, invalid_model
 ):
     variant = factory()
-    factory(product=True)
+    product = factory(product=True)
     settings.LLM_API_KEY, settings.LLM_MODEL = "test", invalid_model
     monkeypatch.setattr("matching.services.load_model", lambda: None)
     monkeypatch.setattr(
         "matching.llm.requests.post",
         Mock(side_effect=AssertionError("invalid config must not call network")),
     )
-    assert match_variant(variant).reason == "llm_model_invalid"
+    with pytest.raises(AdjudicationUnavailable, match="llm_model_invalid"):
+        adjudicate(variant, [product])
+    assert match_variant(variant, use_llm=True).reason == "deterministic_review_required"

@@ -71,6 +71,11 @@ def catalog(db):
                 "currency": "IRT",
                 "condition": "new",
                 "availability": "in_stock",
+                "_selected_identity": [
+                    {"field": "connection", "raw": "bluetooth", "source": "fixture.selected"},
+                    {"field": "anc", "raw": True, "source": "fixture.selected"},
+                    {"field": "package", "raw": "standard", "source": "fixture.selected"},
+                ],
             }
         ],
     }

@@ -14,6 +14,7 @@ from catalog.services.search_aliases import (
     clothing_search_text,
     normalize_search_brand,
     normalize_search_text,
+    supplementary_search_text,
 )
 
 _MODIFIERS = {"pro", "max", "plus", "mini", "ultra", "fe", "lite", "neo", "prime", "s", "t"}
@@ -137,7 +138,10 @@ def search_source_offers(
                 + (
                     " " + clothing_search_text(variant.attributes, color=offer.color)
                     if variant.category.slug == "clothing"
-                    else f" {offer.color} {normalize_color(offer.color)}"
+                    else (
+                        f" {offer.color} {normalize_color(offer.color)} "
+                        + supplementary_search_text(variant.category.slug, variant.attributes)
+                    )
                 )
             )
             if variant.category.slug == "clothing":

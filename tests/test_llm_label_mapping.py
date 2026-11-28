@@ -239,11 +239,11 @@ def test_matching_saves_mapping_suggestion_in_review(
     monkeypatch.setattr("matching.llm.requests.post", post)
     review = match_variant(variant)
     assert review.reason == "exact_identity_incomplete"
-    evidence = review.evidence["llm_label_mappings"]
+    evidence = review.evidence["label_mapping_candidates"]
     assert evidence["mappings"] == list(permitted.values())
     assert evidence["source"]["variant_id"] == variant.pk
-    assert post.call_count == 1
-    assert review.evidence["llm_extraction_status"] == "llm_no_verifiable_claims"
+    assert post.call_count == 0
+    assert review.evidence["matching_method"] == "deterministic"
     assert not BaseProduct.objects.exists()
     variant.refresh_from_db()
     assert "registration" not in variant.attributes
@@ -260,8 +260,10 @@ def test_mapping_refuses_paid_provider_and_rate_limit_is_review_only(
         suggest_identity_label_mappings(variant, ["registration"])
     assert not post.called
     free_configuration.LLM_BASE_URL = "https://openrouter.ai/api/v1"
-    review = match_variant(variant)
+    with pytest.raises(AdjudicationUnavailable, match="llm_rate_limited"):
+        suggest_identity_label_mappings(variant, ["registration"])
+    review = match_variant(variant, use_llm=True)
     assert review.reason == "exact_identity_incomplete"
-    assert review.evidence["llm_label_mapping_status"] == "llm_rate_limited"
-    assert review.evidence["llm_status"] == "llm_rate_limited"
+    assert review.evidence["label_mapping_candidates"]["mappings"]
+    assert "llm_status" not in review.evidence
     assert post.call_count == 1

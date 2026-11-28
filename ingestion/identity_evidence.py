@@ -343,6 +343,7 @@ def title_claims(category, title, source):
 
 def source_identity_attributes(category, record, item, *, enrich=False):
     """Reconstruct one revision deterministically from its own raw snapshot item."""
+    from catalog.comparison_identity import normalize_package_signature
     from catalog.profiles import EXACT_CONTRACT, EXACT_FIELDS, normalize_gtin
 
     common, specific = record.get("attributes") or {}, item.get("attributes") or {}
@@ -366,6 +367,7 @@ def source_identity_attributes(category, record, item, *, enrich=False):
     evidence = {}
     selected = item.get("_selected_identity") or []
     policy = item.get("_selected_claim_policy")
+    canonical_package = item.get("_deterministic_fact_policy") == "selected-facts-v1"
     if policy in _TYPED_CLAIM_POLICIES:
         selected = reconcile_digital_claims(selected)
     for claim in selected:
@@ -381,6 +383,8 @@ def source_identity_attributes(category, record, item, *, enrich=False):
                 category, {field: raw, "identity_contract": EXACT_CONTRACT}
             )
             value = normalized.get(field)
+            if field == "package_signature" and canonical_package:
+                value = normalize_package_signature(value) or value
             allowed = {
                 "registration": {"registered", "unregistered"},
                 "activation": {"active", "not_active", "not_applicable"},
@@ -444,6 +448,8 @@ def source_identity_attributes(category, record, item, *, enrich=False):
             ).get(field)
             if policy in _TYPED_CLAIM_POLICIES and field == "package":
                 old = _PACKAGE_ALIASES.get(old, old)
+            if field == "package_signature" and canonical_package:
+                old = normalize_package_signature(old) or old
             if policy == SELECTED_CLAIM_POLICY and field == "colorway":
                 old = normalize_color(old) or None
             if policy in _TYPED_CLAIM_POLICIES and field in digital_typed_fields(category):
@@ -513,6 +519,7 @@ def snapshot_identity_evidence(raw, external_id):
             "_identity_contract",
             "_identity_evidence",
             "_selected_claim_policy",
+            "_deterministic_fact_policy",
             "_selected_identity",
             "_selected_entity",
             "_selected_properties",

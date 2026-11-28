@@ -46,6 +46,7 @@ LABELS = {
     "registration": "وضعیت رجیستری",
     "activation": "وضعیت فعال‌سازی",
     "sim_configuration": "ترکیب سیم‌کارت",
+    "sim_count": "تعداد سیم‌کارت",
     "disk_type": "نوع حافظه ذخیره‌سازی",
     "ssd_gb": "ظرفیت SSD (گیگابایت)",
     "hdd_gb": "ظرفیت HDD (گیگابایت)",
@@ -57,6 +58,12 @@ LABELS = {
     "age_group": "گروه سنی",
     "age_range": "بازه سنی",
     "package_signature": "ترکیب دقیق بسته",
+    "band_type": "نوع بند",
+    "form_factor": "فرم و طراحی",
+    "sensor_format": "نوع حسگر",
+    "drive_type": "نوع درایو",
+    "copy_playable": "قابلیت اجرای بازی کپی",
+    "modification": "تغییرات دستگاه",
 }
 
 # Explicit copy claims only. Absence of a claim never certifies authenticity.

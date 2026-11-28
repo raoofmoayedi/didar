@@ -127,7 +127,8 @@ def test_invalid_llm_endpoint_preserves_review_fallback_for_the_whole_batch(sett
     for variant in variants:
         variant.refresh_from_db()
         assert variant.status == "review" and variant.product_id is None
-        assert variant.reviews.get().evidence["llm_status"] == "llm_endpoint_invalid"
+        assert variant.reviews.get().evidence["matching_method"] == "deterministic"
+        assert "llm_status" not in variant.reviews.get().evidence
         assert not variant.decisions.exists()
 
 

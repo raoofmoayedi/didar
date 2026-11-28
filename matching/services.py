@@ -12,6 +12,13 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from catalog.comparison_identity import (
+    canonical_attributes,
+    catalog_identity,
+    comparison_conflicts,
+    comparison_identity,
+    is_comparison_catalog,
+)
 from catalog.models import (
     BaseProduct,
     MatchDecision,
@@ -22,7 +29,6 @@ from catalog.models import (
 )
 from catalog.profiles import identity_key, normalize_brand, normalize_text
 from matching.features import entity, hard_conflicts, missing, retrieve_candidates
-from matching.llm import AdjudicationUnavailable, adjudicate
 from matching.ml import load_model, score_pairs
 
 logger = logging.getLogger(__name__)
@@ -59,6 +65,31 @@ def _validate_cluster(values):
     from catalog.exact_identity import EXACT_CONTRACT, strict_identity
 
     values = list(values)
+    if any(isinstance(value, BaseProduct) and is_comparison_catalog(value) for value in values):
+        # Canonical comparison keys deliberately exclude supplementary fields.
+        # All known observations, however, must agree across the entire cohort.
+        aggregate = None
+        key = category = None
+        for value in values:
+            current = comparison_identity(
+                value.category.slug, value.brand, value.model, entity(value)["attributes"]
+            )
+            if (
+                not current.eligible
+                or key is not None
+                and (category != current.category or key != current.key)
+                or isinstance(value, BaseProduct)
+                and is_comparison_catalog(value)
+                and value.identity_key != current.key
+            ):
+                raise ValidationError("Exact comparison identity is incomplete or inconsistent.")
+            if aggregate is not None and comparison_conflicts(
+                current.category, aggregate, current.attributes
+            ):
+                raise ValidationError("Conflicting observed specifications exist in this cluster.")
+            category, key = current.category, current.key
+            aggregate = {**(aggregate or {}), **current.attributes}
+        return
     exact_keys = []
     exact_contract = any(
         isinstance(value.attributes, dict)
@@ -105,26 +136,45 @@ def _validate_pair(variant, product, *, cluster=True):
     )
     if product.is_demo != source_is_demo:
         raise ValidationError("دادهٔ نمایشی و واقعی را نمی‌توان به یکدیگر مرتبط کرد.")
-    absent = missing(variant) + ["product." + key for key in missing(product)]
-    if absent:
-        raise ValidationError("مشخصات هویتی ناقص است: " + ", ".join(absent))
-    conflicts = hard_conflicts(variant, product)
-    if conflicts:
-        raise ValidationError("تعارض مشخصات هویتی: " + ", ".join(conflicts))
-    # New exact products cannot accept a partially identified legacy member.
-    if any(
-        isinstance(value.attributes, dict)
-        and value.attributes.get("identity_contract") == "exact-v2"
-        for value in (variant, product)
-    ):
-        from catalog.exact_identity import strict_identity
+    if is_comparison_catalog(product):
+        if variant.category_id != product.category_id:
+            raise ValidationError("Categories differ.")
+        left, right = catalog_identity(product, variant), catalog_identity(product)
+        conflicts = comparison_conflicts(right.category, left.attributes, right.attributes)
+        if conflicts:
+            raise ValidationError("تعارض مشخصات هویتی: " + ", ".join(conflicts))
+        if not left.eligible or left.key != right.key or right.key != product.identity_key:
+            raise ValidationError("Exact comparison identity is incomplete or differs.")
+        if (
+            isinstance(variant, SourceVariant)
+            and not source_is_demo
+            and left.package_basis != "declared"
+        ):
+            from matching.exact_catalog import _source_proof
 
-        left, right = (
-            strict_identity(value.category.slug, value.brand, value.model, value.attributes)
+            if _source_proof(variant) is None:
+                raise ValidationError("Selected package evidence is required.")
+    else:
+        absent = missing(variant) + ["product." + key for key in missing(product)]
+        if absent:
+            raise ValidationError("مشخصات هویتی ناقص است: " + ", ".join(absent))
+        conflicts = hard_conflicts(variant, product)
+        if conflicts:
+            raise ValidationError("تعارض مشخصات هویتی: " + ", ".join(conflicts))
+        # Existing canonical keys retain their original exact-v2 policy.
+        if any(
+            isinstance(value.attributes, dict)
+            and value.attributes.get("identity_contract") == "exact-v2"
             for value in (variant, product)
-        )
-        if not left.eligible or left.key != right.key:
-            raise ValidationError("Exact identity is incomplete or differs between variants.")
+        ):
+            from catalog.exact_identity import strict_identity
+
+            left, right = (
+                strict_identity(value.category.slug, value.brand, value.model, value.attributes)
+                for value in (variant, product)
+            )
+            if not left.eligible or left.key != right.key:
+                raise ValidationError("Exact identity is incomplete or differs between variants.")
     if cluster:
         # Compare against every current member too: an incomplete canonical must
         # never act as an unknown bridge between incompatible known variants.
@@ -259,7 +309,7 @@ def _automatic(variant, product, expected, *, method, score, evidence, version="
         )
 
 
-def match_variant(variant, *, use_llm=True, full_llm_analysis=False):
+def match_variant(variant, *, use_llm=False, full_llm_analysis=False):
     variant = SourceVariant.objects.select_related("category", "page__source__store").get(
         pk=variant.pk
     )
@@ -373,7 +423,7 @@ def match_variant(variant, *, use_llm=True, full_llm_analysis=False):
         OverflowError,
         RuntimeError,
     ):
-        logger.warning("Matcher artifact unavailable; routing to adjudication")
+        logger.warning("Matcher artifact unavailable; routing to deterministic review")
         artifact = None
         evidence["model_error"] = "artifact_unavailable"
     if artifact:
@@ -407,49 +457,13 @@ def match_variant(variant, *, use_llm=True, full_llm_analysis=False):
             )
     else:
         evidence["model_gate"] = "model_not_trained"
-    if use_llm:
-        try:
-            result, cache_key = adjudicate(variant, eligible[:8])
-            evidence.update(llm=result, llm_cache_key=cache_key)
-            if result["decision"] == "match":
-                product = next(item for item in eligible if item.pk == result["candidate_id"])
-                evidence["recommended_product_id"] = product.pk
-                # A provider's confidence is not calibrated evidence. Automation is
-                # disabled by default and, if enabled, requires an independent exact
-                # canonical identity policy, never a self-reported confidence cutoff.
-                variant_key = identity_key(
-                    variant.category.slug, variant.brand, variant.model, variant.attributes
-                )
-                exact_candidates = [
-                    item
-                    for item in eligible
-                    if identity_key(item.category.slug, item.brand, item.model, item.attributes)
-                    == variant_key
-                ]
-                exact_unique = len(exact_candidates) == 1 and exact_candidates[0].pk == product.pk
-                evidence["llm_policy"] = {
-                    "exact_unique_identity": exact_unique,
-                    "auto_enabled": getattr(settings, "LLM_AUTO_MATCH_ENABLED", False),
-                }
-                if getattr(settings, "LLM_AUTO_MATCH_ENABLED", False) and exact_unique:
-                    return _automatic(
-                        variant,
-                        product,
-                        expected,
-                        method="llm_identity_policy",
-                        score=None,
-                        evidence=evidence,
-                        version=getattr(settings, "LLM_MODEL", ""),
-                    )
-                eligible = [product] + [item for item in eligible if item.pk != product.pk]
-                reason = "llm_recommendation_requires_review"
-            else:
-                reason = "llm_uncertain_or_rejected"
-        except AdjudicationUnavailable as error:
-            reason = str(error)
-    else:
-        reason = "ml_uncertain_llm_disabled"
-    return _review(variant, reason, evidence, suggested=eligible[0], expected=expected)
+    return _review(
+        variant,
+        "deterministic_review_required",
+        evidence,
+        suggested=eligible[0],
+        expected=expected,
+    )
 
 
 def approve_match(variant, product, *, actor=None, reason="", evidence=None):
@@ -518,12 +532,29 @@ def create_product_from_variant(variant, *, actor=None, reason="", evidence=None
             if variant.product_id:
                 return variant.product
             raise ValidationError("رد انسانی را تنها با تصمیم انسانی جدید می‌توان تغییر داد.")
-        absent = missing(variant)
-        if absent:
-            raise ValidationError("برای ساخت کالا مشخصات را کامل کنید: " + ", ".join(absent))
         attrs = entity(variant)["attributes"]
         brand, model = normalize_brand(variant.brand), normalize_text(variant.model)
-        if attrs.get("identity_contract") == "exact-v2":
+        if not variant.page.source.store.is_demo and attrs.get("identity_contract") == "exact-v2":
+            from matching.exact_catalog import _catalog_candidates, _source_proof, _usable_canonical
+
+            exact = comparison_identity(variant.category.slug, brand, model, attrs)
+            if not exact.eligible:
+                raise ValidationError(
+                    "Exact identity is incomplete: " + ", ".join([*exact.missing, *exact.errors])
+                )
+            if exact.package_basis != "declared" and _source_proof(variant) is None:
+                raise ValidationError("Selected package evidence is required.")
+            candidates = _catalog_candidates(variant, exact)
+            if len(candidates) > 1 or any(
+                not _usable_canonical(candidate, variant, exact) for candidate in candidates
+            ):
+                raise ValidationError("An existing canonical requires reverification.")
+            attrs, key = (
+                (candidates[0].attributes, candidates[0].identity_key)
+                if candidates
+                else (canonical_attributes(exact), exact.key)
+            )
+        elif attrs.get("identity_contract") == "exact-v2":
             from catalog.exact_identity import strict_identity
 
             exact = strict_identity(
@@ -540,6 +571,9 @@ def create_product_from_variant(variant, *, actor=None, reason="", evidence=None
             }
             key = exact.key
         else:
+            absent = missing(variant)
+            if absent:
+                raise ValidationError("برای ساخت کالا مشخصات را کامل کنید: " + ", ".join(absent))
             attrs = {
                 k: v
                 for k, v in attrs.items()

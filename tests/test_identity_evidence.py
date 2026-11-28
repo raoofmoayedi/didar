@@ -11,6 +11,7 @@ from catalog.models import Category, PageSnapshot, PriceObservation, Source, Sto
 from catalog.profiles import EXACT_CONTRACT, identity_key
 from ingestion.crawlers import JSONLDCrawler
 from ingestion.identity_evidence import (
+    PUBLIC_IDENTITY_SCOPE,
     description_claims,
     property_claims,
     selected_claim,
@@ -49,6 +50,168 @@ def record(category="phone"):
             {"external_id": "one", "price": 1000, "currency": "IRT", "availability": "in_stock"}
         ],
     }
+
+
+def test_public_selected_text_is_extracted_deterministically_on_new_observation(source):
+    raw = record()
+    raw["attributes"] = {}
+    item = raw["variants"][0]
+    item["_selected_entity"] = {
+        "brand": "Example",
+        "model": "A21",
+        "source": "schema.product",
+    }
+    item["_selected_properties"] = [
+        {"label": "RAM", "value": "8 GB", "source": "schema.product.ram"},
+        {"label": "network", "value": "5g", "source": "schema.product.network"},
+        {"label": "sim_configuration", "value": "dual_physical", "source": "schema.product.sim"},
+        {
+            "label": "اقلام همراه",
+            "value": "کابل USB-C، آداپتور 20W",
+            "source": "schema.product.box",
+        },
+    ]
+    text = "حافظه داخلی این دستگاه ۲۵۶ گیگابایت است.\nاین گوشی بدون رجیستری عرضه می‌شود."
+    item["_selected_text"] = [{"text": text, "source": "schema.product.description"}]
+    older = ingest_record(source, raw)[0]
+    old_hash = older.identity_hash
+    old_snapshot = PageSnapshot.objects.get(page=older.page)
+    review = match_variant(older, use_llm=True)
+    assert review.evidence["deterministic_recovery"]["fields"]["storage_gb"] == 256
+    assert review.evidence["deterministic_recovery"]["fields"]["registration"] == "unregistered"
+    assert "registration" not in older.attributes
+
+    raw["_identity_source_scope"] = PUBLIC_IDENTITY_SCOPE
+    current = ingest_record(source, raw)[0]
+    older.refresh_from_db()
+    assert not older.is_current and older.identity_hash == old_hash
+    assert current.revision == older.revision + 1
+    assert current.attributes["storage_gb"] == 256
+    assert current.attributes["registration"] == "unregistered"
+    assert current.attributes["ram_gb"] == 8
+    assert current.offers.get().registration == "unregistered"
+    assert "package_signature" in current.attributes and "package" not in current.attributes
+    linked = evidence_snapshot_for_variant(current)
+    assert linked["status"] == "linked"
+    assert not selected_scope_gaps(current, linked["item"])
+    assert linked["item"]["_deterministic_fact_policy"] == "selected-facts-v1"
+    claims = linked["item"]["_identity_evidence"]
+    assert any("بدون رجیستری" in row["raw"] for row in claims["registration"]["observations"])
+    assert "_deterministic_fact_policy" not in old_snapshot.raw_data["variants"][0]
+    from matching.exact_catalog import _source_proof, exact_identity_for
+
+    assert exact_identity_for(current).eligible
+    assert _source_proof(current)["package_basis"] == "contents"
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "اگر حافظه داخلی این دستگاه ۲۵۶ گیگابایت است با فروشنده تماس بگیرید.",
+        "Storage is not 256 GB.",
+        "حافظه داخلی این دستگاه ۱۲۸ یا ۲۵۶ گیگابایت است.",
+        "این گوشی ممکن است بدون رجیستری عرضه شود.",
+    ],
+)
+def test_deterministic_text_does_not_guess_conditional_or_negated_values(source, description):
+    raw = record()
+    raw["attributes"] = {}
+    raw["_identity_source_scope"] = PUBLIC_IDENTITY_SCOPE
+    raw["variants"][0]["_selected_text"] = [
+        {"text": description, "source": "schema.product.description"}
+    ]
+    current = ingest_record(source, raw)[0]
+    assert "storage_gb" not in current.attributes
+    assert "registration" not in current.attributes
+
+
+def test_deterministic_text_supports_explicit_negative_registry_status(source):
+    raw = record()
+    raw["_identity_source_scope"] = PUBLIC_IDENTITY_SCOPE
+    raw["variants"][0]["_selected_text"] = [
+        {"text": "This phone is not registered.", "source": "schema.product.description"}
+    ]
+    current = ingest_record(source, raw)[0]
+    assert current.attributes["registration"] == "unregistered"
+    assert current.offers.get().registration == "unregistered"
+
+
+def test_equivalent_package_lists_canonicalize_only_new_selected_observations(source):
+    raw = record()
+    raw["_identity_source_scope"] = PUBLIC_IDENTITY_SCOPE
+    item = raw["variants"][0]
+    item["_selected_identity"] = [
+        selected_claim("package_signature", "adapter, cable", "schema.box")
+    ]
+    item["_selected_properties"] = [
+        {"label": "اقلام همراه", "value": "cable / adapter", "source": "dom.box"}
+    ]
+    first = ingest_record(source, raw)[0]
+    assert first.attributes["package_signature"] == "adapter | cable"
+    assert "package_signature" not in first.attributes.get("identity_conflicts", [])
+    old_hash = first.identity_hash
+    item["_selected_identity"] = [
+        selected_claim("package_signature", "cable, adapter", "schema.box")
+    ]
+    later = ingest_record(source, raw)[0]
+    assert later.pk == first.pk and later.identity_hash == old_hash
+    assert evidence_snapshot_for_variant(later)["status"] == "linked"
+
+
+def test_conflicting_text_claims_are_quarantined_not_chosen_by_order(source):
+    raw = record()
+    raw["attributes"] = {}
+    raw["_identity_source_scope"] = PUBLIC_IDENTITY_SCOPE
+    raw["variants"][0]["_selected_text"] = [
+        {
+            "text": "حافظه داخلی این دستگاه ۱۲۸ گیگابایت است.\nحافظه داخلی این دستگاه ۲۵۶ گیگابایت است.",
+            "source": "schema.product.description",
+        }
+    ]
+    current = ingest_record(source, raw)[0]
+    assert "storage_gb" not in current.attributes
+    assert "storage_gb" in current.attributes["identity_conflicts"]
+    assert match_variant(current).reason == "exact_identity_incomplete"
+
+
+def test_unresolved_selected_options_do_not_promote_raw_description(source):
+    raw = record()
+    raw["attributes"] = {}
+    raw["_identity_source_scope"] = PUBLIC_IDENTITY_SCOPE
+    raw["variants"][0].update(
+        _selected_entity={"source": "schema.product", "unresolved_options": True},
+        _selected_text=[
+            {
+                "text": "حافظه داخلی این دستگاه ۲۵۶ گیگابایت است.",
+                "source": "schema.product.description",
+            }
+        ],
+    )
+    current = ingest_record(source, raw)[0]
+    assert "storage_gb" not in current.attributes
+
+
+def test_trusted_retailer_cannot_use_inherited_package_identifier_as_selected_proof(source):
+    source.adapter = "farnaa"
+    source.config = {"allow_structured_identity": True}
+    source.save(update_fields=["adapter", "config"])
+    raw = record()
+    raw["attributes"] = {
+        "identity_contract": "exact-v2",
+        "storage_gb": 256,
+        "ram_gb": 8,
+        "network": "5g",
+        "sim_configuration": "dual_physical",
+        "registration": "registered",
+        "source_identity": {"adapter": "farnaa", "version": 1},
+        "gtin": "4006381333931",
+    }
+    variant = ingest_record(source, raw)[0]
+    from matching.exact_catalog import _source_proof, exact_identity_for
+
+    assert exact_identity_for(variant).eligible
+    assert _source_proof(variant) is None
+    assert match_variant(variant).reason == "exact_source_evidence_missing"
 
 
 def test_observed_registration_changes_identity_and_preserves_legacy_history(source):

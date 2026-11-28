@@ -30,6 +30,7 @@ from catalog.services.search_aliases import (
     clothing_search_text,
     normalize_search_brand,
     normalize_search_text,
+    supplementary_search_text,
 )
 from catalog.services.source_search import search_source_offers
 from catalog.services.visibility import live_data
@@ -241,7 +242,7 @@ def search_products(
             + (
                 " " + clothing_search_text(product.attributes)
                 if product.category.slug == "clothing"
-                else ""
+                else " " + supplementary_search_text(product.category.slug, product.attributes)
             )
         )
         tokens = terms.split()

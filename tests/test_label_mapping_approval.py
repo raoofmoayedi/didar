@@ -46,8 +46,9 @@ def proposal():
     mapping = next(iter(permitted.values()))
     validated = validate_mappings({"mappings": [mapping]}, permitted, variant)
     review = match_variant(variant, use_llm=False)
-    review.evidence = {**review.evidence, "llm_label_mappings": {**validated, "source": context}}
-    review.save(update_fields=["evidence"])
+    assert mapping in review.evidence["label_mapping_candidates"]["mappings"]
+    assert validated["mappings"] == [mapping]
+    assert review.evidence["label_mapping_candidates"]["source"] == context
     return source, variant, review, row, mapping
 
 
@@ -64,7 +65,10 @@ def test_recorded_mapping_approval_reuses_selected_value_on_later_crawls(proposa
     source.refresh_from_db()
     saved = source.config["identity_label_map"]["phone"][normalize_source_label(row["label"])]
     assert saved["field"] == "storage_gb" and saved["review_id"] == review.pk
-    assert saved["snapshot_hash"] == review.evidence["llm_label_mappings"]["source"]["content_hash"]
+    assert (
+        saved["snapshot_hash"]
+        == review.evidence["label_mapping_candidates"]["source"]["content_hash"]
+    )
     claims = approved_identity_claims("phone", [row], source.config, "selected")
     assert claims[0]["field"] == "storage_gb" and claims[0]["value"] == 256
     variant.refresh_from_db()
@@ -88,7 +92,7 @@ def test_stale_or_unrecorded_mapping_cannot_change_source_config(proposal):
             label="another label",
             field=mapping["field"],
         )
-    review.evidence["llm_label_mappings"]["source"]["content_hash"] = "stale"
+    review.evidence["label_mapping_candidates"]["source"]["content_hash"] = "stale"
     review.save(update_fields=["evidence"])
     with pytest.raises(CommandError):
         call_command(
@@ -103,7 +107,7 @@ def test_stale_or_unrecorded_mapping_cannot_change_source_config(proposal):
 
 def test_price_only_recrawl_does_not_invalidate_unchanged_mapping(proposal):
     source, variant, review, row, mapping = proposal
-    original = review.evidence["llm_label_mappings"]["source"]
+    original = review.evidence["label_mapping_candidates"]["source"]
     record = deepcopy(PageSnapshot.objects.get(pk=original["snapshot_id"]).raw_data)
     record["variants"][0]["price"] = 200
     updated = ingest_record(source, record, observed_at=timezone.now() + timedelta(seconds=1))[0]
@@ -125,7 +129,7 @@ def test_price_only_recrawl_does_not_invalidate_unchanged_mapping(proposal):
 
 def test_changed_selected_evidence_requires_new_mapping_review(proposal):
     source, variant, review, _, mapping = proposal
-    original = review.evidence["llm_label_mappings"]["source"]
+    original = review.evidence["label_mapping_candidates"]["source"]
     record = deepcopy(PageSnapshot.objects.get(pk=original["snapshot_id"]).raw_data)
     record["variants"][0]["_selected_properties"][0]["value"] = "512 GB"
     updated = ingest_record(source, record, observed_at=timezone.now() + timedelta(seconds=1))[0]

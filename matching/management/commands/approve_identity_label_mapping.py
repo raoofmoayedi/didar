@@ -5,7 +5,7 @@ from matching.label_mapping_approval import approve_identity_label_mapping
 
 
 class Command(BaseCommand):
-    help = "Approve a recorded LLM source-label mapping for reuse in subsequent crawls."
+    help = "Approve a recorded source-label mapping for reuse in subsequent crawls."
 
     def add_arguments(self, parser):
         parser.add_argument("--review-id", type=int, required=True)

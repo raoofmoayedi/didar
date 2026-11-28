@@ -8,6 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.colors import normalize_color
+from catalog.comparison_identity import is_comparison_catalog, supplementary_fields
 from catalog.models import BaseProduct
 from catalog.profiles import (
     EXACT_CONTRACT,
@@ -48,6 +49,9 @@ def _distinct_fields(entities):
         if any(row.get("identity_contract") == EXACT_CONTRACT for row in attributes)
         else PROFILES.get(category, {}).get("identity", ())
     )
+    if all(is_comparison_catalog(entity) for entity in entities):
+        extras = set.intersection(*(supplementary_fields(category, row) for row in attributes))
+        fields = [field for field in fields if field not in extras]
     return [
         key
         for key in fields

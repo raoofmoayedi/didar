@@ -2,7 +2,14 @@
 
 import re
 
-from catalog.profiles import BRAND_ALIASES, CLOTHING_ATTRIBUTES, LABELS, normalize_text
+from catalog.comparison_identity import supplementary_fields
+from catalog.profiles import (
+    BRAND_ALIASES,
+    CLOTHING_ATTRIBUTES,
+    EXACT_CONTRACT,
+    LABELS,
+    normalize_text,
+)
 
 MODEL_ALIASES = {
     "آیفون": "iphone",
@@ -386,3 +393,14 @@ def clothing_search_text(attributes, *, color=""):
     if color:
         parts.append(f"رنگ {color}")
     return " ".join(parts)
+
+
+def supplementary_search_text(category, attributes):
+    """Index recorded supplementary specs, not internal evidence or policy markers."""
+    if not isinstance(attributes, dict) or attributes.get("identity_contract") != EXACT_CONTRACT:
+        return ""
+    return " ".join(
+        f"{LABELS[field]} {attributes[field]}"
+        for field in sorted(supplementary_fields(category, attributes))
+        if field in LABELS and isinstance(attributes.get(field), (str, int, float))
+    )

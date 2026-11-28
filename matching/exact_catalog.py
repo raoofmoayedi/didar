@@ -6,28 +6,32 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from catalog.colors import normalize_color
-from catalog.exact_identity import EXACT_CONTRACT, strict_identity
+from catalog.comparison_identity import (
+    COMPARISON_CONTRACT,
+    canonical_attributes,
+    comparison_identity,
+    compatible_catalog_member,
+    is_comparison_catalog,
+    normalize_package_signature,
+    normalize_package_type,
+)
+from catalog.exact_identity import EXACT_CONTRACT
 from catalog.models import BaseProduct, SourceVariant
-from catalog.profiles import UNKNOWN, normalize_brand, normalize_text
+from catalog.profiles import UNKNOWN, normalize_brand, normalize_gtin, normalize_text
+from matching.deterministic_evidence import label_mapping_candidates, recovery_candidates
 from matching.evidence import (
     evidence_snapshot_for_variant,
     selected_scope_gaps,
     source_evidence_context,
 )
 from matching.features import hard_conflicts, retrieve_candidates
-from matching.llm import (
-    AdjudicationUnavailable,
-    adjudicate,
-    extract_identity_evidence,
-    suggest_identity_label_mappings,
-)
 
 PUBLIC_ADAPTERS = {"technolife", "farnaa", "phone-jsonld", "jsonld", "clothing"}
 TRUSTED_CATALOG_ADAPTERS = {"technolife", "farnaa", "phone-jsonld"}
 
 
 def exact_identity_for(entity):
-    return strict_identity(entity.category.slug, entity.brand, entity.model, entity.attributes)
+    return comparison_identity(entity.category.slug, entity.brand, entity.model, entity.attributes)
 
 
 def _source_proof(variant):
@@ -55,7 +59,50 @@ def _source_proof(variant):
     )
     if not (trusted or marked):
         return None
-    return {**source_evidence_context(variant, linked=linked), "trusted_source": trusted}
+    # An alternative to an explicitly declared package MUST itself be from the
+    # selected SKU. A valid barcode on a parent page or default quantity in
+    # configuration cannot establish an orderable package.
+    identity = exact_identity_for(variant)
+    evidence = item.get("_identity_evidence") if isinstance(item, dict) else None
+    evidence = evidence if isinstance(evidence, dict) else {}
+    entity = item.get("_selected_entity", {}) if isinstance(item, dict) else {}
+    if isinstance(entity, dict) and entity.get("unresolved_options"):
+        return None
+
+    def observed(field, normalize=lambda value: value):
+        proof = evidence.get(field, {})
+        return (
+            field in identity.attributes
+            and isinstance(proof, dict)
+            and proof.get("status") == "observed"
+            and normalize(proof.get("value")) == identity.attributes[field]
+            and any(
+                isinstance(row, dict)
+                and row.get("source")
+                and row["source"] != "record.attributes"
+                and normalize(row.get("normalized")) == identity.attributes[field]
+                for row in proof.get("observations", [])
+            )
+        )
+
+    if identity.package_basis == "declared" and not observed("package", normalize_package_type):
+        return None
+    if identity.package_basis == "contents" and not observed(
+        "package_signature", normalize_package_signature
+    ):
+        return None
+    if identity.package_basis == "gtin" and not observed("gtin", normalize_gtin):
+        return None
+    if identity.package_basis == "single_article" and not (
+        observed("pack_count")
+        and any(observed(field) for field in ("article_number", "style_code", "part_number"))
+    ):
+        return None
+    return {
+        **source_evidence_context(variant, linked=linked),
+        "trusted_source": trusted,
+        "package_basis": identity.package_basis,
+    }
 
 
 def _candidate_rows(variant, identity):
@@ -106,7 +153,7 @@ def _catalog_candidates(variant, identity):
                 **product.attributes,
                 "colorway": normalize_color(product.attributes.get("colorway")),
             }
-            equivalent = strict_identity(
+            equivalent = comparison_identity(
                 product.category.slug, product.brand, product.model, attributes
             )
             if equivalent.eligible and equivalent.key == identity.key:
@@ -114,8 +161,19 @@ def _catalog_candidates(variant, identity):
     return matches
 
 
+def _usable_canonical(product, variant, identity):
+    """Reuse a still-valid exact-v2 canonical without changing its stored key."""
+    if not product.is_active or product.is_demo:
+        return False
+    if product.attributes.get("identity_contract") != EXACT_CONTRACT:
+        return False
+    if exact_identity_for(product).key != identity.key:
+        return False
+    return compatible_catalog_member(product, variant)
+
+
 def _source_review_candidates(variant):
-    """Retrieve plausible unmerged variants across sellers for human/LLM review."""
+    """Retrieve plausible unmerged variants across sellers for human review."""
     brand, model = normalize_brand(variant.brand), normalize_text(variant.model)
     if brand in UNKNOWN or model in UNKNOWN:
         return []
@@ -148,49 +206,23 @@ def _source_review_candidates(variant):
     return [item[1] for item in ranked[:8]]
 
 
-def _extract_live_identity(variant, identity, evidence, *, full=False):
-    """Ask only about missing facts unless an explicit full audit was requested."""
-    try:
-        if full:
-            result, cache_key = extract_identity_evidence(variant, include_existing=True)
-        else:
-            result, cache_key = extract_identity_evidence(
-                variant, missing_fields=list(identity.missing)
-            )
-        evidence["llm_extracted_evidence"] = result
-        evidence["llm_extraction_status"] = (
-            "llm_complete" if cache_key is not None else "llm_no_verifiable_claims"
-        )
-        if cache_key is not None:
-            evidence["llm_extraction_cache_key"] = cache_key
-    except AdjudicationUnavailable as error:
-        evidence["llm_extraction_status"] = str(error)
-
-
-def _model_suggestion(variant, identity, evidence, use_llm):
-    if not use_llm or evidence.get("llm_extraction_status") == "llm_rate_limited":
-        return None
+def _review_suggestion(variant, identity, evidence):
+    """Recover literal evidence and rank review candidates without any provider."""
     if identity.missing:
-        extracted = set(evidence.get("llm_extracted_evidence", {}).get("fields", {}))
+        recovery = recovery_candidates(variant, identity.missing)
+        if recovery["fields"]:
+            evidence["deterministic_recovery"] = recovery
+        extracted = set(recovery["fields"])
         remaining = set(identity.missing) - extracted
         if extracted & {"article_number", "style_code", "part_number", "gtin"}:
             remaining.discard("article_identifier")
         if extracted & {"size_range", "measurements"}:
             remaining.discard("free_size_evidence")
         if remaining:
-            try:
-                result, cache_key = suggest_identity_label_mappings(variant, sorted(remaining))
-                if result.get("mappings"):
-                    evidence["llm_label_mappings"] = result
-                    evidence["llm_label_mapping_cache_key"] = cache_key
-            except AdjudicationUnavailable as error:
-                evidence["llm_label_mapping_status"] = str(error)
-                if str(error) == "llm_rate_limited":
-                    # The batch worker already uses this common signal to stop
-                    # subsequent provider calls after a free-route limit.
-                    evidence["llm_status"] = str(error)
-                    return None
-    # A model may identify a likely candidate for review, never authorize a merge.
+            mappings = label_mapping_candidates(variant, sorted(remaining))
+            if mappings["mappings"]:
+                evidence["label_mapping_candidates"] = mappings
+    # Similarity orders suggestions for inspection, never authorizes a merge.
     candidates = []
     for candidate in retrieve_candidates(variant, limit=8):
         try:
@@ -205,45 +237,34 @@ def _model_suggestion(variant, identity, evidence, use_llm):
                 {"variant_id": row.pk, "title": row.title, "store_id": row.page.source.store_id}
                 for row in source_candidates
             ]
-            try:
-                result, cache_key = adjudicate(variant, source_candidates)
-                evidence.update(llm_source_adjudication=result, llm_source_cache_key=cache_key)
-            except AdjudicationUnavailable as error:
-                evidence["llm_status"] = str(error)
         return None
-    try:
-        result, cache_key = adjudicate(variant, candidates)
-        evidence.update(llm=result, llm_cache_key=cache_key)
-        if result["decision"] == "match":
-            return next(p for p in candidates if p.pk == result["candidate_id"])
-    except AdjudicationUnavailable as error:
-        evidence["llm_status"] = str(error)
     return candidates[0]
 
 
-def match_exact_live(variant, expected, *, use_llm=True, full_llm_analysis=False):
+def match_exact_live(variant, expected, *, use_llm=False, full_llm_analysis=False):
     from matching.services import _review
 
     identity = exact_identity_for(variant)
     evidence = {
-        "policy": EXACT_CONTRACT,
+        "policy": COMPARISON_CONTRACT,
+        "matching_method": "deterministic",
         "missing": list(identity.missing),
         "errors": list(identity.errors),
         "exact_key": identity.key,
+        "identity_fields": sorted(identity.discriminators),
+        "supplementary_fields": sorted(identity.supplementary),
+        "package_basis": identity.package_basis,
     }
-    # Ordinary crawling does not audit already known facts. Complete exact
-    # identities take the deterministic route without any provider request.
-    # Full analysis remains available only to explicit catalog audit callers.
-    if use_llm and (full_llm_analysis or identity.missing):
-        _extract_live_identity(variant, identity, evidence, full=full_llm_analysis)
+    # Legacy keyword arguments are accepted for compatibility, but matching
+    # never consults a model, including when either argument is true.
     if not identity.eligible:
-        suggested = _model_suggestion(variant, identity, evidence, use_llm)
+        suggested = _review_suggestion(variant, identity, evidence)
         return _review(
             variant, "exact_identity_incomplete", evidence, suggested=suggested, expected=expected
         )
     proof = _source_proof(variant)
     if proof is None:
-        suggested = _model_suggestion(variant, identity, evidence, use_llm)
+        suggested = _review_suggestion(variant, identity, evidence)
         return _review(
             variant,
             "exact_source_evidence_missing",
@@ -254,10 +275,7 @@ def match_exact_live(variant, expected, *, use_llm=True, full_llm_analysis=False
     evidence["source_evidence"] = proof
     peers = _exact_peers(variant, identity)
     products = _catalog_candidates(variant, identity)
-    if len(products) > 1 or any(
-        p.identity_key != identity.key or p.attributes.get("identity_contract") != EXACT_CONTRACT
-        for p in products
-    ):
+    if len(products) > 1 or any(not _usable_canonical(p, variant, identity) for p in products):
         evidence["candidate_ids"] = [p.pk for p in products]
         return _review(
             variant,
@@ -266,8 +284,8 @@ def match_exact_live(variant, expected, *, use_llm=True, full_llm_analysis=False
             suggested=products[0] if len(products) == 1 else None,
             expected=expected,
         )
-    if not products and not proof["trusted_source"] and len(peers) < 2 and use_llm:
-        _model_suggestion(variant, identity, evidence, use_llm)
+    if not products and not proof["trusted_source"] and len(peers) < 2:
+        _review_suggestion(variant, identity, evidence)
     return _commit_exact_group(variant, identity, peers, products, expected, evidence)
 
 
@@ -278,6 +296,7 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
         _record,
         _review,
         _signature,
+        _validate_cluster,
         _validate_pair,
     )
 
@@ -319,9 +338,11 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
         stores = {row.page.source.store_id for row in members}
         evidence["exact_peer_ids"] = [row.pk for row in members]
         evidence["independent_store_count"] = len(stores)
+        # An already confirmed exact-v2 product may retain its historical key.
+        target_key = products[0].identity_key if products else identity.key
         existing = (
             BaseProduct.objects.select_for_update(of=("self",))
-            .filter(identity_key=identity.key)
+            .filter(identity_key=target_key)
             .select_related("category")
             .first()
         )
@@ -330,37 +351,73 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
         if existing is None and len(stores) < 2 and not member_proofs[locked.pk]["trusted_source"]:
             return _review(locked, "exact_peer_required", evidence, expected=expected)
 
+        if existing is not None and not _usable_canonical(existing, locked, identity):
+            return _review(locked, "exact_canonical_conflict", evidence, expected=expected)
+        if existing is not None and not is_comparison_catalog(existing):
+            members = [row for row in members if compatible_catalog_member(existing, row)]
+            evidence["exact_peer_ids"] = [row.pk for row in members]
+            evidence["independent_store_count"] = len({row.page.source.store_id for row in members})
+        attrs = canonical_attributes(identity, [exact_identity_for(row) for row in members])
+        product = existing or BaseProduct(
+            category=locked.category,
+            brand=identity.brand,
+            model=identity.model,
+            title=locked.title[:255],
+            attributes=attrs,
+            identity_key=identity.key,
+            is_demo=False,
+        )
+        existing_members = (
+            list(product.variants.filter(is_current=True).select_related("category"))
+            if existing
+            else []
+        )
+        if (
+            not product.is_active
+            or product.is_demo
+            or not _usable_canonical(product, locked, identity)
+        ):
+            return _review(locked, "exact_canonical_conflict", evidence, expected=expected)
+
+        # Validate the whole cohort BEFORE creating a canonical row. In
+        # particular a missing descriptive field must not bridge two different
+        # observed values, even though it does not enter the comparison hash.
+        try:
+            _validate_cluster([product, *existing_members, *members])
+            for member in members:
+                _validate_pair(member, product, cluster=False)
+        except (ValidationError, ValueError, TypeError) as error:
+            evidence["group_conflict"] = str(error)
+            return _review(locked, "exact_canonical_conflict", evidence, expected=expected)
+
         if existing is None:
-            attrs = {
-                k: v
-                for k, v in identity.attributes.items()
-                if k not in {"source_identity", "color", "warranty", "condition", "shipping"}
-            }
             product, created = _catalog_product(
                 locked, identity.brand, identity.model, attrs, identity.key
             )
         else:
-            product, created = existing, False
-
-        # Never accept an inactive, synthetic or legacy/inconsistent canonical or
-        # a partially observed member as a bridge between exact variants.
-        if (
-            not product.is_active
-            or product.is_demo
-            or product.attributes.get("identity_contract") != EXACT_CONTRACT
-            or exact_identity_for(product).key != identity.key
-            or any(
-                exact_identity_for(member).key != identity.key
-                for member in product.variants.filter(is_current=True).select_related("category")
-            )
-        ):
-            if created:
-                raise ValidationError("New exact canonical has inconsistent identity.")
-            return _review(locked, "exact_canonical_conflict", evidence, expected=expected)
-
-        # Validate everyone before writing any membership, so the cohort is atomic.
-        for member in members:
-            _validate_pair(member, product)
+            created = False
+        # A concurrent transaction can have created this key after the initial
+        # lookup. Recheck its locked state and all members before linking.
+        if not created:
+            try:
+                _validate_cluster([product, *product.variants.filter(is_current=True), *members])
+                for member in members:
+                    _validate_pair(member, product, cluster=False)
+            except (ValidationError, ValueError, TypeError) as error:
+                evidence["group_conflict"] = str(error)
+                return _review(locked, "exact_canonical_conflict", evidence, expected=expected)
+            if not _usable_canonical(product, locked, identity):
+                return _review(
+                    locked, "exact_canonical_reverification", evidence, expected=expected
+                )
+            if is_comparison_catalog(product):
+                enriched = canonical_attributes(
+                    exact_identity_for(product),
+                    [exact_identity_for(row) for row in (*existing_members, *members)],
+                )
+                if enriched != product.attributes:
+                    product.attributes = enriched
+                    product.save(update_fields=["attributes"])
         decisions = {}
         for index, member in enumerate(members):
             member_evidence = {**evidence, "source_evidence": member_proofs[member.pk]}
@@ -370,10 +427,18 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
                 member_evidence = {
                     key: value
                     for key, value in member_evidence.items()
-                    if not key.startswith("llm") and key != "source_variant_candidates"
+                    if key
+                    not in {
+                        "deterministic_recovery",
+                        "source_variant_candidates",
+                        "label_mapping_candidates",
+                        "identity_fields",
+                        "supplementary_fields",
+                    }
                 }
-                if "llm_extraction_status" in evidence:
-                    member_evidence["llm_extraction_status"] = "llm_not_initiating_variant"
+                peer_identity = exact_identity_for(member)
+                member_evidence["identity_fields"] = sorted(peer_identity.discriminators)
+                member_evidence["supplementary_fields"] = sorted(peer_identity.supplementary)
             decisions[member.pk] = _record(
                 member,
                 product,
@@ -382,6 +447,6 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
                 reason="exact_source_identity",
                 human=False,
                 evidence=member_evidence,
-                version=EXACT_CONTRACT,
+                version=COMPARISON_CONTRACT,
             )
         return decisions[locked.pk]

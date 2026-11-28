@@ -92,7 +92,9 @@ def review_context(request, task, *, decision_form=None):
         and task.variant.page.source.enabled
         and task.variant.page.source.store.is_active
     )
-    proposed = task.evidence.get("llm_label_mappings", {})
+    proposed = task.evidence.get("label_mapping_candidates") or task.evidence.get(
+        "llm_label_mappings", {}
+    )
     label_mappings = (
         [
             {**mapping, "field_label": LABELS.get(mapping.get("field"), mapping.get("field"))}
@@ -102,6 +104,9 @@ def review_context(request, task, *, decision_form=None):
         if isinstance(proposed, dict) and isinstance(proposed.get("mappings"), list)
         else []
     )
+    recovered = task.evidence.get("deterministic_recovery", {})
+    recovered = recovered.get("claims", []) if isinstance(recovered, dict) else []
+    recovered = recovered if isinstance(recovered, list) else []
     return {
         "task": task,
         "evidence": evidence,
@@ -114,6 +119,11 @@ def review_context(request, task, *, decision_form=None):
         "history_page": history,
         "can_review": can_review,
         "label_mappings": label_mappings,
+        "recovered_facts": [
+            {**claim, "field_label": LABELS.get(claim.get("field"), claim.get("field"))}
+            for claim in recovered
+            if isinstance(claim, dict)
+        ],
         "can_approve_label_mapping": can_review
         and task.status == "pending"
         and request.user.has_perm("catalog.change_source"),

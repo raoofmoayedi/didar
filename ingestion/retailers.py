@@ -569,12 +569,20 @@ class RetailerCrawler(JSONLDCrawler):
                 )
         if len(variants) != 1:
             # A page with several selected options may advertise a default
-            # GTIN, part number or service status belonging to only one option.
-            product_facts = [
-                fact
-                for fact in product_facts
-                if fact["field"] not in {"gtin", "part_number", "registration", "activation"}
-            ]
+            # GTIN, part number, commercial package or service status belonging
+            # to only one option. Never certify those from a parent product.
+            option_fields = {
+                "gtin",
+                "part_number",
+                "registration",
+                "activation",
+                "package",
+                "package_signature",
+                "pack_count",
+            }
+            product_facts = [fact for fact in product_facts if fact["field"] not in option_fields]
+            for field in option_fields:
+                attributes.pop(field, None)
         for variant in variants:
             selected_facts = [*variant.get("_selected_identity", []), *product_facts]
             # An explicit offer is always its own scope. Page-wide retailer

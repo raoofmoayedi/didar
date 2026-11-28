@@ -7,6 +7,11 @@ from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Exists, OuterRef
 
+from catalog.comparison_identity import (
+    COMPARISON_CONTRACT,
+    canonical_attributes,
+    compatible_catalog_member,
+)
 from catalog.exact_identity import EXACT_CONTRACT
 from catalog.models import BaseProduct, ReviewTask, SourceVariant
 from matching.evidence import evidence_snapshot_for_variant, selected_scope_gaps
@@ -14,6 +19,7 @@ from matching.exact_catalog import (
     PUBLIC_ADAPTERS,
     _catalog_candidates,
     _source_proof,
+    _usable_canonical,
     exact_identity_for,
 )
 from matching.features import entity
@@ -66,14 +72,16 @@ def _group_preview(members):
     candidates = _catalog_candidates(first, identity)
     candidate_ids = [product.pk for product in candidates]
     if len(candidates) > 1 or any(
-        product.identity_key != identity.key
-        or product.attributes.get("identity_contract") != EXACT_CONTRACT
-        for product in candidates
+        not _usable_canonical(product, first, identity) for product in candidates
     ):
         return "exact_canonical_reverification", candidate_ids
 
     existing = (
-        BaseProduct.objects.filter(identity_key=identity.key).select_related("category").first()
+        BaseProduct.objects.filter(
+            identity_key=candidates[0].identity_key if candidates else identity.key
+        )
+        .select_related("category")
+        .first()
     )
     if existing is None and candidates:
         return "exact_canonical_reverification", candidate_ids
@@ -86,12 +94,8 @@ def _group_preview(members):
                 "category", "page__source__store"
             )
         )
-        if (
-            not existing.is_active
-            or existing.is_demo
-            or existing.attributes.get("identity_contract") != EXACT_CONTRACT
-            or exact_identity_for(existing).key != identity.key
-            or any(exact_identity_for(row).key != identity.key for row in existing_members)
+        if not _usable_canonical(existing, first, identity) or any(
+            not compatible_catalog_member(existing, row) for row in existing_members
         ):
             return "exact_canonical_conflict", [existing.pk]
         product = existing
@@ -102,11 +106,7 @@ def _group_preview(members):
             title=first.title[:255],
             brand=identity.brand,
             model=identity.model,
-            attributes={
-                key: value
-                for key, value in identity.attributes.items()
-                if key not in {"source_identity", "color", "warranty", "condition", "shipping"}
-            },
+            attributes=canonical_attributes(identity, [row[1] for row in members]),
             identity_key=identity.key,
         )
 
@@ -115,7 +115,7 @@ def _group_preview(members):
             _validate_pair(variant, product, cluster=False)
         _validate_cluster([product, *existing_members, *(variant for variant, _, _ in members)])
     except (TypeError, ValueError, ValidationError):
-        return "exact_pair_validation_failed", [existing.pk] if existing else []
+        return "exact_canonical_conflict", [existing.pk] if existing else []
     return (
         "would_attach" if existing else "would_create",
         [existing.pk] if existing else [],
@@ -157,7 +157,7 @@ class Command(BaseCommand):
         by_category = defaultdict(_coverage_counts)
         by_source = defaultdict(_coverage_counts)
         missing, results = Counter(), defaultdict(set)
-        evidence_gaps, preview_outcomes = Counter(), Counter()
+        evidence_gaps, preview_outcomes, package_bases = Counter(), Counter(), Counter()
         pending_groups = defaultdict(list)
         mismatched_examples = []
         blocker_examples = []
@@ -170,6 +170,7 @@ class Command(BaseCommand):
             for row in coverage:
                 row["scanned"] += 1
             identity = exact_identity_for(variant)
+            package_bases[identity.package_basis or "unknown"] += 1
             proof = None
             if identity.eligible:
                 for row in coverage:
@@ -189,13 +190,10 @@ class Command(BaseCommand):
             if variant.product_id:
                 for row in coverage:
                     row["already_linked"] += 1
-                canonical = exact_identity_for(variant.product)
                 if (
-                    not identity.eligible
-                    or not proof
+                    not proof
                     or variant.product.attributes.get("identity_contract") != EXACT_CONTRACT
-                    or identity.key != canonical.key
-                    or canonical.key != variant.product.identity_key
+                    or not compatible_catalog_member(variant.product, variant)
                 ):
                     for row in coverage:
                         row["linked_requiring_review"] += 1
@@ -256,6 +254,8 @@ class Command(BaseCommand):
             )
         )
         data = {
+            "comparison_policy": COMPARISON_CONTRACT,
+            "package_evidence_basis": dict(package_bases),
             "total_current": total,
             **dict(counts),
             "scope": {

@@ -27,7 +27,7 @@ try {
         $env:LLM_MODEL = 'qwen3:4b'
         $env:LLM_RESPONSE_FORMAT = 'json_schema'
         $env:LLM_LOCAL_TIMEOUT = '180'
-        $env:LLM_ANALYZE_ALL_PRODUCTS = '0'
+        Write-Host 'Local LLM is available only for explicitly invoked diagnostics; matching is model-free.'
     }
     $pythonPath = Join-Path $projectRoot '.venv\Scripts\python.exe'
     if (-not (Test-Path -LiteralPath $pythonPath)) {
@@ -77,7 +77,7 @@ try {
             }
             else {
                 Write-Warning "Matcher status: $($matcherStatus.status). $($matcherStatus.message)"
-                Write-Warning 'Continuing with identity rules, human review, and optional configured LLM adjudication.'
+                Write-Warning 'Continuing with deterministic identity rules and human review.'
             }
         }
     }

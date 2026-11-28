@@ -59,6 +59,8 @@ def public_observed_offers(*, now=None, include_unpriced=False):
 
 
 def _compatible_lineage(variant, product, category_slug):
+    from catalog.comparison_identity import comparison_conflicts, is_comparison_catalog
+
     if variant.category_id != product.category_id:
         return False
     try:
@@ -68,7 +70,8 @@ def _compatible_lineage(variant, product, category_slug):
             return False
         left = authenticity_attributes(left, variant.title, variant.model, variant.page.title)
         right = authenticity_attributes(right, product.title, product.model)
-        if identity_conflicts(category_slug, left, right):
+        conflicts = comparison_conflicts if is_comparison_catalog(product) else identity_conflicts
+        if conflicts(category_slug, left, right):
             return False
         for field, normalize in (("brand", normalize_brand), ("model", normalize_text)):
             current = normalize(getattr(variant, field))
@@ -112,15 +115,16 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
             pk__in={product.category_id for product in visible.values()}
         ).values_list("pk", "slug")
     )
-    from catalog.exact_identity import strict_identity
+    from catalog.comparison_identity import catalog_identity, compatible_catalog_member
+    from catalog.services.pricing import _exact_member_ids
 
-    exact_keys = {
-        pk: strict_identity(
-            category_slugs[product.category_id], product.brand, product.model, product.attributes
-        ).key
+    exact_products = {
+        pk: product
         for pk, product in visible.items()
         if product.attributes.get("identity_contract") == "exact-v2"
     }
+    exact_identities = {pk: catalog_identity(product) for pk, product in exact_products.items()}
+    confirmed_members = set(_exact_member_ids(exact_products, current_only=True))
     prior_assignment = SourceVariant.objects.filter(
         page_id=OuterRef("variant__page_id"),
         external_id=OuterRef("variant__external_id"),
@@ -168,14 +172,13 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
         scope = exact_registration(product)
         if scope and offer.registration != scope:
             continue
-        if product_id in exact_keys:
-            source_key = strict_identity(
-                category_slug, variant.brand, variant.model, variant.attributes
-            ).key
+        if product_id in exact_products:
             if (
-                source_key is None
-                or source_key != product.identity_key
-                or exact_keys[product_id] != source_key
+                confirmed
+                and variant.pk not in confirmed_members
+                or not compatible_catalog_member(
+                    product, variant, canonical=exact_identities[product_id]
+                )
             ):
                 continue
             if category_slug == "clothing" and not color_matches(
