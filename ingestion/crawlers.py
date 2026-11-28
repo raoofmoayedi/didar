@@ -448,6 +448,10 @@ class JSONLDCrawler(BaseStoreCrawler):
                 value = value.get("url") or value.get("@id")
             return identifier(value)
 
+        def brand_value(node):
+            brands = _list(node.get("brand"))
+            return text_value(brands[0]) if len(brands) == 1 else ""
+
         def own_image(node):
             image = deref(next(iter(_list(node.get("image"))), ""))
             if isinstance(image, dict):
@@ -576,7 +580,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                 "category": defaults.get("category")
                 or text_value(node.get("category"))
                 or parent.get("category", ""),
-                "brand": text_value(node.get("brand")) or parent.get("brand", ""),
+                "brand": brand_value(node) or parent.get("brand", ""),
                 "model": explicit_model or mpn or parent.get("model", ""),
                 "_model_evidence": model_evidence,
                 "attributes": attrs,
@@ -818,7 +822,7 @@ class JSONLDCrawler(BaseStoreCrawler):
                                     else schema_description(child.get("description"))
                                 ) + html_text
                         entity = selected_entity(
-                            text_value(child.get("brand")),
+                            brand_value(child),
                             text_value(child.get("model")),
                             text_value(child.get("name")),
                             product_rows,

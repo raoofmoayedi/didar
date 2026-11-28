@@ -92,6 +92,13 @@ def test_breadcrumb_labels_do_not_conflict_with_product_page_url():
     assert all_variants(records)[0]["price"] == 10_000_000
 
 
+def test_product_brand_accepts_a_single_schema_brand_in_an_array():
+    records, errors = parse(sku("one", brand=[{"@type": "Brand", "name": "NOVA"}]))
+    assert not errors
+    assert records[0]["brand"] == "NOVA"
+    assert all_variants(records)[0]["brand"] == "NOVA"
+
+
 def test_nested_group_and_reference_nodes_preserve_all_child_identities():
     data = {
         "@graph": [
