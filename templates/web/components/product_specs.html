@@ -1,0 +1,22 @@
+{% load market %}
+<details class="spec-disclosure{% if panel %} panel section-panel{% endif %}">
+  <summary>{{ heading|default:'مشخصات فنی' }}</summary>
+  <div class="spec-disclosure-content"{% if anchor %} id="{{ anchor }}"{% endif %}>
+    {% if brand or model or specs %}
+      {% if source_specs %}<h3>مشخصات ثبت‌شده در دیدار</h3>{% endif %}
+      <dl class="spec-list">
+        {% if brand %}<div><dt>برند</dt><dd dir="auto">{{ brand }}</dd></div>{% endif %}
+        {% if model %}<div><dt>مدل</dt><dd dir="auto">{{ model }}</dd></div>{% endif %}
+        {% for label,value in specs %}<div><dt>{{ label }}</dt><dd dir="auto">{{ value|spec_value }}</dd></div>{% endfor %}
+      </dl>
+    {% endif %}
+    {% if source_specs %}
+      <h3>مشخصات اعلام‌شده در صفحهٔ فروشگاه</h3>
+      <dl class="spec-list">
+        {% for label,value in source_specs %}<div><dt>{{ label }}</dt><dd dir="auto">{{ value }}</dd></div>{% endfor %}
+      </dl>
+    {% elif not brand and not model and not specs %}
+      <p class="muted">مشخصات فنی اعلام نشده است.</p>
+    {% endif %}
+  </div>
+</details>

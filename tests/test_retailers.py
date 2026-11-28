@@ -119,6 +119,35 @@ def parsed(adapter, **kwargs):
 
 
 @pytest.mark.parametrize(
+    "retailer_model, title_model, conflict",
+    [
+        ("iPhone 17 Pro ZAA Active Registered", "iPhone 17 Pro ZA/A", False),
+        ("iPhone 17 Pro Not Active Part Number ZAA", "iPhone 17 Pro ZAA", False),
+        ("iPhone 17 Pro ZA/A - Not Active", "iPhone 17 Pro ZA/A", False),
+        ("iPhone 17 Pro ZA/A", "iPhone 17 Pro Max ZA/A", True),
+        ("iPhone 17 Pro ZA/A", "iPhone 17 Pro CH/A", True),
+    ],
+)
+def test_iphone_retailer_model_keeps_region_and_edition(retailer_model, title_model, conflict):
+    source = SimpleNamespace(adapter="technolife", base_url="https://www.technolife.com", config={})
+    record = TechnolifeCrawler(source).record(
+        url="https://www.technolife.com/product-1/",
+        external_id="product-1",
+        title=f"گوشی اپل {title_model} ظرفیت 256 گیگابایت رم 12 گیگابایت",
+        brand="Apple",
+        model=retailer_model,
+        category="phone",
+        properties=[],
+        image="",
+        variants=[{"external_id": "offer-1"}],
+        evidence={"model": retailer_model},
+    )
+    assert record["model"] == "iphone 17 pro zaa"
+    assert ("model" in record["attributes"].get("identity_conflicts", [])) is conflict
+    assert ("_selected_entity" in record["variants"][0]) is not conflict
+
+
+@pytest.mark.parametrize(
     "markup,expected,selection",
     [
         (

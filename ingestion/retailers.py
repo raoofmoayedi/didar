@@ -245,6 +245,16 @@ def canonical_model(raw, brand, category):
     # technical model identifier. Never strip unlabeled manufacturer editions.
     if category != "clothing":
         value = strip_labeled_color_suffix(value)
+    if category == "phone" and brand == "apple" and re.match(r"iphone \d", value):
+        # Apple listings sometimes place sale terms and a regional suffix in
+        # the retailer's model field. Keep the suffix and device edition.
+        value = re.sub(
+            r"\s+(?:[-–]\s*)?(?:(?:not[ -]+)?(?:active|registered)|unregistered|"
+            r"part\s+number)(?!\w)(?:\s*[:：])?",
+            " ",
+            value,
+        )
+        value = re.sub(r"(?<=\s)([a-z]{1,2})\s*/\s*a(?!\w)", r"\1a", value)
     if category != "phone":
         value = re.sub(
             r"\b(?:(?:true )?(?:wireless |bluetooth )?earbuds?|headphones?|earphones?|smart ?watch|laptop|tablet|monitor|television)\s*$",

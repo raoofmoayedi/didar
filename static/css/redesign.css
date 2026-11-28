@@ -158,3 +158,12 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
   .variant-option { padding: 8px 10px; }
   .clothing-option-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); }
 }
+
+.spec-disclosure{align-self:start;min-width:0}
+.spec-disclosure>summary{display:flex;align-items:center;justify-content:space-between;gap:14px;list-style:none;cursor:pointer;color:var(--ink);font-weight:700;min-height:44px}
+.spec-disclosure>summary::-webkit-details-marker{display:none}
+.spec-disclosure>summary::after{content:"";width:8px;height:8px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(45deg);margin-inline-end:5px;flex:none}
+.spec-disclosure[open]>summary::after{transform:rotate(225deg)}
+.spec-disclosure-content{padding-top:10px;border-top:1px solid var(--line)}
+.spec-disclosure-content h3:not(:first-child){margin-top:20px}
+.spec-disclosure-content .spec-list dd{overflow-wrap:anywhere}

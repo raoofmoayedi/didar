@@ -21,11 +21,12 @@
       <div><dt>رجیستری</dt><dd>{{ offer.registration|display }}</dd></div>
       <div><dt>آخرین مشاهده</dt><dd>{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</dd></div>
     </dl></div>
-    <div><h2>مشخصات ثبت‌شده از فروشگاه</h2><dl class="spec-list">{% for label,value in specs %}<div><dt>{{ label }}</dt><dd dir="auto">{{ value|spec_value }}</dd></div>{% empty %}<div><dt>مشخصات فنی</dt><dd>اعلام نشده</dd></div>{% endfor %}</dl>
-      {% if source_url %}<p class="help-text">نشانی منبع ثبت‌شده</p><p class="source-url" dir="ltr"><a href="{{ source_url }}" target="_blank" rel="noopener noreferrer">{{ source_url }}</a></p>{% endif %}
+    <div>
+      {% include 'web/components/product_specs.html' with specs=specs source_specs=source_specs only %}
+      {% if source_url %}<p class="help-text"><a href="{{ source_url }}" target="_blank" rel="noopener noreferrer">لینک اصلی محصول ↗</a></p>{% endif %}
     </div>
   </div>
-  {% if clothing_group_url %}<div class="inline-actions"><a class="button secondary" href="{{ clothing_group_url }}">همهٔ سایزها و رنگ‌ها</a></div>{% endif %}{% if source_specs %}<section class="source-specs"><h2>مشخصات اعلام‌شده در صفحهٔ فروشگاه</h2><dl class="spec-list">{% for label,value in source_specs %}<div><dt>{{ label }}</dt><dd dir="auto">{{ value }}</dd></div>{% endfor %}</dl></section>{% endif %}
+  {% if clothing_group_url %}<div class="inline-actions"><a class="button secondary" href="{{ clothing_group_url }}">همهٔ سایزها و رنگ‌ها</a></div>{% endif %}
   <div class="inline-actions" style="margin-top:24px">{% if product %}<a class="button secondary" href="{% url 'product' product.pk %}">مقایسه با دیگر فروشگاه‌ها</a>{% endif %}<a class="button secondary" href="{% url 'store' offer.seller.slug %}">صفحهٔ فروشگاه</a>{% if source_url %}<form method="post" action="{% url 'visit_offer' offer.pk %}">{% csrf_token %}<button class="button" type="submit">رفتن به فروشگاه ↗</button></form>{% endif %}</div>
 </section>
 {% endblock %}

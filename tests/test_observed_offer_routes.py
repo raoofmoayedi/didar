@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import pytest
+from bs4 import BeautifulSoup
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -119,7 +120,12 @@ def test_offer_shows_original_store_specifications(client, pending_offer):
     response = client.get(reverse("offer", args=[pending_offer.pk]))
     assert response.status_code == 200
     assert response.context["source_specs"] == [("نوع باتری", "لیتیوم-یون")]
-    assert "نوع باتری" in response.content.decode()
+    disclosure = BeautifulSoup(response.content, "html.parser").select_one(
+        "details.spec-disclosure"
+    )
+    assert disclosure is not None and not disclosure.has_attr("open")
+    assert disclosure.summary.get_text(strip=True) == "مشخصات فنی"
+    assert "نوع باتری" in disclosure.get_text()
 
 
 @pytest.mark.parametrize(
