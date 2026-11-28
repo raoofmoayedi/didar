@@ -50,10 +50,26 @@ _PACKAGE_UNKNOWN = UNKNOWN | {
     "طبق تصویر",
     "مطابق تصویر",
     "not specified",
+    "standard",
+    "standard package",
+    "standard retail package",
+    "full set",
+    "complete set",
+    "bundle",
+    "kit",
+    "استاندارد",
+    "بسته استاندارد",
+    "بسته بندی استاندارد",
+    "محتویات استاندارد",
+    "کامل",
+    "پک کامل",
+    "تمام اقلام",
+    "تمام محتویات جعبه",
 }
 _PACKAGE_CONDITIONAL = re.compile(
     r"(?<!\w)(?:یا|بسته به|در صورت|در صورتی|ممکن است|قابل انتخاب|"
-    r"بنا به موجودی|اختیاری|or|optional|depending on|may|choose|varies)(?!\w)"
+    r"بنا به موجودی|اختیاری|(?:طبق|مطابق) (?:عکس|تصویر|توضیحات)|"
+    r"or|optional|depending on|may|choose|varies|as shown|see (?:photo|image|description))(?!\w)"
 )
 _PACKAGE_TYPES = {
     "standard",
@@ -228,10 +244,17 @@ def comparison_identity(category, brand, model, attributes):
                 missing.append("lens")
             if declared.startswith("mesh ") and attrs.get("pack_count") != int(declared.split()[1]):
                 errors.append("conflicting_package_quantity")
-    elif signature:
+    elif signature and (
+        category != "camera" or attrs.get("lens") or not normalize_gtin(attrs.get("gtin"))
+    ):
         # Explicit declared contents can distinguish commercial packages even
         # when the merchant never calls one a "standard" box.
         basis = "contents"
+        if category == "camera" and not attrs.get("lens"):
+            # A generic list containing a body or lens is not an exact optical
+            # configuration. Body-only declarations or selected retail-unit
+            # GTINs can establish this separately.
+            missing.append("lens")
     elif normalize_gtin(attrs.get("gtin")):
         # A selected, valid retail-unit identifier is an alternative, not a
         # claim that the unit is standard or includes an unspecified accessory.

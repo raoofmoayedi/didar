@@ -28,7 +28,17 @@ def test_package_signatures_preserve_quantity_punctuation_and_unknowns():
     assert normalize_package_signature("adapter A/B") != normalize_package_signature(
         "adapter A / B"
     )
-    for ambiguous in ("", "طبق تصویر", "cable or adapter", "کابل یا آداپتور", "adapter (20W"):
+    for ambiguous in (
+        "",
+        "طبق تصویر",
+        "cable or adapter",
+        "کابل یا آداپتور",
+        "adapter (20W",
+        "standard",
+        "بسته استاندارد",
+        "full set",
+        "کابل، مطابق تصویر محصول",
+    ):
         assert normalize_package_signature(ambiguous) == ""
 
 
@@ -43,6 +53,20 @@ def test_unknown_package_is_not_default_standard_and_valid_gtin_is_an_alternativ
     assert not strict_identity("phone", "example", "x", phone(gtin="4006381333931")).eligible
     ambiguous = comparison_identity("phone", "example", "x", phone(package="probably standard"))
     assert not ambiguous.eligible
+
+
+def test_camera_contents_without_exact_lens_or_selected_unit_identifier_are_incomplete():
+    bare_list = {"package_signature": "camera body, lens"}
+    incomplete = comparison_identity("camera", "example", "x", bare_list)
+    assert not incomplete.eligible and "lens" in incomplete.missing
+    with_lens = comparison_identity("camera", "example", "x", {**bare_list, "lens": "18-55 mm"})
+    assert with_lens.eligible and with_lens.package_basis == "contents"
+    selected_unit = comparison_identity(
+        "camera", "example", "x", {**bare_list, "gtin": "4006381333931"}
+    )
+    assert selected_unit.eligible and selected_unit.package_basis == "gtin"
+    body = comparison_identity("camera", "example", "x", {"package": "body"})
+    assert body.eligible
 
 
 @pytest.mark.parametrize(
