@@ -456,6 +456,8 @@ def product_detail(request, pk):
     observed_headline = observed_summary.get("preferred_offer") if headline_offer is None else None
     shown_ids = {offer.pk for offer in offers} | {offer.pk for offer in other_registration_offers}
     observed_offers = [offer for offer in quotes if offer.pk not in shown_ids]
+    visible_offers = [*offers, *other_registration_offers, *observed_offers]
+    visible_sellers = {(offer.seller_id, offer.display_seller) for offer in visible_offers}
     headline_offer = headline_offer or observed_headline
     attach_product_color_display(
         product, quotes, requested_color=filters.get("color", ""), priced_offer=headline_offer
@@ -510,7 +512,8 @@ def product_detail(request, pk):
             "price_source": offer_source(headline_offer) if headline_offer else None,
             "registration_unconfirmed": registration_unconfirmed,
             "observed_headline": observed_headline,
-            "observed_summary": observed_summary,
+            "visible_seller_count": len(visible_sellers),
+            "visible_site_count": len({site_id for site_id, _ in visible_sellers}),
             "observed_offers": observed_offers,
             "offers": offers,
             "other_registration_offers": other_registration_offers,
