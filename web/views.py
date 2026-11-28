@@ -33,7 +33,7 @@ from catalog.models import (
     SourceVariant,
     Store,
 )
-from catalog.profiles import CLOTHING_ATTRIBUTES, PROFILES, normalize_brand
+from catalog.profiles import CLOTHING_ATTRIBUTES, PROFILES, UNKNOWN
 from catalog.services.clothing_groups import (
     ClothingGroup,
     build_clothing_group,
@@ -63,6 +63,7 @@ from catalog.services.pricing import (
     requires_registration,
 )
 from catalog.services.search import parse_query, record_interaction, search_products
+from catalog.services.search_aliases import normalize_search_brand
 from catalog.services.variant_navigation import family_variants, source_variant_options
 from catalog.services.visibility import compatible_authenticity, live_data, live_offers
 from ingestion.monitoring import crawl_health
@@ -308,31 +309,25 @@ def search(request, category_slug=None):
         slug=category_slug or request.GET.get("category", "")
     ).first()
     brands = BaseProduct.objects.filter(live_data(), is_active=True)
+    source_brands = public_observed_offers(unlinked_only=True)
     if current_category:
         brands = brands.filter(category=current_category)
-    brands = list(brands.order_by("brand").values_list("brand", flat=True).distinct())
-    if current_category and current_category.slug == "clothing":
-        source_brands = (
-            public_observed_offers()
-            .filter(variant__category=current_category, variant__product__isnull=True)
-            .order_by()
-            .values_list("variant__brand", flat=True)
-            .distinct()
-        )
-        brands = sorted(set(brands) | set(source_brands))
-    brand_options = [brand for brand in brands if brand.strip()]
+        source_brands = source_brands.filter(variant__category=current_category)
+    brand_names = set(brands.order_by().values_list("brand", flat=True).distinct())
+    brand_names.update(source_brands.order_by().values_list("variant__brand", flat=True).distinct())
+    brand_labels = {}
+    for brand in sorted(brand_names, key=lambda name: (name.casefold(), name)):
+        key = normalize_search_brand(brand)
+        if key not in UNKNOWN and key != "other":
+            brand_labels.setdefault(key, brand.strip())
+    brands = list(brand_labels.values())
     selected_brand = (form["brand"].value() or "").strip()
-    selected_brand = next(
-        (
-            brand
-            for brand in brand_options
-            if normalize_brand(brand) == normalize_brand(selected_brand)
-        ),
-        selected_brand,
-    )
+    selected_key = normalize_search_brand(selected_brand)
+    selected_brand = brand_labels.get(selected_key, selected_brand)
     # Preserve filters from bookmarked URLs, even when a brand leaves the catalog.
-    if selected_brand and selected_brand not in brand_options:
-        brand_options.insert(0, selected_brand)
+    brand_options = brands
+    if selected_brand and selected_key not in brand_labels:
+        brand_options = [selected_brand, *brands]
     technical_names = {"ram_gb", "storage_gb", "screen_inches", "connectivity", "edition"}
     if current_category:
         technical_names &= set(PROFILES.get(current_category.slug, {}).get("identity", []))

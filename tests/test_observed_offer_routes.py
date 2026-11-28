@@ -111,6 +111,38 @@ def test_pending_offer_is_visible_on_home_and_category_pages(client, pending_off
     assert pending_offer.variant.status == "review"
 
 
+def test_brand_filter_uses_public_store_listings_in_each_category(client, pending_offer):
+    phone = pending_offer.variant.category
+    laptop = Category.objects.create(slug="laptop", name="لپ‌تاپ")
+    for category, brand in ((phone, "سامسونگ"), (phone, "Xiaomi"), (phone, "other"), (laptop, "ASUS")):
+        variant = SourceVariant.objects.create(
+            page=pending_offer.variant.page,
+            external_id=brand,
+            category=category,
+            title=brand,
+            brand=brand,
+            identity_hash=brand,
+        )
+        Offer.objects.create(variant=variant, seller=pending_offer.seller, price_toman=1_000)
+
+    for route, params, expected_brands in (
+        (reverse("category", args=["phone"]), {}, ["", "Samsung", "Xiaomi"]),
+        (reverse("search"), {"category": "laptop"}, ["", "ASUS"]),
+        (reverse("search"), {}, ["", "ASUS", "Samsung", "Xiaomi"]),
+    ):
+        response = client.get(route, params)
+        assert response.status_code == 200
+        options = BeautifulSoup(response.content, "html.parser").select('input[name="brand"]')
+        assert [option["value"] for option in options] == expected_brands
+
+    response = client.get(reverse("category", args=["phone"]), {"brand": "سامسونگ"})
+    assert {offer.variant.brand for offer in response.context["source_offer_page"]} == {
+        "Samsung",
+        "سامسونگ",
+    }
+    assert response.context["selected_brand"] == "Samsung"
+
+
 def test_offer_shows_original_store_specifications(client, pending_offer):
     snapshot = PageSnapshot.objects.create(
         page=pending_offer.variant.page,
