@@ -2,7 +2,9 @@ from celery import shared_task
 
 
 @shared_task
-def match_pending_variants(limit=100, use_llm=True, variant_ids=None, include_reviewed=False):
+def match_pending_variants(
+    limit=100, use_llm=True, variant_ids=None, include_reviewed=False, after_id=None
+):
     from django.core.exceptions import ValidationError
 
     from catalog.models import SourceVariant
@@ -17,17 +19,30 @@ def match_pending_variants(limit=100, use_llm=True, variant_ids=None, include_re
     ).exclude(reviews__status="deferred")
     if variant_ids is not None:
         queryset = queryset.filter(pk__in=variant_ids)
+    if after_id is not None:
+        queryset = queryset.filter(pk__gt=max(0, int(after_id)))
     ids = list(queryset.order_by("pk").values_list("pk", flat=True)[: max(0, int(limit))])
+    last_id = max(0, int(after_id or 0))
+    retry_after_id = None
     for pk in ids:
         try:
             result = match_variant(SourceVariant.objects.get(pk=pk), use_llm=use_llm)
             evidence = getattr(result, "evidence", {})
             if _rate_limited(evidence):
+                if retry_after_id is None:
+                    retry_after_id = last_id
                 use_llm = False  # Finish deterministic matching without repeated provider calls.
             count += 1
         except ValidationError:
             continue  # A concurrent revision or staff decision won the race.
-    return {"processed": count, "selected": len(ids)}
+        finally:
+            last_id = pk
+    report = {"processed": count, "selected": len(ids)}
+    if after_id is not None:
+        report["last_variant_id"] = last_id
+        if retry_after_id is not None:
+            report["llm_retry_after_id"] = retry_after_id
+    return report
 
 
 def _rate_limited(evidence):
@@ -105,7 +120,7 @@ def analyze_current_catalog(limit=0, after_id=0, category="", source_key=""):
                     and variant.status in {"unmatched", "review"}
                     and not variant.reviews.filter(status="deferred").exists()
                 ):
-                    result = match_variant(variant, use_llm=True)
+                    result = match_variant(variant, use_llm=True, full_llm_analysis=True)
                     evidence = getattr(result, "evidence", {})
                 if _rate_limited(evidence):
                     report["status"] = "llm_rate_limited"

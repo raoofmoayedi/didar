@@ -2,15 +2,16 @@
 
 import json
 from copy import deepcopy
+from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
+from django.utils import timezone
 
 from catalog.models import AIResult, BaseProduct, Category, Source, SourceVariant, Store
 from ingestion.approved_identity_mapping import normalize_source_label
 from ingestion.services import ingest_record
 from matching.llm import AdjudicationUnavailable, suggest_identity_label_mappings
-from matching.llm_evidence import extraction_payload
 from matching.llm_label_mapping import label_mapping_payload, validate_mappings
 from matching.services import match_variant
 
@@ -120,6 +121,47 @@ def test_semantic_mapping_is_cached_review_only(source, record, free_configurati
     assert not BaseProduct.objects.exists()
 
 
+def test_mapping_cache_reuses_price_only_change_but_requires_new_raw_quote(
+    source, record, free_configuration, monkeypatch
+):
+    observed_at = timezone.now() - timedelta(minutes=3)
+    variant = ingest_record(source, record, observed_at=observed_at)[0]
+    _, permitted, _ = label_mapping_payload(variant, ["registration"])
+    post = Mock(return_value=mock_response({"mappings": list(permitted.values())}))
+    monkeypatch.setattr("matching.llm.requests.post", post)
+    initial, key = suggest_identity_label_mappings(variant, ["registration"])
+    assert key is not None and post.call_count == 1
+
+    record["variants"][0]["price"] = 20
+    repriced = ingest_record(source, record, observed_at=observed_at + timedelta(minutes=1))[0]
+    assert (repriced.pk, repriced.revision, repriced.identity_hash) == (
+        variant.pk,
+        variant.revision,
+        variant.identity_hash,
+    )
+    cached, cached_key = suggest_identity_label_mappings(repriced, ["registration"])
+    assert cached_key == key and post.call_count == 1
+    assert cached["mappings"] == initial["mappings"]
+    assert cached["source"]["content_hash"] != initial["source"]["content_hash"]
+    assert AIResult.objects.filter(status="valid").count() == 1
+
+    record["variants"][0]["_selected_properties"][0]["value"] = "Registered"
+    corrected = ingest_record(source, record, observed_at=observed_at + timedelta(minutes=2))[0]
+    assert (corrected.pk, corrected.revision, corrected.identity_hash) == (
+        variant.pk,
+        variant.revision,
+        variant.identity_hash,
+    )
+    _, corrected_mappings, _ = label_mapping_payload(corrected, ["registration"])
+    post.return_value = mock_response({"mappings": list(corrected_mappings.values())})
+    refreshed, refreshed_key = suggest_identity_label_mappings(corrected, ["registration"])
+    assert refreshed["mappings"][0]["quote"] == "Registered"
+    assert refreshed["mappings"][0]["value"] == initial["mappings"][0]["value"]
+    assert refreshed["source"]["content_hash"] != cached["source"]["content_hash"]
+    assert refreshed_key != key and post.call_count == 2
+    assert AIResult.objects.filter(status="valid").count() == 2
+
+
 @pytest.mark.parametrize(
     "changed",
     [
@@ -193,21 +235,15 @@ def test_matching_saves_mapping_suggestion_in_review(
 ):
     variant = ingest_record(source, record)[0]
     _, permitted, _ = label_mapping_payload(variant, ["registration"])
-    _, full_evidence, _ = extraction_payload(variant, include_existing=True)
-    post = Mock(
-        side_effect=[
-            mock_response({"claims": list(full_evidence.values())}),
-            mock_response({"mappings": list(permitted.values())}),
-        ]
-    )
+    post = Mock(return_value=mock_response({"mappings": list(permitted.values())}))
     monkeypatch.setattr("matching.llm.requests.post", post)
     review = match_variant(variant)
     assert review.reason == "exact_identity_incomplete"
     evidence = review.evidence["llm_label_mappings"]
     assert evidence["mappings"] == list(permitted.values())
     assert evidence["source"]["variant_id"] == variant.pk
-    assert post.call_count == 2
-    assert review.evidence["llm_extraction_status"] == "llm_complete"
+    assert post.call_count == 1
+    assert review.evidence["llm_extraction_status"] == "llm_no_verifiable_claims"
     assert not BaseProduct.objects.exists()
     variant.refresh_from_db()
     assert "registration" not in variant.attributes
@@ -217,13 +253,7 @@ def test_mapping_refuses_paid_provider_and_rate_limit_is_review_only(
     source, record, free_configuration, monkeypatch
 ):
     variant = ingest_record(source, record)[0]
-    _, full_evidence, _ = extraction_payload(variant, include_existing=True)
-    post = Mock(
-        side_effect=[
-            mock_response({"claims": list(full_evidence.values())}),
-            mock_response({}, status=429),
-        ]
-    )
+    post = Mock(return_value=mock_response({}, status=429))
     monkeypatch.setattr("matching.llm.requests.post", post)
     free_configuration.LLM_BASE_URL = "https://api.openai.com/v1"
     with pytest.raises(AdjudicationUnavailable, match="llm_free_provider_required"):
@@ -234,4 +264,4 @@ def test_mapping_refuses_paid_provider_and_rate_limit_is_review_only(
     assert review.reason == "exact_identity_incomplete"
     assert review.evidence["llm_label_mapping_status"] == "llm_rate_limited"
     assert review.evidence["llm_status"] == "llm_rate_limited"
-    assert post.call_count == 2
+    assert post.call_count == 1

@@ -2,9 +2,11 @@
 
 import json
 from copy import deepcopy
+from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
+from django.utils import timezone
 
 from catalog.models import AIResult, BaseProduct, Category, Source, Store
 from ingestion.identity_evidence import selected_claim
@@ -155,6 +157,53 @@ def test_no_explicit_package_means_no_api_call(source, record, free_configuratio
     monkeypatch.setattr("matching.llm.requests.post", post)
     proposal, key = extract_identity_evidence(variant, ["package"])
     assert proposal["fields"] == {} and key is None and not post.called
+
+
+@pytest.mark.parametrize("include_existing", [False, True])
+def test_extraction_cache_reuses_identity_across_price_changes_but_not_new_quotes(
+    source, record, free_configuration, monkeypatch, include_existing
+):
+    observed_at = timezone.now() - timedelta(minutes=3)
+    variant = ingest_record(source, record, observed_at=observed_at)[0]
+    _, permitted, _ = extraction_payload(variant, include_existing=include_existing)
+    post = Mock(return_value=response({"claims": list(permitted.values())}))
+    monkeypatch.setattr("matching.llm.requests.post", post)
+    initial, key = extract_identity_evidence(variant, include_existing=include_existing)
+    assert key is not None and post.call_count == 1
+
+    record["variants"][0]["price"] = 20
+    repriced = ingest_record(source, record, observed_at=observed_at + timedelta(minutes=1))[0]
+    assert (repriced.pk, repriced.revision, repriced.identity_hash) == (
+        variant.pk,
+        variant.revision,
+        variant.identity_hash,
+    )
+    cached, cached_key = extract_identity_evidence(repriced, include_existing=include_existing)
+    assert cached_key == key and post.call_count == 1
+    assert cached["fields"] == initial["fields"]
+    assert cached["evidence"] == initial["evidence"]
+    assert cached["source"]["content_hash"] != initial["source"]["content_hash"]
+    assert AIResult.objects.filter(status="valid").count() == 1
+
+    # Use a new raw spelling of the same capacity without changing normalized identity.
+    storage_label = next(iter(record["attributes"]))
+    record["attributes"][storage_label] = "256 GB"
+    corrected = ingest_record(source, record, observed_at=observed_at + timedelta(minutes=2))[0]
+    assert (corrected.pk, corrected.revision, corrected.identity_hash) == (
+        variant.pk,
+        variant.revision,
+        variant.identity_hash,
+    )
+    _, corrected_claims, _ = extraction_payload(corrected, include_existing=include_existing)
+    post.return_value = response({"claims": list(corrected_claims.values())})
+    refreshed, refreshed_key = extract_identity_evidence(
+        corrected, include_existing=include_existing
+    )
+    assert refreshed["fields"] == initial["fields"]
+    assert refreshed["evidence"]["storage_gb"]["quote"] == "256 GB"
+    assert refreshed["source"]["content_hash"] != cached["source"]["content_hash"]
+    assert refreshed_key != key and post.call_count == 2
+    assert AIResult.objects.filter(status="valid").count() == 2
 
 
 def test_multi_variant_page_never_uses_sibling_or_unscoped_properties(

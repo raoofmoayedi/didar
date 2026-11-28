@@ -64,10 +64,11 @@ def test_full_catalog_analysis_includes_matched_and_deferred_skus(variants, sett
     settings.LLM_API_KEY = "test-only"
     settings.LLM_BASE_URL = "https://openrouter.ai/api/v1"
     settings.LLM_MODEL = "example/test:free"
+    settings.LLM_ANALYZE_ALL_PRODUCTS = False
     matches, analyses = [], []
 
-    def match(variant, *, use_llm):
-        assert use_llm
+    def match(variant, *, use_llm, full_llm_analysis):
+        assert use_llm and full_llm_analysis
         matches.append(variant.pk)
         return SimpleNamespace(
             evidence={

@@ -1,3 +1,5 @@
+from copy import deepcopy
+from datetime import timedelta
 from io import StringIO
 
 import pytest
@@ -5,8 +7,9 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.urls import reverse
+from django.utils import timezone
 
-from catalog.models import Category, Source, Store
+from catalog.models import Category, PageSnapshot, Source, Store
 from ingestion.approved_identity_mapping import approved_identity_claims, normalize_source_label
 from ingestion.services import ingest_record
 from matching.llm_label_mapping import label_mapping_payload, validate_mappings
@@ -87,6 +90,46 @@ def test_stale_or_unrecorded_mapping_cannot_change_source_config(proposal):
         )
     review.evidence["llm_label_mappings"]["source"]["content_hash"] = "stale"
     review.save(update_fields=["evidence"])
+    with pytest.raises(CommandError):
+        call_command(
+            "approve_identity_label_mapping",
+            review_id=review.pk,
+            label=mapping["label"],
+            field=mapping["field"],
+        )
+    source.refresh_from_db()
+    assert "identity_label_map" not in source.config
+
+
+def test_price_only_recrawl_does_not_invalidate_unchanged_mapping(proposal):
+    source, variant, review, row, mapping = proposal
+    original = review.evidence["llm_label_mappings"]["source"]
+    record = deepcopy(PageSnapshot.objects.get(pk=original["snapshot_id"]).raw_data)
+    record["variants"][0]["price"] = 200
+    updated = ingest_record(source, record, observed_at=timezone.now() + timedelta(seconds=1))[0]
+    assert updated.pk == variant.pk
+    assert updated.status == "review"
+    _, _, current = label_mapping_payload(updated, ["storage_gb"])
+    assert current["content_hash"] != original["content_hash"]
+    call_command(
+        "approve_identity_label_mapping",
+        review_id=review.pk,
+        label=mapping["label"],
+        field=mapping["field"],
+    )
+    source.refresh_from_db()
+    saved = source.config["identity_label_map"]["phone"][normalize_source_label(row["label"])]
+    assert saved["snapshot_hash"] == original["content_hash"]
+    assert saved["verified_snapshot_hash"] == current["content_hash"]
+
+
+def test_changed_selected_evidence_requires_new_mapping_review(proposal):
+    source, variant, review, _, mapping = proposal
+    original = review.evidence["llm_label_mappings"]["source"]
+    record = deepcopy(PageSnapshot.objects.get(pk=original["snapshot_id"]).raw_data)
+    record["variants"][0]["_selected_properties"][0]["value"] = "512 GB"
+    updated = ingest_record(source, record, observed_at=timezone.now() + timedelta(seconds=1))[0]
+    assert updated.pk == variant.pk and updated.status == "unmatched"
     with pytest.raises(CommandError):
         call_command(
             "approve_identity_label_mapping",

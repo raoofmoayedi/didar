@@ -230,6 +230,16 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
             response.close()
 
 
+def _identity_prompt_payload(payload):
+    # The snapshot hash includes price, stock and sibling variants. These
+    # cannot affect the model's interpretation of selected identity evidence.
+    # Keep the SKU revision, identity hash, exact paths, values and quotes in
+    # the request/cache key. Cached claims are always revalidated against the
+    # current permitted evidence; the caller returns the current snapshot
+    # context separately for approval and audit.
+    return {key: value for key, value in payload.items() if key != "snapshot_content_hash"}
+
+
 def adjudicate(variant, candidates):
     configuration = _configuration(
         free_only=variant is not None and not variant.page.source.store.is_demo
@@ -327,7 +337,7 @@ def extract_identity_evidence(variant, missing_fields=None, *, include_existing=
     }
     validated, cache_key = _complete_json(
         configuration,
-        payload,
+        _identity_prompt_payload(payload),
         system,
         FULL_EXTRACTION_PROMPT_VERSION if include_existing else EXTRACTION_PROMPT_VERSION,
         lambda result: validate_claims(
@@ -397,7 +407,7 @@ def suggest_identity_label_mappings(variant, missing_fields):
     }
     validated, cache_key = _complete_json(
         configuration,
-        payload,
+        _identity_prompt_payload(payload),
         system,
         LABEL_MAPPING_PROMPT_VERSION,
         lambda result: validate_mappings(result, permitted, variant),

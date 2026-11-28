@@ -259,7 +259,7 @@ def _automatic(variant, product, expected, *, method, score, evidence, version="
         )
 
 
-def match_variant(variant, *, use_llm=True):
+def match_variant(variant, *, use_llm=True, full_llm_analysis=False):
     variant = SourceVariant.objects.select_related("category", "page__source__store").get(
         pk=variant.pk
     )
@@ -296,7 +296,9 @@ def match_variant(variant, *, use_llm=True):
     if not variant.page.source.store.is_demo:
         from matching.exact_catalog import match_exact_live
 
-        return match_exact_live(variant, expected, use_llm=use_llm)
+        return match_exact_live(
+            variant, expected, use_llm=use_llm, full_llm_analysis=full_llm_analysis
+        )
     provenance = variant.attributes.get("source_identity", {})
     source = variant.page.source
     if (

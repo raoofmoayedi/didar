@@ -148,10 +148,15 @@ def _source_review_candidates(variant):
     return [item[1] for item in ranked[:8]]
 
 
-def _extract_live_identity(variant, evidence):
-    """Audit all explicit selected facts before any deterministic decision."""
+def _extract_live_identity(variant, identity, evidence, *, full=False):
+    """Ask only about missing facts unless an explicit full audit was requested."""
     try:
-        result, cache_key = extract_identity_evidence(variant, include_existing=True)
+        if full:
+            result, cache_key = extract_identity_evidence(variant, include_existing=True)
+        else:
+            result, cache_key = extract_identity_evidence(
+                variant, missing_fields=list(identity.missing)
+            )
         evidence["llm_extracted_evidence"] = result
         evidence["llm_extraction_status"] = (
             "llm_complete" if cache_key is not None else "llm_no_verifiable_claims"
@@ -216,7 +221,7 @@ def _model_suggestion(variant, identity, evidence, use_llm):
     return candidates[0]
 
 
-def match_exact_live(variant, expected, *, use_llm=True):
+def match_exact_live(variant, expected, *, use_llm=True, full_llm_analysis=False):
     from matching.services import _review
 
     identity = exact_identity_for(variant)
@@ -226,8 +231,11 @@ def match_exact_live(variant, expected, *, use_llm=True):
         "errors": list(identity.errors),
         "exact_key": identity.key,
     }
-    if use_llm:
-        _extract_live_identity(variant, evidence)
+    # Ordinary crawling does not audit already known facts. Complete exact
+    # identities take the deterministic route without any provider request.
+    # Full analysis remains available only to explicit catalog audit callers.
+    if use_llm and (full_llm_analysis or identity.missing):
+        _extract_live_identity(variant, identity, evidence, full=full_llm_analysis)
     if not identity.eligible:
         suggested = _model_suggestion(variant, identity, evidence, use_llm)
         return _review(

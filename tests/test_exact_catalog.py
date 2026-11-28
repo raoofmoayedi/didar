@@ -268,17 +268,40 @@ def test_llm_extracted_identity_is_review_evidence_only(make_variant, monkeypatc
         "fields": {"registration": "registered"},
         "evidence": {"registration": {"quote": "registered"}},
     }
-    monkeypatch.setattr(
-        "matching.exact_catalog.extract_identity_evidence", lambda *_, **__: (extraction, "fixture")
-    )
+    calls = []
+
+    def extract(current, missing_fields=None, *, include_existing=False):
+        calls.append((current.pk, set(missing_fields or []), include_existing))
+        return extraction, "fixture"
+
+    monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", extract)
     review = match_variant(variant)
+    assert calls == [(variant.pk, {"registration"}, False)]
     assert review.evidence["llm_extracted_evidence"] == extraction
     variant.refresh_from_db()
     assert "registration" not in variant.attributes
     assert variant.product_id is None and not BaseProduct.objects.exists()
 
 
-def test_complete_exact_match_still_runs_full_identity_audit(make_variant, monkeypatch):
+def test_complete_exact_match_uses_no_model_calls(make_variant, monkeypatch):
+    initiating = make_variant("left")
+    peer = make_variant("right")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Deterministic exact matching does not require a model call.")
+
+    for function in ("extract_identity_evidence", "suggest_identity_label_mappings", "adjudicate"):
+        monkeypatch.setattr(f"matching.exact_catalog.{function}", unexpected)
+    decision = match_variant(initiating)
+    assert isinstance(decision, MatchDecision)
+    peer.refresh_from_db()
+    assert peer.product_id == decision.product_id
+    later = make_variant("third")
+    assert match_variant(later).product_id == decision.product_id
+    assert BaseProduct.objects.count() == 1
+
+
+def test_complete_exact_match_can_explicitly_run_full_identity_audit(make_variant, monkeypatch):
     initiating = make_variant("left")
     peer = make_variant("right")
     calls = []
@@ -288,7 +311,7 @@ def test_complete_exact_match_still_runs_full_identity_audit(make_variant, monke
         return {"fields": {"storage_gb": 128}, "source": {"variant_id": variant.pk}}, "fixture"
 
     monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", audit)
-    decision = match_variant(initiating, use_llm=True)
+    decision = match_variant(initiating, use_llm=True, full_llm_analysis=True)
     assert isinstance(decision, MatchDecision)
     assert calls == [(initiating.pk, {"include_existing": True})]
     assert decision.evidence["llm_extraction_status"] == "llm_complete"
@@ -414,3 +437,37 @@ def test_rate_limit_finishes_batch_without_repeating_model_calls(make_variant, m
     assert len(calls) == 1
     assert ReviewTask.objects.filter(reason="exact_identity_incomplete").count() == 2
     assert not BaseProduct.objects.exists()
+
+
+def test_adaptive_backlog_can_resume_after_variant_id(make_variant):
+    first = make_variant("left", omit=("registration",))
+    second = make_variant("right", omit=("registration",))
+    match_variant(first, use_llm=False)
+    match_variant(second, use_llm=False)
+    report = match_pending_variants(
+        limit=1, use_llm=False, include_reviewed=True, after_id=first.pk
+    )
+    assert report == {"processed": 1, "selected": 1, "last_variant_id": second.pk}
+    assert match_pending_variants(
+        limit=1, use_llm=False, include_reviewed=True, after_id=second.pk
+    ) == {"processed": 0, "selected": 0, "last_variant_id": second.pk}
+
+
+def test_backlog_reports_cursor_before_rate_limit(make_variant, monkeypatch):
+    from matching.llm import AdjudicationUnavailable
+
+    first = make_variant("left", omit=("registration",))
+    second = make_variant("right", omit=("registration",))
+
+    def rate_limited(*args, **kwargs):
+        raise AdjudicationUnavailable("llm_rate_limited")
+
+    monkeypatch.setattr("matching.exact_catalog.extract_identity_evidence", rate_limited)
+    report = match_pending_variants(limit=2, include_reviewed=True, after_id=0)
+    assert report == {
+        "processed": 2,
+        "selected": 2,
+        "last_variant_id": second.pk,
+        "llm_retry_after_id": 0,
+    }
+    assert ReviewTask.objects.filter(variant=first, status="pending").exists()
