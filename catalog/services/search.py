@@ -6,6 +6,7 @@ from functools import lru_cache
 from types import MappingProxyType
 
 import numpy as np
+from django.conf import settings
 from django.db.models import Count
 from django.utils import timezone
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -31,6 +32,7 @@ from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
 from catalog.services.query_intent import APPEARANCE, interpret_query
 from catalog.services.search_aliases import (
+    BRAND_GROUPS,
     CATEGORY_TERMS,
     FAMILY_CATEGORIES,
     clothing_search_text,
@@ -38,6 +40,7 @@ from catalog.services.search_aliases import (
     normalize_search_text,
     supplementary_search_text,
 )
+from catalog.services.search_preferences import PREFERENCES, preference_score
 from catalog.services.source_search import search_source_offers
 from catalog.services.visibility import live_data
 from catalog.services.visual_search import visual_rank, visual_search
@@ -59,6 +62,12 @@ _BUDGET = re.compile(
 )
 _IN_STOCK = re.compile(r"(?<!\w)(?:فقط\s+موجود(?:ها|ی)?|در\s+انبار\s+موجود)(?!\w)")
 _PURPOSE = re.compile(r"(?<!\w)(?:برای|که)\s+")
+_PREFERENCE_NEGATION = re.compile(r"(?<!\w)(?:بدون|غیر از|به جز|یا)(?!\w)")
+_BRAND_QUERY = re.compile(
+    r"(?<!\w)(?:"
+    + "|".join(map(re.escape, sorted(BRAND_GROUPS, key=len, reverse=True)))
+    + r")(?!\w)"
+)
 _GALAXY_PHONE = re.compile(r"(?<!\w)galaxy\s+(?:[asfm]\s*\d{1,3}|z\s+(?:fold|flip))(?!\d)")
 _SMARTPHONE_QUERY = re.compile(
     r"(?<!\w)(?:گوشی(?: موبایل)? هوشمند|تلفن(?: همراه)? هوشمند|smartphone|smart phone)(?!\w)"
@@ -278,7 +287,8 @@ def search_products(
         if category != "clothing"
         else None
     )
-    if requested_model and (purpose := _PURPOSE.search(normalized_query)):
+    purpose = _PURPOSE.search(normalized_query)
+    if requested_model and purpose:
         model_phrase = normalized_query[: purpose.start()]
         _, phrase_color_span = query_color(model_phrase, category)
         requested_model = (
@@ -292,11 +302,39 @@ def search_products(
         requested_model = visible_model or (
             model_query(explicit_model[1]) if explicit_model else None
         )
-    intent = (
-        interpret_query(query)
-        if mode == "hybrid" and not requested_model and (appearance or len(terms.split()) >= 3)
-        else {}
-    )
+    intent = {}
+    criteria = ()
+    preference_family = None
+    if mode == "hybrid" and sort == "relevance" and not requested_model:
+        if (
+            purpose
+            and category in PREFERENCES
+            and not _PREFERENCE_NEGATION.search(normalized_query)
+        ):
+            prefix = normalized_query[: purpose.start()]
+            brands = set(_BRAND_QUERY.findall(prefix))
+            if len(brands) <= 1 and (
+                brand or brands == set(_BRAND_QUERY.findall(normalized_query))
+            ):
+                intent = interpret_query(query, category=category)
+                options = PREFERENCES[category]
+                criteria = tuple(options[i - 1] for i in intent.get("preference_ids", []))
+                if criteria:
+                    brand = brand or next(iter(brands), "")
+                    families = [
+                        family
+                        for family, slug in FAMILY_CATEGORIES.items()
+                        if slug == category
+                        and re.search(r"(?<!\w)" + re.escape(family) + r"(?!\w)", prefix)
+                    ]
+                    macbook_family = re.search(r"(?<!\w)macbook (?:pro|air)(?!\w)", prefix)
+                    family = (
+                        macbook_family[0] if macbook_family else max(families, key=len, default="")
+                    )
+                    if family:
+                        preference_family = re.compile(r"(?<!\w)" + re.escape(family) + r"(?!\w)")
+        elif appearance and settings.SEARCH_VISUAL_ENABLED:
+            intent = interpret_query(query)
     description = intent.get("visual_description", "")
     visual = (
         visual_search(query, description)
@@ -415,6 +453,12 @@ def search_products(
                 else " " + supplementary_search_text(product.category.slug, product.attributes)
             )
         )
+        if criteria and (
+            (brand and normalize_search_brand(product.brand) != normalize_search_brand(brand))
+            or (preference_family and not preference_family.search(haystack))
+        ):
+            continue
+        preference = preference_score(product, criteria)
         tokens = terms.split()
         lexical = sum(token in haystack for token in tokens) / max(len(tokens), 1)
         phrase_hit = product_phrase and product_phrase.search(haystack)
@@ -443,7 +487,8 @@ def search_products(
             continue
         if not category and product_phrase and not (phrase_hit or similarity):
             continue
-        if terms and score < 0.09 and not exact_model and not similarity:
+        priority_match = criteria and preference >= 2 ** (len(criteria) - 1)
+        if terms and score < 0.09 and not exact_model and not similarity and not priority_match:
             continue
         summary = summaries.get(product.pk, empty_summary)
         if (budgeted or in_stock or preferred_color) and not any(
@@ -456,6 +501,7 @@ def search_products(
         product.matched_search_color = preferred_color if confirmed_color else ""
         product.rank = visual_rank(score, similarity) + (0.35 if confirmed_color else 0)
         product.rank += 0.25 * form_factor
+        product.rank += preference
         result.append(product)
     if sort == "price_asc":
         result.sort(key=lambda p: (p.display_price is None, p.display_price or 0))
@@ -521,6 +567,8 @@ def search_products(
                 smartphone=smartphone,
                 preferred_color=preferred_color,
                 product_terms=product_terms,
+                criteria=criteria,
+                preference_family=preference_family,
                 visual=visual,
                 sort=sort,
                 **filters,

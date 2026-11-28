@@ -262,3 +262,84 @@ def test_llm_interpretation_accepts_literal_phrases_only(settings, monkeypatch):
     assert query_intent.interpret_query("هدفون سفید با نور آبی") == {}
     assert query_intent.interpret_query(text)["product_terms"] == "ماوس"
     assert call == ["ollama", "ollama"]
+
+
+def test_search_preferences_rank_catalog_evidence_within_the_same_offer_scope(
+    client, settings, monkeypatch
+):
+    settings.SEARCH_LLM_ENABLED = True
+    settings.LLM_PROVIDER = "ollama"
+    settings.LLM_MODEL = "local-model"
+    settings.LLM_BASE_URL = "http://127.0.0.1:11434"
+    category = Category.objects.create(slug="audio", name="هدفون و ایرباد")
+    store = Store.objects.create(name="فروشگاه", slug="shop")
+    source = Source.objects.create(store=store, key="shop", base_url="https://shop.example")
+
+    def listing(key, *, brand="sony", anc=True, price=1_000_000, stock="in_stock"):
+        page = ProductPage.objects.create(
+            source=source, external_id=key, url=f"https://shop.example/{key}"
+        )
+        variant = SourceVariant.objects.create(
+            page=page,
+            category=category,
+            title="هدست " + key,
+            brand=brand,
+            model=key,
+            identity_hash=key,
+            attributes={"anc": anc},
+        )
+        return Offer.objects.create(
+            variant=variant, seller=store, price_toman=price, availability=stock
+        )
+
+    eligible = listing("eligible")
+    listing("unavailable", stock="out_of_stock")
+    listing("outside-budget", price=2_100_000)
+    listing("other-brand", brand="philips")
+    listing("different-spec", anc=False)
+
+    calls = []
+
+    def request(configuration, payload, system, validate, schema, **options):
+        calls.append(payload)
+        return validate({"ids": [5]}), 30
+
+    monkeypatch.setattr(query_intent, "request_structured_json", request)
+    query = "هدفون سونی می‌خوام که صدای محیط رو کم کنه زیر دو میلیون تومان"
+    url = reverse("api_search")
+    response = client.get(url, {"q": query}).json()
+    assert [row["id"] for row in response["source_offers"]] == [eligible.pk]
+    assert calls[0]["criteria"]["5"] == "active noise cancellation (ANC)"
+    assert len(calls) == 1
+    client.get(url, {"q": "آیفون 17 پرو 256 گیگ برای عکس"})
+    assert len(calls) == 1
+
+
+def test_search_preferences_unavailable_and_invalid_responses_keep_existing_search(
+    client, settings, monkeypatch
+):
+    settings.SEARCH_LLM_ENABLED = True
+    settings.LLM_PROVIDER = "ollama"
+    settings.LLM_MODEL = "local-model"
+    settings.LLM_BASE_URL = "http://127.0.0.1:11434"
+    calls = []
+
+    def request(configuration, payload, system, validate, schema, **options):
+        calls.append(payload)
+        try:
+            if "دویدن" in payload["query"]:
+                return validate({"ids": [35], "max_price": 1}), 20
+            raise AdjudicationUnavailable("unavailable")
+        except ValueError:
+            raise AdjudicationUnavailable("invalid") from None
+
+    monkeypatch.setattr(query_intent, "request_structured_json", request)
+    for query in ("هدفون برای دویدن", "گوشی برای فیلم دیدن"):
+        url = reverse("api_search")
+        settings.SEARCH_LLM_ENABLED = False
+        baseline = client.get(url, {"q": query}).json()
+        settings.SEARCH_LLM_ENABLED = True
+        response = client.get(url, {"q": query})
+        assert response.status_code == 200
+        assert response.json() == baseline
+    assert len(calls) == 2

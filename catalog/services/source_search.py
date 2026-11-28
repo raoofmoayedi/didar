@@ -16,6 +16,7 @@ from catalog.services.search_aliases import (
     normalize_search_text,
     supplementary_search_text,
 )
+from catalog.services.search_preferences import preference_score
 from catalog.services.visual_search import visual_rank
 
 _MODIFIERS = {"pro", "max", "plus", "mini", "ultra", "fe", "lite", "neo", "prime", "s", "t"}
@@ -110,6 +111,8 @@ def search_source_offers(
     smartphone=False,
     preferred_color="",
     product_terms="",
+    criteria=(),
+    preference_family=None,
     visual=None,
     **filters,
 ):
@@ -159,6 +162,7 @@ def search_source_offers(
             continue
         lexical = 0.0
         text_hit = True
+        preference = preference_score(variant, criteria)
         if requested is None and tokens:
             haystack = normalize_search_text(
                 f"{variant.title} {variant.brand} {variant.model} {variant.category.name}"
@@ -171,6 +175,8 @@ def search_source_offers(
                     )
                 )
             )
+            if preference_family and not preference_family.search(haystack):
+                continue
             hits = sum(
                 bool(re.search(r"(?<!\w)" + re.escape(token) + r"(?!\w)", haystack))
                 if variant.category.slug == "clothing"
@@ -181,15 +187,16 @@ def search_source_offers(
             phrase_hit = bool(product_terms) and bool(
                 re.search(r"(?<!\w)" + re.escape(product_terms) + r"(?!\w)", haystack)
             )
-            text_hit = hits == len(tokens) or phrase_hit
+            priority_match = criteria and preference >= 2 ** (len(criteria) - 1)
+            text_hit = hits == len(tokens) or phrase_hit or priority_match
             lexical += 0.15 if phrase_hit else 0
         if not text_hit and visual is None:
             continue
-        candidates.append((offer, lexical, text_hit, color_hit, form_factor))
+        candidates.append((offer, lexical, text_hit, color_hit, form_factor, preference))
 
     scores = visual.scores(offer.variant.image_url for offer, *_ in candidates) if visual else {}
     result = []
-    for offer, lexical, text_hit, color_hit, form_factor in candidates:
+    for offer, lexical, text_hit, color_hit, form_factor, preference in candidates:
         similarity = scores.get(offer.variant.image_url, 0)
         if not similarity and (not text_hit or (preferred_color and not color_hit)):
             continue
@@ -197,6 +204,7 @@ def search_source_offers(
             similarity *= 0.85
         offer.search_rank = visual_rank(lexical, similarity) + (0.35 if color_hit else 0)
         offer.search_rank += 0.25 * form_factor
+        offer.search_rank += preference
         offer.is_stale = offer.last_seen_at < stale_before
         offer.match_confirmed = False
         offer.comparison_eligible = False
