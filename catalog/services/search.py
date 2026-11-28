@@ -44,6 +44,7 @@ from catalog.services.search_aliases import (
     supplementary_search_text,
 )
 from catalog.services.search_preferences import PREFERENCES, preference_score
+from catalog.services.search_spelling import repair_spelling
 from catalog.services.source_search import search_source_offers
 from catalog.services.visibility import live_data
 from catalog.services.visual_search import visual_rank, visual_search
@@ -228,6 +229,11 @@ def search_products(
     **filters,
 ):
     normalized_query = normalize_display_query(query, category=category)
+    corrected, checked_spelling = repair_spelling(
+        normalized_query, category=category, use_llm=mode == "hybrid"
+    )
+    if corrected != normalized_query:
+        normalized_query = normalize_display_query(corrected, category=category)
     inferred = _parse_query(normalized_query, category=category)
     category = category or inferred.get("category", "")
     smartphone = category == "phone" and bool(_SMARTPHONE_QUERY.search(normalize_text(query)))
@@ -328,7 +334,7 @@ def search_products(
     intent = {}
     criteria = ()
     preference_family = None
-    if mode == "hybrid" and sort == "relevance" and not requested_model:
+    if mode == "hybrid" and sort == "relevance" and not requested_model and not checked_spelling:
         if (
             purpose
             and category in PREFERENCES

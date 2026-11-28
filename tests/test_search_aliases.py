@@ -1,9 +1,13 @@
 import pytest
+from django.core.cache import cache
 from django.urls import reverse
 
 from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.services import query_intent
 from catalog.services.search import parse_query, search_products
 from catalog.services.search_aliases import normalize_search_text
+from catalog.services.search_spelling import repair_spelling
+from matching.llm import AdjudicationUnavailable
 
 
 @pytest.mark.parametrize(
@@ -160,6 +164,55 @@ def test_tv_typo_uses_screen_specs_in_web_and_merchant_results(catalog, client):
     response = client.get(reverse("search"), query)
     assert response.status_code == 200
     assert response.context["result_count"] == 1
+
+
+def test_family_spelling_keeps_the_exact_model_and_capacity_when_the_llm_is_offline(
+    catalog, client
+):
+    product = catalog[0]
+    product.attributes = {"storage_gb": 256}
+    product.save(update_fields=["attributes"])
+    other = catalog[1]
+    other.attributes = {"storage_gb": 256}
+    other.save(update_fields=["attributes"])
+    query = "ایفن ۱۳ ۲۵۶ گیگ"
+    result = client.get(reverse("api_search"), {"q": query}).json()
+    assert result["model_query"]
+    assert [row["id"] for row in result["results"]] == [product.pk]
+
+
+def test_llm_spelling_uses_catalog_choices_and_keeps_the_rest_of_the_query(
+    catalog, settings, monkeypatch
+):
+    settings.SEARCH_LLM_ENABLED = True
+    settings.LLM_PROVIDER = "ollama"
+    settings.LLM_MODEL = "local-model"
+    settings.LLM_BASE_URL = "http://127.0.0.1:11434"
+    for product, brand in zip(catalog[:2], ("zoqaa", "zoqoa"), strict=True):
+        product.brand = brand
+        product.save(update_fields=["brand"])
+    cache.delete(f"didar:spelling-words:{int(settings.CATALOG_DEMO_ENABLED)}:phone")
+    asked = []
+
+    def request(configuration, payload, system, validate, schema, **options):
+        asked.append(payload)
+        assert options["schema_name"] == "search_spelling"
+        if payload["query"].endswith("؟"):
+            try:
+                return validate({"id": 99, "query": "other 999 512"}), 10
+            except ValueError:
+                raise AdjudicationUnavailable("invalid") from None
+        id_for_brand = next(int(i) for i, text in payload["options"].items() if "zoqoa" in text)
+        return validate({"id": id_for_brand}), 10
+
+    monkeypatch.setattr(query_intent, "request_structured_json", request)
+    query = "گوشی zoqea 17 256 گیگ زیر 90 میلیون"
+    result, _ = repair_spelling(query, category="phone")
+    assert result == query.replace("zoqea", "zoqoa")
+    assert len(asked[0]["options"]) == 2
+    assert repair_spelling(query + "؟", category="phone")[0] == query + "؟"
+    assert repair_spelling("گوشی za330 256 گیگ", category="phone")[0] == "گوشی za330 256 گیگ"
+    assert len(asked) == 2
 
 
 @pytest.mark.django_db
