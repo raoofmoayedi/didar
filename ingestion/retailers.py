@@ -11,7 +11,13 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 
 from catalog.colors import COLOR_ALIASES
-from catalog.profiles import PROFILES, normalize_attributes, normalize_brand, normalize_text
+from catalog.profiles import (
+    PROFILES,
+    UNKNOWN,
+    normalize_attributes,
+    normalize_brand,
+    normalize_text,
+)
 
 from .approved_identity_mapping import approved_identity_claims
 from .crawlers import JSONLDCrawler, _color_evidence, _color_observation
@@ -589,6 +595,16 @@ class RetailerCrawler(JSONLDCrawler):
             # properties can describe one SKU only on a singleton listing.
             selected_properties = list(variant.get("_selected_properties", []))
             if len(variants) == 1 and variant["external_id"] != "unavailable":
+                if (
+                    brand not in UNKNOWN
+                    and normalized_model not in UNKNOWN
+                    and not attributes.get("identity_conflicts")
+                    and canonical_model(evidence.get("model"), brand, category) == normalized_model
+                ):
+                    variant.setdefault(
+                        "_selected_entity",
+                        {"brand": brand, "model": normalized_model, "source": "retailer.product"},
+                    )
                 rows = (
                     [{"label": label, "value": value} for label, value in properties.items()]
                     if isinstance(properties, dict)

@@ -9,6 +9,7 @@ from catalog.colors import normalize_color
 from catalog.comparison_identity import (
     COMPARISON_CONTRACT,
     canonical_attributes,
+    catalog_identity,
     comparison_identity,
     compatible_catalog_member,
     is_comparison_catalog,
@@ -18,6 +19,7 @@ from catalog.comparison_identity import (
 from catalog.exact_identity import EXACT_CONTRACT
 from catalog.models import BaseProduct, SourceVariant
 from catalog.profiles import UNKNOWN, normalize_brand, normalize_gtin, normalize_text
+from ingestion.retailer_claims import explicit_package
 from matching.deterministic_evidence import label_mapping_candidates, recovery_candidates
 from matching.evidence import (
     evidence_snapshot_for_variant,
@@ -34,7 +36,7 @@ def exact_identity_for(entity):
     return comparison_identity(entity.category.slug, entity.brand, entity.model, entity.attributes)
 
 
-def _source_proof(variant):
+def _source_proof(variant, identity=None):
     """A matching key must describe the exact observed SKU, not another page option."""
     source = variant.page.source
     if source.adapter not in PUBLIC_ADAPTERS or not source.enabled or not source.store.is_active:
@@ -62,7 +64,7 @@ def _source_proof(variant):
     # An alternative to an explicitly declared package MUST itself be from the
     # selected SKU. A valid barcode on a parent page or default quantity in
     # configuration cannot establish an orderable package.
-    identity = exact_identity_for(variant)
+    identity = identity or exact_identity_for(variant)
     evidence = item.get("_identity_evidence") if isinstance(item, dict) else None
     evidence = evidence if isinstance(evidence, dict) else {}
     entity = item.get("_selected_entity", {}) if isinstance(item, dict) else {}
@@ -85,14 +87,31 @@ def _source_proof(variant):
             )
         )
 
+    if identity.profile_identifier == "gtin" and not observed("gtin", normalize_gtin):
+        return None
+    if identity.profile_identifier == "part_number" and not observed("part_number", normalize_text):
+        return None
     if identity.package_basis == "declared" and not observed("package", normalize_package_type):
         return None
     if identity.package_basis == "contents" and not observed(
         "package_signature", normalize_package_signature
     ):
         return None
-    if identity.package_basis == "gtin" and not observed("gtin", normalize_gtin):
-        return None
+    if identity.package_basis == "gtin":
+        if not observed("gtin", normalize_gtin):
+            return None
+        if identity.contract == COMPARISON_CONTRACT:
+            # A manufacturer's barcode may describe only the main device in a
+            # seller's bundle. A conflicting or unspecified bundle needs proof.
+            raw = linked["snapshot"].raw_data
+            retailer = raw.get("_retailer_evidence")
+            fields = retailer.get("field_evidence") if isinstance(retailer, dict) else None
+            package = fields.get("package") if isinstance(fields, dict) else None
+            _, title_package = explicit_package({}, variant.title, variant.model)
+            if title_package["status"] == "ambiguous" or (
+                isinstance(package, dict) and package.get("status") in {"ambiguous", "conflict"}
+            ):
+                return None
     if identity.package_basis == "single_article" and not (
         observed("pack_count")
         and any(observed(field) for field in ("article_number", "style_code", "part_number"))
@@ -246,7 +265,7 @@ def match_exact_live(variant, expected, *, use_llm=False, full_llm_analysis=Fals
 
     identity = exact_identity_for(variant)
     evidence = {
-        "policy": COMPARISON_CONTRACT,
+        "policy": identity.contract,
         "matching_method": "deterministic",
         "missing": list(identity.missing),
         "errors": list(identity.errors),
@@ -254,6 +273,7 @@ def match_exact_live(variant, expected, *, use_llm=False, full_llm_analysis=Fals
         "identity_fields": sorted(identity.discriminators),
         "supplementary_fields": sorted(identity.supplementary),
         "package_basis": identity.package_basis,
+        "profile_identifier": identity.profile_identifier,
     }
     # Legacy keyword arguments are accepted for compatibility, but matching
     # never consults a model, including when either argument is true.
@@ -353,7 +373,7 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
 
         if existing is not None and not _usable_canonical(existing, locked, identity):
             return _review(locked, "exact_canonical_conflict", evidence, expected=expected)
-        if existing is not None and not is_comparison_catalog(existing):
+        if existing is not None and existing.identity_key != identity.key:
             members = [row for row in members if compatible_catalog_member(existing, row)]
             evidence["exact_peer_ids"] = [row.pk for row in members]
             evidence["independent_store_count"] = len({row.page.source.store_id for row in members})
@@ -412,8 +432,8 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
                 )
             if is_comparison_catalog(product):
                 enriched = canonical_attributes(
-                    exact_identity_for(product),
-                    [exact_identity_for(row) for row in (*existing_members, *members)],
+                    catalog_identity(product),
+                    [catalog_identity(product, row) for row in (*existing_members, *members)],
                 )
                 if enriched != product.attributes:
                     product.attributes = enriched
@@ -447,6 +467,6 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
                 reason="exact_source_identity",
                 human=False,
                 evidence=member_evidence,
-                version=COMPARISON_CONTRACT,
+                version=identity.contract,
             )
         return decisions[locked.pk]

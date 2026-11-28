@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 from catalog.comparison_identity import (
-    COMPARISON_CONTRACT,
+    COMPARISON_CONTRACTS,
     catalog_identity,
     comparison_conflicts,
     comparison_identity,
@@ -261,13 +261,18 @@ def build_review_evidence(variant, candidates=(), *, task=None):
     snapshot, observation = linked["snapshot"], linked["observation"]
     exact = None
     task_evidence = getattr(task, "evidence", {})
+    policy = task_evidence.get("policy") if isinstance(task_evidence, dict) else None
     stored_attrs = variant.attributes if isinstance(variant.attributes, dict) else {}
     if (
         not variant.page.source.store.is_demo
         and stored_attrs.get("identity_contract") == EXACT_CONTRACT
-    ) or (isinstance(task_evidence, dict) and task_evidence.get("policy") == COMPARISON_CONTRACT):
+    ) or (isinstance(policy, str) and policy in COMPARISON_CONTRACTS):
         exact = comparison_identity(
-            variant.category.slug, variant.brand, variant.model, variant.attributes
+            variant.category.slug,
+            variant.brand,
+            variant.model,
+            variant.attributes,
+            contract=policy if isinstance(policy, str) and policy in COMPARISON_CONTRACTS else None,
         )
     elif (
         stored_attrs.get("identity_contract") == EXACT_CONTRACT

@@ -5,6 +5,12 @@ import pytest
 from django.core.management import call_command
 from django.urls import reverse
 
+from catalog.comparison_identity import (
+    COMPARISON_CONTRACT,
+    LEGACY_COMPARISON_CONTRACT,
+    canonical_attributes,
+    comparison_identity,
+)
 from catalog.models import (
     BaseProduct,
     Category,
@@ -32,6 +38,7 @@ pytestmark = pytest.mark.django_db
 def make_variant():
     Category.objects.create(slug="phone", name="Phone")
     Category.objects.create(slug="clothing", name="Clothing")
+    Category.objects.create(slug="audio", name="Audio")
 
     def make(
         store_key,
@@ -40,6 +47,7 @@ def make_variant():
         category="phone",
         registration="registered",
         omit=(),
+        title=None,
         price=1500000,
         **changes,
     ):
@@ -62,6 +70,9 @@ def make_variant():
                 "sim_configuration": "dual_physical",
                 "registration": registration,
             }
+        elif category == "audio":
+            brand, model = "example", "studio 701"
+            attrs = {"connection": "bluetooth", "anc": True, "package": "standard"}
         else:
             brand, model = "example", "article 3928"
             attrs = {
@@ -79,7 +90,7 @@ def make_variant():
         record = {
             "external_id": sku,
             "url": f"{source.base_url}/{sku}",
-            "title": model,
+            "title": title or model,
             "category": category,
             "brand": brand,
             "model": model,
@@ -137,7 +148,7 @@ def test_explicit_selected_contents_replace_missing_package_label_without_guessi
     assert left.identity_hash != right.identity_hash  # Immutable source keys stay distinct.
     decision = match_variant(left)
     assert isinstance(decision, MatchDecision)
-    assert decision.product.attributes["comparison_contract"] == "exact-v3"
+    assert decision.product.attributes["comparison_contract"] == COMPARISON_CONTRACT
     assert "package" not in decision.product.attributes
     assert decision.evidence["package_basis"] == "contents"
     right.refresh_from_db()
@@ -171,6 +182,59 @@ def test_supplementary_sim_count_does_not_split_valid_phone(make_variant):
     contradictory = make_variant("third", sim_count=1)
     assert match_variant(contradictory).reason == "exact_identity_incomplete"
     assert BaseProduct.objects.count() == 1
+
+
+def test_selected_manufacturer_part_number_allows_missing_anc(make_variant):
+    left = make_variant("left", category="audio", part_number="AX-701")
+    right = make_variant("right", category="audio", part_number="AX-701", omit=("anc",))
+    product = match_variant(right).product
+    left.refresh_from_db()
+    assert left.product_id == product.pk
+    assert product.attributes["anc"] is True
+    assert price_summary(product)["store_count"] == 2
+
+
+def test_unknown_supplementary_field_cannot_bridge_conflicting_observations(make_variant):
+    options = {"category": "audio", "part_number": "AX-701"}
+    first = make_variant("first", **options)
+    middle = make_variant("middle", omit=("anc",), **options)
+    last = make_variant("last", anc=False, **options)
+    assert exact_identity_for(first).key == exact_identity_for(middle).key
+    assert exact_identity_for(last).key == exact_identity_for(middle).key
+    assert match_variant(middle).reason == "exact_canonical_conflict"
+    assert not BaseProduct.objects.exists()
+
+
+def test_device_barcode_does_not_verify_seller_bundle(make_variant):
+    options = {"category": "audio", "gtin": "4006381333931", "omit": ("package", "anc")}
+    first = make_variant("left", title="studio 701 bundle", **options)
+    match_variant(make_variant("right", **options))
+    assert match_variant(first).reason == "exact_source_evidence_missing"
+    assert not BaseProduct.objects.exists()
+
+
+def test_existing_comparison_key_and_policy_stay_usable(make_variant):
+    variant = make_variant("left")
+    old = comparison_identity(
+        "phone",
+        variant.brand,
+        variant.model,
+        variant.attributes,
+        contract=LEGACY_COMPARISON_CONTRACT,
+    )
+    product = BaseProduct.objects.create(
+        category=variant.category,
+        title=variant.title,
+        brand=variant.brand,
+        model=variant.model,
+        attributes=canonical_attributes(old),
+        identity_key=old.key,
+    )
+    assert match_variant(variant).product_id == product.pk
+    product.refresh_from_db()
+    assert product.identity_key == old.key
+    assert product.attributes["comparison_contract"] == LEGACY_COMPARISON_CONTRACT
+    assert price_summary(product)["store_count"] == 1
 
 
 def test_valid_selected_gtin_is_a_distinct_package_basis(make_variant):

@@ -9,7 +9,6 @@ from django.utils import timezone
 
 from catalog.colors import normalize_color
 from catalog.comparison_identity import (
-    COMPARISON_CONTRACT,
     catalog_identity,
     is_comparison_catalog,
 )
@@ -210,7 +209,11 @@ def clothing_family_key(product):
             return ("product", product.pk)
         option_fields = {"size", "colorway", "gtin", "part_number", "size_range", "measurements"}
         fields = [field for field in EXACT_FIELDS["clothing"] if field not in option_fields]
-        contract = COMPARISON_CONTRACT if is_comparison_catalog(product) else EXACT_CONTRACT
+        contract = (
+            product.attributes["comparison_contract"]
+            if is_comparison_catalog(product)
+            else EXACT_CONTRACT
+        )
     else:
         fields = [field for field in PROFILES["clothing"]["identity"] if field != "size"]
         contract = "legacy"

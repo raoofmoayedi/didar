@@ -20,7 +20,27 @@ from .profiles import (
     normalize_text,
 )
 
-COMPARISON_CONTRACT = "exact-v3"
+LEGACY_COMPARISON_CONTRACT = "exact-v3"
+COMPARISON_CONTRACT = "exact-v4"
+COMPARISON_CONTRACTS = (LEGACY_COMPARISON_CONTRACT, COMPARISON_CONTRACT)
+
+# A selected retail-unit identifier can establish facts fixed by that version.
+# Commercial terms, capacity, and configurations a retailer can change still
+# require their own observations. Known differences are checked separately.
+_RETAIL_UNIT_FIELDS = {
+    "phone": {"ram_gb", "network"},
+    "tablet": {"screen_inches"},
+    "laptop": {"screen_inches", "resolution", "panel"},
+    "television": {"panel", "resolution", "refresh_hz"},
+    "monitor": {"panel", "resolution", "refresh_hz"},
+    "audio": {"anc"},
+}
+_FIXED_HARDWARE_CATEGORIES = {"television", "monitor", "audio", "tablet"}
+_PART_NUMBER = re.compile(r"(?=.*[a-z])(?=.*[0-9])[a-z0-9][a-z0-9./_-]{2,63}")
+_INTEGRATED_GRAPHICS = re.compile(
+    r"(?:intel )?(?:uhd(?: graphics)?(?: [0-9]+)?|hd graphics(?: [0-9]+)?|"
+    r"iris xe(?: graphics)?|integrated graphics)"
+)
 
 # These are supplemental only when the required, exact category configuration
 # is established. An observed contradiction is still a review blocker.
@@ -114,6 +134,8 @@ class ComparisonIdentity(StrictIdentity):
     discriminators: dict
     supplementary: dict
     package_basis: str
+    contract: str
+    profile_identifier: str = ""
 
 
 def normalize_package_signature(value):
@@ -200,8 +222,25 @@ def supplementary_fields(category, attrs):
     return fields
 
 
-def comparison_identity(category, brand, model, attributes):
+def _version_fixed_fields(category, attrs):
+    fields = _RETAIL_UNIT_FIELDS.get(category)
+    if not fields:
+        return set(), ""
+    if normalize_gtin(attrs.get("gtin")):
+        return fields, "gtin"
+    if category in _FIXED_HARDWARE_CATEGORIES and _PART_NUMBER.fullmatch(
+        str(attrs.get("part_number", ""))
+    ):
+        return fields, "part_number"
+    return set(), ""
+
+
+def comparison_identity(category, brand, model, attributes, *, contract=None):
     """Project a complete, orderable identity without inventing a default package."""
+    if contract is None:
+        contract = LEGACY_COMPARISON_CONTRACT if category == "clothing" else COMPARISON_CONTRACT
+    if contract not in COMPARISON_CONTRACTS:
+        raise ValueError(f"Unknown comparison contract: {contract}")
     baseline = strict_identity(category, brand, model, attributes)
     attrs = dict(baseline.attributes)
     attrs.pop("comparison_contract", None)
@@ -218,6 +257,7 @@ def comparison_identity(category, brand, model, attributes):
             {},
             {},
             "",
+            contract,
         )
     signature = normalize_package_signature(attrs.get("package_signature"))
     if "package_signature" in attrs:
@@ -269,6 +309,20 @@ def comparison_identity(category, brand, model, attributes):
         missing = [field for field in missing if field != "package"]
 
     extra = supplementary_fields(category, attrs)
+    identifier = ""
+    if contract == COMPARISON_CONTRACT and category != "clothing":
+        fixed_fields, identifier = _version_fixed_fields(category, attrs)
+        extra.update(fixed_fields)
+        missing = [field for field in missing if field not in fixed_fields]
+        if attrs.get("sim_configuration") == "esim_only" and "sim_count" not in attrs:
+            missing.append("sim_count")
+        if category == "laptop" and (
+            attrs.get("gpu_memory_type") == "shared"
+            or attrs.get("gpu_memory_type") is None
+            and _INTEGRATED_GRAPHICS.fullmatch(str(attrs.get("gpu", "")))
+        ):
+            extra.add("vram_gb")
+            missing = [field for field in missing if field != "vram_gb"]
     discriminators = {
         field: attrs[field]
         for field in EXACT_FIELDS[category]
@@ -286,7 +340,7 @@ def comparison_identity(category, brand, model, attributes):
         key = hashlib.sha256(
             json.dumps(
                 [
-                    COMPARISON_CONTRACT,
+                    contract,
                     category,
                     baseline.brand,
                     baseline.model,
@@ -308,6 +362,8 @@ def comparison_identity(category, brand, model, attributes):
         discriminators,
         supplementary,
         basis,
+        contract,
+        identifier,
     )
 
 
@@ -325,15 +381,17 @@ def comparison_conflicts(category, left, right):
 def is_comparison_catalog(product):
     return (
         isinstance(product.attributes, dict)
-        and product.attributes.get("comparison_contract") == COMPARISON_CONTRACT
+        and product.attributes.get("comparison_contract") in COMPARISON_CONTRACTS
     )
 
 
 def catalog_identity(product, entity=None):
     """Evaluate a candidate using the canonical product's original policy."""
     entity = entity if entity is not None else product
-    function = comparison_identity if is_comparison_catalog(product) else strict_identity
-    return function(entity.category.slug, entity.brand, entity.model, entity.attributes)
+    values = (entity.category.slug, entity.brand, entity.model, entity.attributes)
+    if is_comparison_catalog(product):
+        return comparison_identity(*values, contract=product.attributes["comparison_contract"])
+    return strict_identity(*values)
 
 
 def compatible_catalog_member(product, variant, *, canonical=None):
@@ -384,5 +442,5 @@ def canonical_attributes(identity, peers=()):
     for field, observations in values.items():
         if all(value == observations[0] for value in observations):
             attrs[field] = observations[0]
-    attrs["comparison_contract"] = COMPARISON_CONTRACT
+    attrs["comparison_contract"] = identity.contract
     return attrs

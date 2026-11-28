@@ -65,14 +65,22 @@ def _validate_cluster(values):
     from catalog.exact_identity import EXACT_CONTRACT, strict_identity
 
     values = list(values)
-    if any(isinstance(value, BaseProduct) and is_comparison_catalog(value) for value in values):
+    canonicals = [
+        value for value in values if isinstance(value, BaseProduct) and is_comparison_catalog(value)
+    ]
+    if canonicals:
         # Canonical comparison keys deliberately exclude supplementary fields.
         # All known observations, however, must agree across the entire cohort.
         aggregate = None
         key = category = None
+        contract = canonicals[0].attributes["comparison_contract"]
         for value in values:
             current = comparison_identity(
-                value.category.slug, value.brand, value.model, entity(value)["attributes"]
+                value.category.slug,
+                value.brand,
+                value.model,
+                entity(value)["attributes"],
+                contract=contract,
             )
             if (
                 not current.eligible
@@ -148,12 +156,12 @@ def _validate_pair(variant, product, *, cluster=True):
         if (
             isinstance(variant, SourceVariant)
             and not source_is_demo
-            and left.package_basis != "declared"
+            and (left.package_basis != "declared" or left.profile_identifier)
         ):
             from matching.exact_catalog import _source_proof
 
-            if _source_proof(variant) is None:
-                raise ValidationError("Selected package evidence is required.")
+            if _source_proof(variant, left) is None:
+                raise ValidationError("Selected package and identity evidence is required.")
     else:
         absent = missing(variant) + ["product." + key for key in missing(product)]
         if absent:
@@ -542,8 +550,10 @@ def create_product_from_variant(variant, *, actor=None, reason="", evidence=None
                 raise ValidationError(
                     "Exact identity is incomplete: " + ", ".join([*exact.missing, *exact.errors])
                 )
-            if exact.package_basis != "declared" and _source_proof(variant) is None:
-                raise ValidationError("Selected package evidence is required.")
+            if (
+                exact.package_basis != "declared" or exact.profile_identifier
+            ) and not _source_proof(variant, exact):
+                raise ValidationError("Selected package and identity evidence is required.")
             candidates = _catalog_candidates(variant, exact)
             if len(candidates) > 1 or any(
                 not _usable_canonical(candidate, variant, exact) for candidate in candidates

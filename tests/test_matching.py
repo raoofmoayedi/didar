@@ -281,7 +281,7 @@ def test_synthetic_model_cannot_approve_live_data(factory, monkeypatch, settings
     monkeypatch.setattr("matching.services.score_pairs", lambda artifact, pairs: [0.999])
     result = match_variant(variant)
     assert isinstance(result, ReviewTask)
-    assert result.evidence["policy"] == "exact-v3"
+    assert result.evidence["policy"] == "exact-v4"
     assert result.reason in {"exact_identity_incomplete", "exact_source_evidence_missing"}
     variant.refresh_from_db()
     assert variant.product_id is None
