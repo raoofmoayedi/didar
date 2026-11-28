@@ -192,6 +192,45 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
         except ValueError:
             cached.status = "invalid"
             cached.save(update_fields=["status"])
+    try:
+        result, tokens = request_structured_json(configuration, payload, system, validate, schema)
+    except AdjudicationUnavailable:
+        # A concurrent failing request must never overwrite a successfully cached result.
+        AIResult.objects.get_or_create(
+            cache_key=cache_key,
+            defaults={
+                "model": model,
+                "result": {"reason": "provider_error_or_invalid_schema"},
+                "status": "invalid",
+                "tokens": 0,
+            },
+        )
+        raise
+    AIResult.objects.update_or_create(
+        cache_key=cache_key,
+        defaults={"model": model, "result": result, "status": "valid", "tokens": tokens},
+    )
+    return result, cache_key
+
+
+def request_structured_json(
+    configuration,
+    payload,
+    system,
+    validate,
+    schema,
+    *,
+    max_tokens=1500,
+    context_size=8192,
+    schema_name="product_identity",
+    connect_timeout=5,
+):
+    """Call a configured provider without persisting the input or output."""
+    api_key, model, base_url, provider, response_format, timeout = configuration
+    local = provider in LOCAL_PROVIDERS
+    response_spec = {"type": response_format}
+    if response_format == "json_schema":
+        response_spec["json_schema"] = {"name": schema_name, "strict": True, "schema": schema}
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -203,7 +242,12 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
             "model": model,
             "messages": messages,
             "format": schema if response_format == "json_schema" else "json",
-            "options": {"temperature": 0, "num_gpu": 0, "num_predict": 1500, "num_ctx": 8192},
+            "options": {
+                "temperature": 0,
+                "num_gpu": 0,
+                "num_predict": max_tokens,
+                "num_ctx": context_size,
+            },
             "think": False,
             "stream": False,
         }
@@ -224,7 +268,7 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
             "allow_fallbacks": False,
             "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
         }
-        request["max_tokens"] = 1500
+        request["max_tokens"] = max_tokens
     response = session = None
     try:
         post = requests.post
@@ -238,7 +282,7 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
             endpoint,
             headers=headers,
             json=request,
-            timeout=(5, timeout),
+            timeout=(connect_timeout, timeout),
             allow_redirects=False,
             stream=True,
         )
@@ -266,11 +310,7 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
         result = validate(_strict_json(content))
         if type(tokens) is not int or not 0 <= tokens <= 2_147_483_647:
             tokens = 0
-        AIResult.objects.update_or_create(
-            cache_key=cache_key,
-            defaults={"model": model, "result": result, "status": "valid", "tokens": tokens},
-        )
-        return result, cache_key
+        return result, tokens
     except (
         requests.RequestException,
         ValueError,
@@ -280,16 +320,6 @@ def _complete_json(configuration, payload, system, prompt_version, validate, sch
         OverflowError,
         RecursionError,
     ):
-        # A concurrent failing request must never overwrite a successfully cached result.
-        AIResult.objects.get_or_create(
-            cache_key=cache_key,
-            defaults={
-                "model": model,
-                "result": {"reason": "provider_error_or_invalid_schema"},
-                "status": "invalid",
-                "tokens": 0,
-            },
-        )
         reason = (
             "llm_rate_limited"
             if response is not None and response.status_code == 429

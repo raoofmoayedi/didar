@@ -84,6 +84,9 @@ CATEGORY_ALIASES = {
     "trousers": "شلوار",
     "pants": "شلوار",
     "hoodie": "هودی",
+    "mouse": "ماوس",
+    "موس": "ماوس",
+    "keyboard": "کیبورد",
 }
 CATEGORY_TERMS = {
     "تلویزیون": "television",

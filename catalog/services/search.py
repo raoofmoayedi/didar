@@ -1,7 +1,7 @@
 import hashlib
 import re
 from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from functools import lru_cache
 from types import MappingProxyType
 
@@ -11,19 +11,18 @@ from django.utils import timezone
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-from catalog.colors import query_color
+from catalog.colors import color_matches, normalize_color, query_color
 from catalog.models import BaseProduct, InteractionEvent
 from catalog.profiles import (
     BRAND_ALIASES,
     CLOTHING_ATTRIBUTES,
-    PROFILES,
     normalize_attributes,
-    normalize_text,
 )
 from catalog.services.model_search import SearchResults, model_query, query_storage
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
+from catalog.services.query_intent import APPEARANCE, interpret_query
 from catalog.services.search_aliases import (
     CATEGORY_TERMS,
     FAMILY_CATEGORIES,
@@ -34,11 +33,25 @@ from catalog.services.search_aliases import (
 )
 from catalog.services.source_search import search_source_offers
 from catalog.services.visibility import live_data
+from catalog.services.visual_search import visual_rank, visual_search
 
-_BUDGET = re.compile(
-    r"(?<!\w)(?:زیر|تا|حداکثر)\s*([\d.,٬٫]+(?:\s+\d{3})*)"
-    r"\s*(میلیون|هزار)?(?:\s*(?:تومان|تومن))?"
+_NUMBER_WORDS = dict(
+    zip(
+        "یک دو سه چهار پنج شش هفت هشت نه ده یازده دوازده سیزده چهارده پانزده شانزده هفده هجده نوزده بیست سی چهل پنجاه شصت هفتاد هشتاد نود صد دویست سیصد چهارصد پانصد ششصد هفتصد هشتصد نهصد".split(),
+        [*range(1, 20), *range(20, 100, 10), *range(100, 1000, 100)],
+        strict=True,
+    )
 )
+_WORD_NUMBER = "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True))
+_BUDGET = re.compile(
+    rf"(?<!\w)(?P<op>زیر|کمتر\s+از|ارزان\s+تر\s+از|تا|حداکثر)\s+"
+    rf"(?P<number>[\d.,٬٫]+(?:\s+\d{{3}}(?!\d))*|"
+    rf"(?:{_WORD_NUMBER})(?:\s+و\s+(?:{_WORD_NUMBER})){{0,2}})"
+    r"\s*(?:(?P<scale>میلیون|هزار)\b\s*(?P<scaled_unit>تومان|تومن|ریال)?"
+    r"|(?P<unit>تومان|تومن|ریال)\b)"
+)
+_IN_STOCK = re.compile(r"(?<!\w)(?:فقط\s+موجود(?:ها|ی)?|در\s+انبار\s+موجود)(?!\w)")
+_PURPOSE = re.compile(r"(?<!\w)(?:برای|که)\s+")
 _RAM = re.compile(
     r"(?<!\d)(\d+)\s*(?:گیگ(?:ابایت)?|gb)?\s*رم\b"
     r"|\bرم\s*(\d+)(?:\s*(?:گیگ(?:ابایت)?|gb))?"
@@ -73,36 +86,45 @@ def _corpus_index(corpus):
     return vectorizer, matrix
 
 
+def _budget_value(match):
+    if not match:
+        return None
+    number = match["number"].replace("٬", ",").replace("٫", ".")
+    try:
+        if re.fullmatch(r"(?:\d+|\d{1,3}(?:[,\s]\d{3})+)(?:\.\d+)?", number):
+            value = Decimal(re.sub(r"[,\s]", "", number))
+        else:
+            words = [_NUMBER_WORDS[word] for word in number.split(" و ")]
+            if any(a <= b or a // 10 == b // 10 or a < 20 for a, b in zip(words, words[1:])):
+                return None
+            value = Decimal(sum(words))
+        value *= {"میلیون": 1_000_000, "هزار": 1000, None: 1}[match["scale"]]
+        if (match["unit"] or match["scaled_unit"]) == "ریال":
+            value /= 10
+        if 0 <= value <= 9223372036854775807:
+            return value
+    except (InvalidOperation, KeyError, ValueError, OverflowError):
+        pass
+    return None
+
+
 def parse_query(query):
     text = normalize_search_text(query)
     result = {}
-    for slug, profile in PROFILES.items():
-        if normalize_text(profile["name"]) in text:
-            result["category"] = slug
-    for word, slug in CATEGORY_TERMS.items():
-        if re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text):
-            result["category"] = slug
-    if "category" not in result:
-        for family, slug in sorted(FAMILY_CATEGORIES.items(), key=lambda item: -len(item[0])):
-            if re.search(r"(?<!\w)" + re.escape(family) + r"(?!\w)", text):
-                result["category"] = slug
-                break
-    budget = _BUDGET.search(text)
-    if budget:
-        multiplier = {"میلیون": 1_000_000, "هزار": 1000, None: 1}[budget.group(2)]
-        try:
-            number = budget.group(1).strip().replace("٬", ",").replace("٫", ".")
-            if re.fullmatch(r"(?:\d+|\d{1,3}(?:[,\s]\d{3})+)(?:\.\d+)?", number):
-                value = Decimal(re.sub(r"[,\s]", "", number)) * multiplier
-                if (
-                    value >= 0
-                    and value == value.to_integral_value()
-                    and value <= 9223372036854775807
-                ):
-                    result["max_price"] = int(value)
-        except (InvalidOperation, ValueError, OverflowError):
-            # Invalid free text is not a structured price constraint.
-            pass
+    for terms in (CATEGORY_TERMS, FAMILY_CATEGORIES):
+        categories = {
+            slug
+            for word, slug in terms.items()
+            if re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text)
+        }
+        if categories:
+            if len(categories) == 1:
+                result["category"] = categories.pop()
+            break
+    if (budget := _budget_value(_BUDGET.search(text))) is not None:
+        result["max_price"] = int(budget)
+    if _IN_STOCK.search(text):
+        result["in_stock"] = True
     ram = _RAM.search(text)
     if ram:
         value = int(ram.group(1) or ram.group(2))
@@ -123,10 +145,31 @@ def _query_terms(query, *, color_span=None):
         text = text[:start] + " " + text[end:]
     text = _BUDGET.sub(" ", text)
     text = _RAM.sub(" ", text)
+    text = _IN_STOCK.sub(" ", text)
     for alias, brand in sorted(BRAND_ALIASES.items(), key=lambda item: -len(item[0])):
         text = re.sub(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", brand, text)
-    stop = {"برای", "خرید", "میخوام", "می", "خواهم", "با", "و", "یک", "به", "قیمت", "تومان"}
-    return " ".join(word for word in text.split() if word not in stop)
+    stop = {
+        "برای",
+        "خرید",
+        "میخوام",
+        "می",
+        "خوام",
+        "خواهم",
+        "با",
+        "و",
+        "یک",
+        "یه",
+        "به",
+        "قیمت",
+        "تومان",
+        "تومن",
+        "که",
+        "دارای",
+        "یکم",
+    }
+    return " ".join(
+        word for word in re.findall(r"[^\W_]+(?:[+./-][^\W_]+)*\+?", text) if word not in stop
+    )
 
 
 def search_products(
@@ -139,20 +182,29 @@ def search_products(
     mode="hybrid",
     sort="relevance",
     include_source_offers=True,
+    in_stock=False,
     **filters,
 ):
+    normalized_query = normalize_search_text(query)
     inferred = parse_query(query)
     category = category or inferred.get("category", "")
     if not category and any(filters.get(key) for key in CLOTHING_ATTRIBUTES):
         category = "clothing"
-    inferred_color, color_span = query_color(normalize_search_text(query), category)
-    selected_color = filters.get("color") or inferred_color
-    if selected_color:
-        filters["color"] = selected_color
-    max_price = max_price if max_price not in (None, "") else inferred.get("max_price")
-    color_budget = bool(selected_color) and any(
-        value not in (None, "") for value in (min_price, max_price)
+    appearance = APPEARANCE.search(normalized_query)
+    inferred_color, color_span = query_color(
+        normalized_query, category or ("visual" if appearance else "")
     )
+    if max_price in (None, "") and "max_price" in inferred:
+        budget = _BUDGET.search(normalized_query)
+        value = _budget_value(budget)
+        if budget["op"] in {"تا", "حداکثر"}:
+            max_price = int(value.to_integral_value(rounding=ROUND_FLOOR))
+        else:
+            max_price = int(value.to_integral_value(rounding=ROUND_CEILING)) - 1
+    min_price = None if min_price in (None, "") else int(min_price)
+    max_price = None if max_price in (None, "") else int(max_price)
+    budgeted = min_price is not None or max_price is not None
+    in_stock = in_stock or inferred.get("in_stock", False)
     qs = BaseProduct.objects.filter(live_data(), is_active=True).select_related(
         "category", "family"
     )
@@ -203,6 +255,43 @@ def search_products(
         if category != "clothing"
         else None
     )
+    if requested_model and (purpose := _PURPOSE.search(normalized_query)):
+        model_phrase = normalized_query[: purpose.start()]
+        _, phrase_color_span = query_color(model_phrase, category)
+        requested_model = (
+            model_query(_query_terms(model_phrase, color_span=phrase_color_span)) or requested_model
+        )
+    if requested_model and appearance:
+        model_phrase = normalized_query[: appearance.start()]
+        _, phrase_color_span = query_color(model_phrase, category)
+        visible_model = model_query(_query_terms(model_phrase, color_span=phrase_color_span))
+        explicit_model = re.search(r"(?<!\w)مدل\s+(\S+)", normalized_query[appearance.end() :])
+        requested_model = visible_model or (
+            model_query(explicit_model[1]) if explicit_model else None
+        )
+    intent = (
+        interpret_query(query)
+        if mode == "hybrid" and not requested_model and (appearance or len(terms.split()) >= 3)
+        else {}
+    )
+    description = intent.get("visual_description", "")
+    visual = (
+        visual_search(query, description)
+        if mode == "hybrid"
+        and not requested_model
+        and (appearance or inferred_color or description)
+        else None
+    )
+    preferred_color = inferred_color if visual and not filters.get("color") else ""
+    selected_color = filters.get("color") or ("" if preferred_color else inferred_color)
+    if selected_color:
+        filters["color"] = selected_color
+    product_terms = _query_terms(intent.get("product_terms", ""))
+    if not product_terms and appearance and (words := terms.split()):
+        product_terms = words[0]
+    product_phrase = (
+        re.compile(r"(?<!\w)" + re.escape(product_terms) + r"(?!\w)") if product_terms else None
+    )
     if requested_model:
         terms = " ".join(requested_model.tokens)
     vector_scores = np.zeros(len(products))
@@ -216,28 +305,78 @@ def search_products(
         vectorizer, matrix = _corpus_index(corpus)
         vector_scores = cosine_similarity(vectorizer.transform([terms]), matrix).ravel()
     result = []
+    offer_filters = {
+        key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)
+    }
     summaries = catalog_price_summaries(
         products,
-        **{key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)},
+        min_price=min_price,
+        max_price=max_price,
+        **{**offer_filters, **({"color": preferred_color} if preferred_color else {})},
     )
-    quotes = observed_price_quotes(
-        products,
-        **{key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)},
-    )
-    if color_budget:
-        # The amount and stock must describe the same selected color offer.
-        # Older observations remain available in broad inspection searches.
+    quotes = observed_price_quotes(products, **offer_filters)
+    if query or budgeted or in_stock:
+        # Search keeps provisional re-crawls in the separate merchant results.
+        quotes = {
+            product_id: [offer for offer in rows if offer.match_confirmed]
+            for product_id, rows in quotes.items()
+        }
+    if budgeted or in_stock:
+        # All hard constraints must hold on the same current, linked offer.
         quotes = {
             product_id: [
                 offer
                 for offer in rows
                 if offer.is_fresh
                 and offer.availability == "in_stock"
-                and offer.price_kind == "cash"
+                and (
+                    not budgeted
+                    or offer.price_kind == "cash"
+                    and (min_price is None or offer.price_toman >= min_price)
+                    and (max_price is None or offer.price_toman <= max_price)
+                )
             ]
             for product_id, rows in quotes.items()
         }
+    rejected_colors = set()
+    if preferred_color:
+        for pk, rows in quotes.items():
+            known_matches = [offer for offer in rows if color_matches(offer.color, preferred_color)]
+            quotes[pk] = known_matches or [
+                offer for offer in rows if not normalize_color(offer.color)
+            ]
+            if rows and not quotes[pk]:
+                rejected_colors.add(pk)
+    empty_summary = {"min_price": None, "store_count": 0}
+    eligible_products = [
+        product
+        for product in products
+        if product.pk not in rejected_colors
+        and (quotes.get(product.pk) or not (budgeted or in_stock or selected_color))
+    ]
+    photo_candidates = {}
+    if visual:
+        for product in eligible_products:
+            rows = quotes.get(product.pk, [])
+            photo_candidates[product.pk] = {
+                offer.variant.image_url: (
+                    1 if not preferred_color or offer.variant.image_color_confirmed else 0.85
+                )
+                for offer in rows
+                if offer.variant.image_url
+            }
+            # The canonical photo describes the product generally, not a specific offer.
+            if product.image_url:
+                photo_candidates[product.pk].setdefault(product.image_url, 0.85)
+    visual_scores = (
+        visual.scores(url for images in photo_candidates.values() for url in images)
+        if visual
+        else {}
+    )
+    eligible_ids = {product.pk for product in eligible_products}
     for i, product in enumerate(products):
+        if product.pk not in eligible_ids:
+            continue
         haystack = normalize_search_text(
             f"{product.title} {product.brand} {product.model} {product.category.name}"
             + (
@@ -248,6 +387,9 @@ def search_products(
         )
         tokens = terms.split()
         lexical = sum(token in haystack for token in tokens) / max(len(tokens), 1)
+        phrase_hit = product_phrase and product_phrase.search(haystack)
+        if phrase_hit:
+            lexical = min(1, lexical + 0.15)
         score = (
             lexical
             if mode == "lexical"
@@ -256,21 +398,33 @@ def search_products(
             else lexical * 0.6 + float(vector_scores[i]) * 0.4
         )
         exact_model = requested_model is not None and requested_model.matches(product)
-        if terms and score < 0.09 and not exact_model:
+        similarity = max(
+            (
+                visual_scores.get(url, 0) * weight
+                for url, weight in photo_candidates.get(product.pk, {}).items()
+            ),
+            default=0,
+        )
+        rows = quotes.get(product.pk, [])
+        confirmed_color = bool(preferred_color) and any(
+            color_matches(offer.color, preferred_color) for offer in rows
+        )
+        if preferred_color and not (confirmed_color or similarity):
             continue
-        summary = summaries.get(product.pk, {"min_price": None, "store_count": 0})
-        attach_price_display(product, quotes.get(product.pk, []), summary=summary)
+        if not category and product_phrase and not (phrase_hit or similarity):
+            continue
+        if terms and score < 0.09 and not exact_model and not similarity:
+            continue
+        summary = summaries.get(product.pk, empty_summary)
+        if (budgeted or in_stock or preferred_color) and not any(
+            offer.pk == summary.get("offer_id") for offer in rows
+        ):
+            summary = empty_summary
+        attach_price_display(product, rows, summary=summary)
         if filters.get("color") and product.display_price is None:
             continue
-        product.rank = score
-        if min_price not in (None, "") and (
-            product.display_price is None or product.display_price < int(min_price)
-        ):
-            continue
-        if max_price not in (None, "") and (
-            product.display_price is None or product.display_price > int(max_price)
-        ):
-            continue
+        product.matched_search_color = preferred_color if confirmed_color else ""
+        product.rank = visual_rank(score, similarity) + (0.35 if confirmed_color else 0)
         result.append(product)
     if sort == "price_asc":
         result.sort(key=lambda p: (p.display_price is None, p.display_price or 0))
@@ -308,6 +462,7 @@ def search_products(
                 attributes=requested,
                 min_price=min_price,
                 max_price=max_price,
+                in_stock=in_stock,
                 sort=sort,
                 **filters,
             )
@@ -330,6 +485,10 @@ def search_products(
                 attributes=requested,
                 min_price=min_price,
                 max_price=max_price,
+                in_stock=in_stock,
+                preferred_color=preferred_color,
+                product_terms=product_terms,
+                visual=visual,
                 sort=sort,
                 **filters,
             )
@@ -337,6 +496,7 @@ def search_products(
             else [],
         )
     output.selected_color = selected_color
+    output.requires_current_price = budgeted
     return output
 
 

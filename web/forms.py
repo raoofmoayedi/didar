@@ -9,8 +9,13 @@ class SearchForm(forms.Form):
     q = forms.CharField(required=False, max_length=200, label="جست‌وجو")
     category = forms.ChoiceField(required=False, label="دسته‌بندی")
     brand = forms.CharField(required=False, max_length=100, label="برند")
-    min_price = forms.IntegerField(required=False, min_value=0, label="از قیمت (تومان)")
-    max_price = forms.IntegerField(required=False, min_value=0, label="تا قیمت (تومان)")
+    min_price = forms.IntegerField(
+        required=False, min_value=0, max_value=2**63 - 1, label="از قیمت (تومان)"
+    )
+    max_price = forms.IntegerField(
+        required=False, min_value=0, max_value=2**63 - 1, label="تا قیمت (تومان)"
+    )
+    in_stock = forms.BooleanField(required=False, label="فقط موجود")
     ram_gb = forms.IntegerField(required=False, min_value=1, max_value=2048, label="رم (گیگابایت)")
     storage_gb = forms.IntegerField(
         required=False, min_value=1, max_value=1000000, label="حافظه (گیگابایت)"

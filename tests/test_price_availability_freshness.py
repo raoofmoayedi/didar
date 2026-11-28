@@ -279,15 +279,14 @@ def test_product_detail_explains_only_its_own_pending_replacement(
     assert list(response.context["offers"]) == []
 
 
-def test_source_price_is_available_in_search_filters_and_api(client, replacement_review):
+def test_unmatched_recrawl_matches_budget_as_a_separate_store_offer(client, replacement_review):
     product, _, replacement, review, _ = replacement_review
     review.delete()
     replacement.status = "unmatched"
     replacement.save(update_fields=["status"])
     response = client.get(reverse("search"), {"max_price": 19_000_000, "sort": "price_asc"})
-    items = list(response.context["page_obj"])
-    assert [item.pk for item in items] == [product.pk]
-    assert items[0].display_price == 19_000_000 and items[0].min_price is None
+    assert not list(response.context["page_obj"])
+    assert response.context["source_display_page"].paginator.count == 1
     assert client.get(reverse("search"), {"max_price": 18_000_000}).context["result_count"] == 0
     data = client.get(reverse("api_product", args=[product.pk])).json()
     assert data["min_price"] is None and data["offers"] == []
@@ -295,8 +294,13 @@ def test_source_price_is_available_in_search_filters_and_api(client, replacement
     assert data["display_price_kind"] == "observed"
     assert data["observed_offers"][0]["match_confirmed"] is False
     assert data["observed_offers"][0]["source_url"] == replacement.page.url
-    result = client.get(reverse("api_search"), {"max_price": 19_000_000}).json()["results"][0]
-    assert result["display_price"] == 19_000_000 and result["min_price"] is None
+    search = client.get(reverse("api_search"), {"max_price": 19_000_000}).json()
+    assert search["results"] == []
+    assert [offer["id"] for offer in search["source_offers"]] == [
+        replacement.offers.get().pk
+    ]
+    too_expensive = client.get(reverse("api_search"), {"max_price": 18_000_000}).json()
+    assert too_expensive["source_offer_count"] == 0
     filtered = client.get(reverse("api_product", args=[product.pk]), {"color": "white"}).json()
     assert filtered["display_price"] is None and filtered["observed_offers"] == []
     replacement.refresh_from_db()

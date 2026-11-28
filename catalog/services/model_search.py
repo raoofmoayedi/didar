@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 
 from catalog.profiles import BRAND_ALIASES, PROFILES, normalize_text
 from catalog.services.search_aliases import (
@@ -10,14 +11,18 @@ from catalog.services.search_aliases import (
     normalize_search_brand,
 )
 
-_CAPACITY = re.compile(r"(?<!\w)(\d+)\s*(?:gb|گیگابایت|گیگ)(?!\w)")
+_CAPACITY = re.compile(r"(?<![\w.])(\d+(?:[.٫]\d+)?)\s*(gb|گیگابایت|گیگ|tb|ترابایت|ترا)(?!\w)")
+_IPHONE_REGION = re.compile(r"(?<!\w)(za|zp|ch|ll|hn|kh|j|b|x)\s*[/]?\s*a(?!\w)")
+_IPHONE_HARDWARE = re.compile(r"(?<!\w)a\s*\d{4}(?!\w)")
 
 
 def model_tokens(text, *, strip_region=False):
     text = normalize_text(text)
     text = re.sub(r"(?<!\w)[45]\s*g(?!\w)", " ", text)
-    if strip_region and re.search(r"iphone|آیفون|ایفون|آی فون", text):
-        text = re.sub(r"(?<!\w)a\d{4}(?!\w)", " ", text)
+    if re.search(r"iphone|آیفون|ایفون|آی فون", text):
+        text = _IPHONE_REGION.sub(" " if strip_region else r" \1a ", text)
+        if strip_region:
+            text = _IPHONE_HARDWARE.sub(" ", text)
     text = text.replace("+", " plus ")
     text = re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", text)
     for alias, replacement in sorted(MODEL_ALIASES.items(), key=lambda item: -len(item[0])):
@@ -27,7 +32,12 @@ def model_tokens(text, *, strip_region=False):
 
 def query_storage(text):
     match = _CAPACITY.search(text)
-    return int(match.group(1)) if match else None
+    if not match:
+        return None
+    amount = Decimal(match[1].replace("٫", "."))
+    if match[2] in {"tb", "ترابایت", "ترا"}:
+        amount *= 1024
+    return int(amount) if 0 < amount <= 1_000_000 and amount == amount.to_integral_value() else None
 
 
 @dataclass(frozen=True)
@@ -36,6 +46,13 @@ class ModelQuery:
     brand: str = ""
     network: str = ""
 
+    @property
+    def region_requested(self):
+        model = " ".join(self.tokens)
+        return self.tokens[0] == "iphone" and bool(
+            _IPHONE_REGION.search(model) or _IPHONE_HARDWARE.search(model)
+        )
+
     def matches(self, product):
         if self.brand and normalize_search_brand(product.brand) != self.brand:
             return False
@@ -43,14 +60,7 @@ class ModelQuery:
             r"\s+", "", normalize_text(f"{product.model} {product.attributes.get('network', '')}")
         ):
             return False
-        region_requested = any(
-            token == "a"
-            and index + 1 < len(self.tokens)
-            and self.tokens[index + 1].isdigit()
-            and len(self.tokens[index + 1]) == 4
-            for index, token in enumerate(self.tokens)
-        )
-        tokens = model_tokens(product.model, strip_region=not region_requested)
+        tokens = model_tokens(product.model, strip_region=not self.region_requested)
         # Allow a missing family prefix (A57 -> Galaxy A57), but never an
         # unrequested suffix (iPhone 13 -> iPhone 13 Pro / Pro Max).
         exact = len(tokens) >= len(self.tokens) and tokens[-len(self.tokens) :] == self.tokens

@@ -70,6 +70,7 @@ def test_grouping_is_after_filtering_and_raw_api_is_preserved(client, clothing_p
     query = {"category": "clothing", "size": "l"}
     payload = client.get(reverse("api_search"), query).json()
     assert payload["source_offer_count"] == 4
+    assert {unavailable.pk, stale.pk} <= {v["id"] for v in payload["source_offers"]}
     assert payload["source_group_count"] == 1
     group = payload["source_groups"][0]
     assert group["min_price"] == 500
@@ -85,7 +86,7 @@ def test_grouping_is_after_filtering_and_raw_api_is_preserved(client, clothing_p
 
     query["max_price"] = 300
     payload = client.get(reverse("api_search"), query).json()
-    assert {v["id"] for v in payload["source_offers"]} == {unavailable.pk, stale.pk}
+    assert payload["source_offers"] == []
     assert payload["source_group_count"] == 0
     query["max_price"] = 900
     query["color"] = "black"

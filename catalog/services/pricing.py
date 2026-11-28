@@ -132,7 +132,9 @@ def eligible_offers(product, *, color="", condition="new", registration=None):
     return offers.order_by("price_toman", "pk")
 
 
-def price_summaries(products, *, color="", condition="new", registration=None):
+def price_summaries(
+    products, *, color="", condition="new", registration=None, min_price=None, max_price=None
+):
     """Aggregate one catalog page/search corpus with the same eligibility policy."""
     products = list(products)
     if not products:
@@ -141,6 +143,10 @@ def price_summaries(products, *, color="", condition="new", registration=None):
         variant__product_id__in=[p.pk for p in products]
     )
     offers = _exact_member_offers(offers, products)
+    if min_price not in (None, ""):
+        offers = offers.filter(price_toman__gte=min_price)
+    if max_price not in (None, ""):
+        offers = offers.filter(price_toman__lte=max_price)
     if color:
         offers = filter_color(offers, color)
     scoped = {p.pk: exact_registration(p) for p in products if exact_registration(p)}

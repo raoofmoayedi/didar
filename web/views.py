@@ -63,7 +63,7 @@ from catalog.services.pricing import (
     price_summary,
     requires_registration,
 )
-from catalog.services.search import parse_query, record_interaction, search_products
+from catalog.services.search import record_interaction, search_products
 from catalog.services.search_aliases import normalize_search_brand
 from catalog.services.variant_navigation import family_variants, source_variant_options
 from catalog.services.visibility import compatible_authenticity, live_data, live_offers
@@ -266,11 +266,9 @@ def search_data(request, category_slug=None):
     products.source_offer_page = Paginator(products.source_offers, 12).get_page(
         request.GET.get("offer_page")
     )
-    require_current_price = any(data.get(field) is not None for field in ("min_price", "max_price"))
-    require_current_price = require_current_price or parse_query(query).get("max_price") is not None
     group_options = {
         "sort": data.get("sort") or "relevance",
-        "require_current_price": require_current_price,
+        "require_current_price": products.requires_current_price,
     }
     products.source_display_groups = group_source_offers(products.source_offers, **group_options)
     filter_context = request.GET.copy()
@@ -294,11 +292,11 @@ def search_data(request, category_slug=None):
     )
     visible = {p.pk: p for p in [*page, *products.display_product_page, *products.alternatives]}
     for product in visible.values():
-        product.selected_color = selected_color
+        product.selected_color = selected_color or getattr(product, "matched_search_color", "")
     decorate(visible.values())
-    if selected_color:
-        query_string = urlencode({"color": selected_color})
-        for product in visible.values():
+    for product in visible.values():
+        if product.selected_color:
+            query_string = urlencode({"color": product.selected_color})
             product.detail_url = reverse("product", args=[product.pk]) + "?" + query_string
     return form, products, page
 

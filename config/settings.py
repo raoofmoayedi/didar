@@ -118,6 +118,14 @@ LLM_MODEL = os.getenv("LLM_MODEL", "")
 LLM_RESPONSE_FORMAT = os.getenv("LLM_RESPONSE_FORMAT", "json_object")
 LLM_TIMEOUT = 20
 LLM_LOCAL_TIMEOUT = os.getenv("LLM_LOCAL_TIMEOUT", "180")
+SEARCH_LLM_ENABLED = os.getenv("SEARCH_LLM_ENABLED", "0") == "1"
+SEARCH_LLM_ALLOW_REMOTE = os.getenv("SEARCH_LLM_ALLOW_REMOTE", "0") == "1"
+SEARCH_LLM_TIMEOUT = float(os.getenv("SEARCH_LLM_TIMEOUT", "1"))
+SEARCH_VISUAL_ENABLED = os.getenv("SEARCH_VISUAL_ENABLED", "0") == "1"
+SEARCH_VISUAL_MODEL_VERSION = os.getenv("SEARCH_VISUAL_MODEL_VERSION", "clip-b32-multilingual-v1")
+SEARCH_VISUAL_TEXT_MODEL = os.getenv("SEARCH_VISUAL_TEXT_MODEL", "")
+SEARCH_VISUAL_IMAGE_MODEL = os.getenv("SEARCH_VISUAL_IMAGE_MODEL", "")
+SEARCH_VISUAL_MIN_SIMILARITY = float(os.getenv("SEARCH_VISUAL_MIN_SIMILARITY", "0.22"))
 # Legacy settings are retained as inert values for old deployment files.
 # Only an explicit diagnostic command may call a model for catalog evidence.
 LLM_AUTO_MATCH_ENABLED = False
