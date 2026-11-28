@@ -17,6 +17,7 @@ from catalog.comparison_identity import (
     normalize_package_type,
 )
 from catalog.exact_identity import EXACT_CONTRACT
+from catalog.macbook import macbook_title_facts
 from catalog.models import BaseProduct, SourceVariant
 from catalog.profiles import UNKNOWN, normalize_brand, normalize_gtin, normalize_text
 from ingestion.retailer_claims import explicit_package
@@ -91,6 +92,18 @@ def _source_proof(variant, identity=None):
         return None
     if identity.profile_identifier == "part_number" and not observed("part_number", normalize_text):
         return None
+    if identity.package_basis == "apple_retail_part":
+        selected_title = entity.get("title", "") if isinstance(entity, dict) else ""
+        title_facts = macbook_title_facts(selected_title)
+        if (
+            not marked
+            or title_facts.get("part_number") != identity.model
+            or title_facts.get("cpu") != identity.attributes["cpu"]
+        ):
+            return None
+        _, title_package = explicit_package({}, selected_title, identity.model)
+        if title_package["status"] in {"ambiguous", "conflict"}:
+            return None
     if identity.package_basis == "declared" and not observed("package", normalize_package_type):
         return None
     if identity.package_basis == "contents" and not observed(
@@ -119,7 +132,7 @@ def _source_proof(variant, identity=None):
         return None
     return {
         **source_evidence_context(variant, linked=linked),
-        "trusted_source": trusted,
+        "trusted_source": trusted and identity.package_basis != "apple_retail_part",
         "package_basis": identity.package_basis,
     }
 

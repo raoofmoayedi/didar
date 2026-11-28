@@ -49,6 +49,7 @@ from catalog.services.color_display import (
 from catalog.services.observed_pricing import (
     observed_price_quotes,
     observed_price_summary,
+    public_observed_offer,
     public_observed_offers,
 )
 from catalog.services.price_display import attach_price_display
@@ -652,10 +653,11 @@ def submit_report(request):
 
 @require_POST
 def visit_offer(request, pk):
-    from catalog.services.observed_pricing import public_observed_offers
     from ingestion.http import CrawlError, validate_source_url
 
-    offer = get_object_or_404(public_observed_offers(), pk=pk)
+    offer = public_observed_offer(pk)
+    if offer is None:
+        raise Http404
     if (
         offer.seller.is_demo
         or offer.variant.page.source.store.is_demo
@@ -738,9 +740,11 @@ def clothing_group_detail(request, page_id, seller_id):
 
 @require_GET
 def offer_detail(request, pk):
-    from catalog.services.observed_pricing import public_observed_offers
-
-    offer = get_object_or_404(public_observed_offers(), pk=pk)
+    offer = public_observed_offer(pk)
+    if offer is None:
+        raise Http404
+    if offer.pk != pk:
+        return redirect("offer", pk=offer.pk)
     qualify_offer_images([offer])
     variant = offer.variant
     attributes = variant.attributes if isinstance(variant.attributes, dict) else {}

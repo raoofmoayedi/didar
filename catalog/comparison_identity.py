@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 
 from .exact_identity import StrictIdentity, strict_identity
+from .macbook import apple_retail_part, apple_silicon_chip
 from .profiles import (
     EXACT_FIELDS,
     UNKNOWN,
@@ -126,6 +127,7 @@ _OFFER_AND_PROVENANCE = {
     "availability",
     "merchant_name",
     "comparison_contract",
+    "replayed_from_variant",
 }
 
 
@@ -235,6 +237,25 @@ def _version_fixed_fields(category, attrs):
     return set(), ""
 
 
+def _macbook_retail_unit(category, identity, attrs):
+    part = apple_retail_part(attrs.get("part_number"))
+    return (
+        category == "laptop"
+        and identity.brand == "apple"
+        and attrs.get("macbook_retail_unit") is True
+        and part
+        and identity.model == part
+        and apple_silicon_chip(attrs.get("cpu"))
+        and attrs.get("package") in {None, "standard"}
+        and not attrs.get("package_signature")
+        and attrs.get("pack_count") in {None, 1}
+        and attrs.get("disk_type") in {None, "ssd"}
+        and attrs.get("gpu_memory_type") in {None, "shared"}
+        and not attrs.get("hdd_gb")
+        and not attrs.get("vram_gb")
+    )
+
+
 def comparison_identity(category, brand, model, attributes, *, contract=None):
     """Project a complete, orderable identity without inventing a default package."""
     if contract is None:
@@ -312,6 +333,22 @@ def comparison_identity(category, brand, model, attributes, *, contract=None):
     identifier = ""
     if contract == COMPARISON_CONTRACT and category != "clothing":
         fixed_fields, identifier = _version_fixed_fields(category, attrs)
+        if _macbook_retail_unit(category, baseline, attrs):
+            # The selected Apple retail part fixes graphics and panel details.
+            # RAM and storage must still be observed for the offered unit.
+            basis, identifier = "apple_retail_part", "part_number"
+            fixed_fields |= {
+                "package",
+                "pack_count",
+                "gpu",
+                "gpu_memory_type",
+                "vram_gb",
+                "disk_type",
+                "ssd_gb",
+                "screen_inches",
+                "resolution",
+                "panel",
+            }
         extra.update(fixed_fields)
         missing = [field for field in missing if field not in fixed_fields]
         if attrs.get("sim_configuration") == "esim_only" and "sim_count" not in attrs:

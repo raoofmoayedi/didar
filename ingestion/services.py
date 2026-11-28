@@ -38,6 +38,7 @@ from .identity_evidence import (
     source_identity_attributes,
 )
 from .leases import CrawlLeaseLost, assert_crawl_lease
+from .macbook_evidence import materialize_macbook_identity
 from .money import RecordError, parse_money, price_terms
 from .product_images import cache_source_images
 
@@ -136,7 +137,11 @@ def _prepare(source, record):
                 raise RecordError(f"Unknown category: {category_slug}") from exc
         category = categories[category_slug]
         brand = normalize_brand(_text(item.get("brand", record.get("brand")), "brand", 100))
-        model = normalize_text(_text(item.get("model", record.get("model")), "model", 150))
+        if public_identity:
+            materialize_macbook_identity(raw, raw_items[index], category_slug)
+        model = normalize_text(
+            _text(raw_items[index].get("model", record.get("model")), "model", 150)
+        )
         external_id = _text(
             item.get("external_id", "default"), "variant external_id", 200, required=True
         )
@@ -159,6 +164,10 @@ def _prepare(source, record):
             or attrs.get("identity_contract") == EXACT_CONTRACT
             or common_attrs.get("identity_contract") == EXACT_CONTRACT,
         )
+        attributes.pop("replayed_from_variant", None)
+        attributes.pop("macbook_retail_unit", None)
+        if raw_items[index].get("_model_evidence", {}).get("kind") == "selected_title_part":
+            attributes["macbook_retail_unit"] = True
         if attributes.get("identity_contract") == EXACT_CONTRACT:
             raw_items[index]["_identity_contract"] = EXACT_CONTRACT
             raw_items[index]["_identity_evidence"] = identity_evidence
@@ -257,7 +266,27 @@ def _observation_payload(offer_data):
     }
 
 
-def _check_observation(current, existing_offer, variant_data, offer_data, observed_at):
+def _check_observation(current, existing_offer, variant_data, offer_data, observed_at, *, replay):
+    if replay is not None:
+        if (
+            not current
+            or not existing_offer
+            or existing_offer.last_seen_at != observed_at
+            or current.human_verified
+            or current.product_id
+            or current.brand != "apple"
+            or current.category.slug != "laptop"
+            or current.page_id != replay.page_id
+            or current.title != variant_data["title"]
+            or current.image_url != variant_data["image_url"]
+            or existing_offer.observations.order_by("-observed_at", "-pk")
+            .values_list("snapshot_id", flat=True)
+            .first()
+            != replay.pk
+            or any(getattr(existing_offer, field) != value for field, value in offer_data.items())
+        ):
+            raise RecordError("Stored MacBook evidence no longer describes the current offer")
+        return
     if current is None:
         return
     if current.identity_hash != variant_data["identity_hash"]:
@@ -288,7 +317,7 @@ def _check_observation(current, existing_offer, variant_data, offer_data, observ
             )
 
 
-def ingest_record(source, record, *, observed_at=None, dry_run=False):
+def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_snapshot_id=None):
     """Ingest one page atomically and return its current SourceVariant instances.
 
     Dry-run performs validation and returns unsaved previews (``pk is None``).
@@ -297,6 +326,16 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
     transitions always append observations; past measurements are never changed.
     """
     explicit_time = observed_at is not None
+    replay = None
+    if replay_snapshot_id is not None:
+        replay = PageSnapshot.objects.filter(pk=replay_snapshot_id, page__source=source).first()
+        if (
+            not explicit_time
+            or source.adapter != "jsonld"
+            or not replay
+            or replay.raw_data != record
+        ):
+            raise RecordError("Reprocessing requires the original stored JSON-LD record")
     observed_at = observed_at or timezone.now()
     if timezone.is_naive(observed_at):
         raise RecordError("observed_at must include a timezone")
@@ -318,7 +357,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
                 .first()
             )
             offer = current.offers.filter(seller=source.store).first() if current else None
-            _check_observation(current, offer, variant_data, offer_data, observed_at)
+            _check_observation(current, offer, variant_data, offer_data, observed_at, replay=replay)
             variant = SourceVariant(page=page, **variant_data)
             variant.preview_offer = offer_data
             result.append(variant)
@@ -354,8 +393,12 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
             )
             current = revisions.filter(is_current=True).order_by("-revision").first()
             existing_offer = current.offers.filter(seller=source.store).first() if current else None
-            _check_observation(current, existing_offer, variant_data, offer_data, observed_at)
+            _check_observation(
+                current, existing_offer, variant_data, offer_data, observed_at, replay=replay
+            )
             if current and current.identity_hash != variant_data["identity_hash"]:
+                if replay is not None:
+                    variant_data["attributes"]["replayed_from_variant"] = current.pk
                 current.is_current = False
                 current.save(update_fields=["is_current"])
                 current.offers.update(availability="discontinued")
@@ -374,6 +417,10 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False):
             else:
                 if existing_offer is None or observed_at >= existing_offer.last_seen_at:
                     old_image = current.image_url
+                    if current.product_id and not current.attributes.get("macbook_retail_unit"):
+                        variant_data["attributes"].pop("macbook_retail_unit", None)
+                    if replayed_from := current.attributes.get("replayed_from_variant"):
+                        variant_data["attributes"]["replayed_from_variant"] = replayed_from
                     for field, value in variant_data.items():
                         setattr(current, field, value)
                     # Backfilled evidence must not regress current display metadata.

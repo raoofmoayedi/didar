@@ -61,6 +61,26 @@ def public_observed_offers(*, now=None, include_unpriced=False, unlinked_only=Fa
     return offers if include_unpriced else offers.filter(price_toman__gt=0)
 
 
+def public_observed_offer(pk):
+    offers = public_observed_offers()
+    offer = offers.filter(pk=pk).first()
+    if offer is not None:
+        return offer
+    previous = (
+        Offer.objects.filter(pk=pk, variant__is_current=False)
+        .values("seller_id", "variant_id", "variant__page_id", "variant__external_id")
+        .first()
+    )
+    if previous:
+        return offers.filter(
+            seller_id=previous["seller_id"],
+            variant__page_id=previous["variant__page_id"],
+            variant__external_id=previous["variant__external_id"],
+            variant__attributes__replayed_from_variant=previous["variant_id"],
+        ).first()
+    return None
+
+
 def _compatible_lineage(variant, product, category_slug):
     from catalog.comparison_identity import comparison_conflicts, is_comparison_catalog
 
