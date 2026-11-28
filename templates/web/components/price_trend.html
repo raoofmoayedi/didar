@@ -1,0 +1,28 @@
+{% load market %}
+<section id="history" class="item-section item-history" aria-labelledby="history-heading">
+  <h2 id="history-heading">روند قیمت</h2>
+  <p class="item-history-caption">{{ caption }}</p>
+  {% if chart %}
+    {% if chart.count > 1 %}
+      <div class="item-history-range">
+        <div><span>کمترین</span><strong>{{ chart.min|money }}</strong></div>
+        <div><span>بیشترین</span><strong>{{ chart.max|money }}</strong></div>
+      </div>
+      <svg class="history-chart" viewBox="0 0 800 190" preserveAspectRatio="none" role="img" aria-label="روند قیمت در {{ chart.count|fa }} روز">
+        <path class="chart-grid" d="M30 45H770M30 100H770M30 155H770"/>
+        <polyline points="{{ chart.points }}" fill="none"/><circle cx="{{ chart.last_point.0 }}" cy="{{ chart.last_point.1 }}" r="5"/>
+      </svg>
+      <div class="chart-dates" dir="ltr"><time datetime="{{ chart.first }}">{{ chart.first|fa }}</time><time datetime="{{ chart.last }}">{{ chart.last|fa }}</time></div>
+    {% else %}
+      <p class="item-history-single">{{ chart.min|money }} تومان در <time datetime="{{ chart.first }}">{{ chart.first|fa }}</time></p>
+    {% endif %}
+    <details class="history-data">
+      <summary>جدول تغییرات قیمت</summary>
+      <table><thead><tr><th scope="col">تاریخ</th><th scope="col">قیمت (تومان)</th></tr></thead><tbody>
+        {% for row in history %}<tr><td>{{ row.day|fa }}</td><td>{{ row.price|money }}</td></tr>{% endfor %}
+      </tbody></table>
+    </details>
+  {% else %}
+    <p class="item-history-empty">هنوز تاریخچهٔ قابل مقایسه‌ای ثبت نشده است.</p>
+  {% endif %}
+</section>

@@ -88,7 +88,7 @@ def observed_browser_catalog(transactional_db, settings):
             ("category", reverse("category", args=[category.slug]), ".product-card .card-price"),
             ("product", reverse("product", args=[product.pk]), ".detail-price"),
             ("store", reverse("store", args=[store.slug]), "#source-offers"),
-            ("offer", reverse("offer", args=[offer.pk]), ".spec-list"),
+            ("offer", reverse("offer", args=[offer.pk]), ".seller-offer-amount"),
         ],
     }
 

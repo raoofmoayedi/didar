@@ -56,7 +56,10 @@ def pending_offer(settings):
     )
 
 
-def test_unmatched_offer_price_is_visible_without_changing_review_or_match(client, pending_offer):
+def test_unmatched_offer_price_is_visible_without_changing_review_or_match(
+    client, pending_offer, settings
+):
+    settings.CSRF_COOKIE_SECURE = True
     before_seen = pending_offer.last_seen_at
     detail = client.get(reverse("offer", args=[pending_offer.pk]))
     assert detail.status_code == 200
@@ -71,6 +74,12 @@ def test_unmatched_offer_price_is_visible_without_changing_review_or_match(clien
     assert pending_offer.variant.title in html
     assert "حافظه (گیگابایت)" in html
     assert pending_offer.variant.page.url in html
+    page = BeautifulSoup(detail.content, "html.parser")
+    assert page.select_one(".item-detail-main #offers .seller-offer-buy a")["href"] == (
+        pending_offer.variant.page.url
+    )
+    assert page.select_one(".item-detail-side #history")
+    assert page.select_one(".item-detail-side details.spec-disclosure")
     store = client.get(reverse("store", args=[pending_offer.seller.slug]))
     assert store.status_code == 200
     assert store.context["page_obj"].paginator.count == 0
@@ -152,6 +161,38 @@ def test_unmatched_visit_keeps_safe_redirect_without_creating_product_interactio
     assert not InteractionEvent.objects.exists()
     assert not BaseProduct.objects.exists()
     assert pending_offer.variant.reviews.get().status == "pending"
+
+
+def test_offer_chart_only_uses_comparable_cash_observations(client, pending_offer):
+    terms = {
+        "price_kind": "cash",
+        "condition": pending_offer.condition,
+        "registration": pending_offer.registration,
+        "color": pending_offer.color,
+    }
+    now = timezone.now()
+    for index, (day, price, availability, changes) in enumerate(
+        (
+            (3, 21_000_000, "in_stock", {}),
+            (2, 20_000_000, "in_stock", {}),
+            (2, 22_000_000, "in_stock", {}),
+            (2, 1, "out_of_stock", {}),
+            (2, 2, "in_stock", {"price_kind": "installment"}),
+            (2, 3, "in_stock", {"registration": "unregistered"}),
+            (2, 4, "in_stock", {"color": "black"}),
+        )
+    ):
+        PriceObservation.objects.create(
+            offer=pending_offer,
+            price_toman=price,
+            availability=availability,
+            conditions={**terms, **changes},
+            event_key=f"trend-{index}",
+            observed_at=now - timedelta(days=day),
+        )
+    detail = client.get(reverse("offer", args=[pending_offer.pk]))
+    assert [item["price"] for item in detail.context["history"]] == [21_000_000, 20_000_000]
+    assert detail.context["chart"]["count"] == 2
 
 
 def test_linked_visit_still_records_the_product_interaction(client, pending_offer):
@@ -308,8 +349,14 @@ def test_raw_offer_redirect_is_post_and_csrf_protected(pending_offer):
     endpoint = reverse("visit_offer", args=[pending_offer.pk])
     assert browser.get(endpoint).status_code == 405
     assert browser.post(endpoint).status_code == 403
-    browser.get(reverse("offer", args=[pending_offer.pk]))
-    response = browser.post(endpoint, {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value})
+    offer_path = reverse("offer", args=[pending_offer.pk])
+    browser.get(offer_path, secure=True)
+    response = browser.post(
+        endpoint,
+        {"csrfmiddlewaretoken": browser.cookies["csrftoken"].value},
+        secure=True,
+        HTTP_REFERER=f"https://testserver{offer_path}",
+    )
     assert response.status_code == 302 and response.url == pending_offer.variant.page.url
 
 

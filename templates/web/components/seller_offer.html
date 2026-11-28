@@ -1,0 +1,43 @@
+{% load market %}
+{% url 'offer' offer.pk as offer_path %}
+<article class="seller-offer">
+  <div class="seller-offer-content">
+    <a class="seller-offer-name" href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a>
+    {% if offer.merchant_name and offer.merchant_name != offer.seller.name %}
+      <span class="seller-offer-meta">عرضه در {{ offer.seller.name }}</span>
+    {% endif %}
+    {% if not standalone %}
+      <a class="seller-offer-title" href="{{ offer_path }}" dir="auto">{{ offer.variant.title|default:offer.variant.page.title }}</a>
+    {% endif %}
+    {% if observed %}
+      {% include 'web/observed_price_status.html' %}
+    {% else %}
+      <div class="seller-offer-terms"><span>{{ offer.condition|display }}</span>{% if offer.registration != 'not_applicable' %}<span>{{ offer.registration|display }}</span>{% endif %}</div>
+    {% endif %}
+    <div class="seller-offer-meta">
+      {% if offer.color %}<span>{{ offer.color }}</span>{% endif %}
+      <span>{{ offer.warranty|default:'گارانتی اعلام نشده' }}</span>
+    </div>
+    <time class="seller-offer-time" datetime="{{ offer.last_seen_at|date:'c' }}">آخرین مشاهده {{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time>
+  </div>
+  <div class="seller-offer-buy">
+    <div class="seller-offer-amount">
+      {% include 'web/components/price.html' with price=offer.price_toman only %}
+      {% if offer.price_kind == 'installment' %}<small>اقساطی</small>{% endif %}
+    </div>
+    <div class="seller-offer-meta">
+      {% if offer.shipping_toman == None %}ارسال اعلام نشده{% elif offer.shipping_toman == 0 %}ارسال رایگان{% else %}ارسال {{ offer.shipping_toman|money }} تومان{% endif %}
+    </div>
+    {% with source_link=offer.variant.page|source_product_url %}
+      {% if is_demo_offer or offer.seller.is_demo or offer.variant.page.source.store.is_demo or product.is_demo %}
+        <span class="demo-badge inline">داده نمونه</span>
+      {% elif source_link %}
+        {% if use_visit_form %}
+          <form method="post" action="{% url 'visit_offer' offer.pk %}">{% csrf_token %}<button class="item-primary" type="submit">رفتن به فروشگاه ↗</button></form>
+        {% else %}
+          <a class="item-primary" href="{{ source_link }}" target="_blank" rel="noopener noreferrer">رفتن به فروشگاه ↗</a>
+        {% endif %}
+      {% endif %}
+    {% endwith %}
+  </div>
+</article>

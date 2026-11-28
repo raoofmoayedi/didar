@@ -267,6 +267,28 @@ def price_history(product, *, color="", condition="new", registration=None):
     return [{"day": day, "price": price} for day, price in sorted(days.items())]
 
 
+def offer_price_history(offer):
+    """Daily cash observations for this seller and the offer's current scope."""
+    if offer.price_kind != "cash":
+        return []
+    observations = offer.observations.filter(
+        price_toman__gt=0,
+        availability="in_stock",
+        conditions__price_kind="cash",
+        conditions__condition=offer.condition,
+        conditions__registration=offer.registration,
+        observed_at__lte=timezone.now() + timedelta(minutes=5),
+    ).values_list("observed_at", "price_toman", "conditions")
+    color = normalize_color(offer.color)
+    days = {}
+    for observed_at, price, conditions in observations.iterator():
+        if normalize_color(conditions.get("color")) != color:
+            continue
+        day = timezone.localtime(observed_at).date().isoformat()
+        days[day] = min(days.get(day, price), price)
+    return [{"day": day, "price": price} for day, price in sorted(days.items())]
+
+
 def _cohort(offer):
     return (
         normalize_color(offer.color),

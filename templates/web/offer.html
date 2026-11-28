@@ -1,32 +1,56 @@
-{% extends 'web/base.html' %}{% load market %}
-{% block title %}جزئیات پیشنهاد {{ offer.display_seller }} · دیدار{% endblock %}
+{% extends 'web/base.html' %}{% load static market %}
+{% block title %}{{ offer_title }} · {{ offer.display_seller }} · دیدار{% endblock %}
+{% block body_class %}item-detail-view{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/item-detail.css' %}">{% endblock %}
 {% block content %}
-<nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span>{% if product %}<a href="{% url 'product' product.pk %}">{{ product.title }}</a>{% else %}<a href="{% url 'store' offer.seller.slug %}">{{ offer.seller.name }}</a>{% endif %}<span>/</span><span>جزئیات پیشنهاد</span></nav>
-<section class="panel section-panel">
-  <div class="section-heading"><div><h1>پیشنهاد {{ offer.display_seller }}</h1>{% if offer.merchant_name and offer.merchant_name != offer.seller.name %}<p class="muted">عرضه در {{ offer.seller.name }}</p>{% endif %}<p dir="auto">{{ offer_title }}</p></div>{% if is_demo_offer %}<span class="demo-badge inline">داده نمونه</span>{% endif %}</div>
-  {% if is_demo_offer %}<p class="demo-notice">این پیشنهاد صرفاً دادهٔ آزمایشی است. فروشگاه، نشانی منبع و قیمت برای نمایش عملکرد سامانه‌اند و خرید واقعی از این صفحه انجام نمی‌شود.</p>{% endif %}
-  {% include 'web/observed_price_status.html' with offer=offer %}
-  <div class="source-offer-detail-photo">{% include 'web/product_visual.html' with category_slug=offer.variant.category.slug visual_product=offer.variant %}</div>
-  {% if offer.color and offer.variant.image_url %}<p class="muted">{% if offer|offer_image_confirmed %}عکس متناظر با رنگ {{ offer.color }} در فروشگاه{% else %}تصویر عمومی محصول؛ رنگ عکس تأیید نشده است{% endif %}</p>{% endif %}
-  {% include 'web/components/variant_options.html' with variant_options=family_variants heading='گزینه‌های این فروشگاه' only %}
-  <div class="detail-columns">
-    <div><dl class="spec-list">
-      <div><dt>آخرین قیمت ثبت‌شده</dt><dd>{{ offer.price_toman|money }} تومان</dd></div>
-      <div><dt>نوع قیمت</dt><dd>{{ offer.price_kind|display }}</dd></div>
-      <div><dt>هزینهٔ ارسال</dt><dd>{% if offer.shipping_toman == None %}اعلام نشده{% else %}{{ offer.shipping_toman|money }} تومان{% endif %}</dd></div>
-      <div><dt>رنگ</dt><dd>{{ offer.color|default:'اعلام نشده' }}</dd></div>
-      <div><dt>وضعیت کالا</dt><dd>{{ offer.condition|display }}</dd></div>
-      <div><dt>موجودی هنگام مشاهده</dt><dd>{{ offer.availability|display }}</dd></div>
-      <div><dt>گارانتی</dt><dd>{{ offer.warranty|default:'اعلام نشده' }}</dd></div>
-      <div><dt>رجیستری</dt><dd>{{ offer.registration|display }}</dd></div>
-      <div><dt>آخرین مشاهده</dt><dd>{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</dd></div>
-    </dl></div>
-    <div>
-      {% include 'web/components/product_specs.html' with specs=specs source_specs=source_specs only %}
-      {% if source_url %}<p class="help-text"><a href="{{ source_url }}" target="_blank" rel="noopener noreferrer">لینک اصلی محصول ↗</a></p>{% endif %}
+<nav class="breadcrumbs" aria-label="مسیر صفحه">
+  <a href="{% url 'home' %}">دیدار</a><span>/</span>
+  <a href="{% url 'category' offer.variant.category.slug %}">{{ offer.variant.category.name }}</a><span>/</span>
+  {% if product %}<a href="{% url 'product' product.pk %}">{{ product.title }}</a>{% else %}<a href="{% url 'store' offer.seller.slug %}">{{ offer.seller.name }}</a>{% endif %}
+</nav>
+<div class="item-detail-grid">
+  <div class="item-detail-main">
+<section class="item-overview">
+  <figure class="item-media">
+    {% include 'web/product_visual.html' with category_slug=offer.variant.category.slug visual_product=offer.variant %}
+    {% if offer.color and offer.variant.image_url %}
+      <figcaption>{% if offer|offer_image_confirmed %}عکس متناظر با رنگ {{ offer.color }} در فروشگاه{% else %}تصویر عمومی محصول؛ رنگ عکس تأیید نشده است{% endif %}</figcaption>
+    {% endif %}
+  </figure>
+  <div class="item-intro">
+    <h1 dir="auto">{{ offer_title }}</h1>
+    {% if offer.variant.model %}<p class="item-model"><bdi>{{ offer.variant.model }}</bdi></p>{% endif %}
+    <div class="item-overview-price detail-price">
+      <span>آخرین قیمت ثبت‌شده</span>
+      <div>{% include 'web/components/price.html' with price=offer.price_toman only %}</div>
+    </div>
+    <div class="item-actions">
+      <a class="item-primary" href="#offers">فروشگاه و قیمت ↓</a>
+      {% if product %}<a class="item-link" href="{% url 'product' product.pk %}">مقایسه با دیگر فروشگاه‌ها</a>{% endif %}
+      {% if clothing_group_url %}<a class="item-link" href="{{ clothing_group_url }}">همهٔ سایزها و رنگ‌ها</a>{% endif %}
     </div>
   </div>
-  {% if clothing_group_url %}<div class="inline-actions"><a class="button secondary" href="{{ clothing_group_url }}">همهٔ سایزها و رنگ‌ها</a></div>{% endif %}
-  <div class="inline-actions" style="margin-top:24px">{% if product %}<a class="button secondary" href="{% url 'product' product.pk %}">مقایسه با دیگر فروشگاه‌ها</a>{% endif %}<a class="button secondary" href="{% url 'store' offer.seller.slug %}">صفحهٔ فروشگاه</a>{% if source_url %}<form method="post" action="{% url 'visit_offer' offer.pk %}">{% csrf_token %}<button class="button" type="submit">رفتن به فروشگاه ↗</button></form>{% endif %}</div>
 </section>
+{% if is_demo_offer %}<p class="demo-notice">این پیشنهاد دادهٔ آزمایشی است و امکان خرید ندارد.</p>{% endif %}
+<nav class="item-section-nav" aria-label="بخش‌های پیشنهاد">
+  <a href="#offers">فروشگاه و قیمت</a>
+  {% if family_variants %}<a href="#options">گزینه‌ها</a>{% endif %}
+  <a href="#history">روند قیمت</a>
+  <a href="#specifications">مشخصات فنی</a>
+</nav>
+<section id="offers" class="item-section" aria-labelledby="offers-heading">
+  <h2 id="offers-heading">فروشگاه و قیمت</h2>
+  {% include 'web/components/seller_offer.html' with observed=True standalone=True %}
+</section>
+{% if family_variants %}
+  <section id="options" class="item-section">
+    {% include 'web/components/variant_options.html' with variant_options=family_variants heading='گزینه‌های این فروشگاه' only %}
+  </section>
+{% endif %}
+  </div>
+  <aside class="item-detail-side" aria-label="روند قیمت و مشخصات">
+    {% include 'web/components/price_trend.html' with caption='قیمت نقدی ثبت‌شده برای همین پیشنهاد' chart=chart history=history only %}
+    {% include 'web/components/product_specs.html' with specs=specs source_specs=source_specs anchor='specifications' panel=True only %}
+  </aside>
+</div>
 {% endblock %}

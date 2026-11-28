@@ -56,6 +56,7 @@ from catalog.services.pricing import (
     catalog_sellers,
     eligible_offers,
     exact_registration,
+    offer_price_history,
     price_anomalies,
     price_history,
     price_summary,
@@ -508,6 +509,7 @@ def product_detail(request, pk):
         {
             "product": product,
             "specs": product_rows(product),
+            "use_visit_form": request.is_secure() or not settings.CSRF_COOKIE_SECURE,
             "summary": summary,
             "display_summary": display_summary,
             "price_source": offer_source(headline_offer) if headline_offer else None,
@@ -788,6 +790,7 @@ def offer_detail(request, pk):
         or variant.page.source.store.is_demo
         or bool(variant.product_id and variant.product.is_demo)
     )
+    history = offer_price_history(offer)
     return render(
         request,
         "web/offer.html",
@@ -797,7 +800,10 @@ def offer_detail(request, pk):
             "offer_title": variant.title or variant.page.title,
             "specs": specs,
             "source_specs": source_specs,
+            "history": history,
+            "chart": history_chart(history),
             "is_demo_offer": is_demo_offer,
+            "use_visit_form": request.is_secure() or not settings.CSRF_COOKIE_SECURE,
             "source_url": "" if is_demo_offer else source_product_url(variant.page),
             "family_variants": source_variant_options(offer),
             "clothing_group_url": (
