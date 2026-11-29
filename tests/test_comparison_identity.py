@@ -2,7 +2,11 @@
 
 import pytest
 
-from catalog.comparison_identity import comparison_identity, normalize_package_signature
+from catalog.comparison_identity import (
+    PACKAGE_REQUIRED_COMPARISON_CONTRACT,
+    comparison_identity,
+    normalize_package_signature,
+)
 from catalog.exact_identity import strict_identity
 
 
@@ -42,9 +46,16 @@ def test_package_signatures_preserve_quantity_punctuation_and_unknowns():
         assert normalize_package_signature(ambiguous) == ""
 
 
-def test_unknown_package_is_not_default_standard_and_valid_gtin_is_an_alternative():
+def test_ordinary_box_does_not_affect_new_comparison_identity():
     missing = comparison_identity("phone", "example", "x", phone())
-    assert not missing.eligible and "package" in missing.missing
+    standard = comparison_identity("phone", "example", "x", phone(package="standard"))
+    assert missing.eligible and "package" not in missing.missing
+    assert missing.key == standard.key and missing.package_basis == "ordinary"
+    assert "package" not in missing.attributes and "package" not in standard.attributes
+    legacy = comparison_identity(
+        "phone", "example", "x", phone(), contract=PACKAGE_REQUIRED_COMPARISON_CONTRACT
+    )
+    assert not legacy.eligible and "package" in legacy.missing
     proven = comparison_identity("phone", "example", "x", phone(gtin="4006381333931"))
     assert proven.eligible and proven.package_basis == "gtin"
     assert "package" not in proven.attributes
@@ -56,6 +67,8 @@ def test_unknown_package_is_not_default_standard_and_valid_gtin_is_an_alternativ
 
 
 def test_camera_contents_without_exact_lens_or_selected_unit_identifier_are_incomplete():
+    unknown = comparison_identity("camera", "example", "x", {})
+    assert not unknown.eligible and "lens" in unknown.missing
     bare_list = {"package_signature": "camera body, lens"}
     incomplete = comparison_identity("camera", "example", "x", bare_list)
     assert not incomplete.eligible and "lens" in incomplete.missing

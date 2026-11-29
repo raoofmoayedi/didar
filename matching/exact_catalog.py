@@ -8,6 +8,7 @@ from django.db import transaction
 from catalog.colors import normalize_color
 from catalog.comparison_identity import (
     COMPARISON_CONTRACT,
+    PACKAGE_REQUIRED_COMPARISON_CONTRACT,
     canonical_attributes,
     catalog_identity,
     comparison_identity,
@@ -56,18 +57,25 @@ def _source_proof(variant, identity=None):
         and provenance.get("version") == 1
     )
     item = linked["item"]
+    identity = identity or exact_identity_for(variant)
+    gaps = selected_scope_gaps(variant, item)
+    if (
+        identity.contract == COMPARISON_CONTRACT
+        and "package" not in identity.attributes
+        and normalize_package_type(variant.attributes.get("package")) == "standard"
+    ):
+        gaps = [field for field in gaps if field != "package"]
     marked = bool(
         variant.attributes.get("identity_contract") == EXACT_CONTRACT
         and isinstance(item, dict)
         and item.get("_identity_evidence")
-        and not selected_scope_gaps(variant, item)
+        and not gaps
     )
     if not (trusted or marked):
         return None
     # An alternative to an explicitly declared package MUST itself be from the
     # selected SKU. A valid barcode on a parent page or default quantity in
     # configuration cannot establish an orderable package.
-    identity = identity or exact_identity_for(variant)
     evidence = item.get("_identity_evidence") if isinstance(item, dict) else None
     evidence = evidence if isinstance(evidence, dict) else {}
     entity = item.get("_selected_entity", {}) if isinstance(item, dict) else {}
@@ -123,18 +131,21 @@ def _source_proof(variant, identity=None):
     if identity.package_basis == "gtin":
         if not observed("gtin", normalize_gtin):
             return None
-        if identity.contract == COMPARISON_CONTRACT:
-            # A manufacturer's barcode may describe only the main device in a
-            # seller's bundle. A conflicting or unspecified bundle needs proof.
-            raw = linked["snapshot"].raw_data
-            retailer = raw.get("_retailer_evidence")
-            fields = retailer.get("field_evidence") if isinstance(retailer, dict) else None
-            package = fields.get("package") if isinstance(fields, dict) else None
-            _, title_package = explicit_package({}, variant.title, variant.model)
-            if title_package["status"] == "ambiguous" or (
-                isinstance(package, dict) and package.get("status") in {"ambiguous", "conflict"}
-            ):
-                return None
+    if identity.package_basis == "ordinary" or (
+        identity.package_basis == "gtin"
+        and identity.contract in {PACKAGE_REQUIRED_COMPARISON_CONTRACT, COMPARISON_CONTRACT}
+    ):
+        # Absence of a retail-box label is permitted, but an ambiguous seller
+        # bundle or conflicting composition still needs independent proof.
+        raw = linked["snapshot"].raw_data
+        retailer = raw.get("_retailer_evidence")
+        fields = retailer.get("field_evidence") if isinstance(retailer, dict) else None
+        package = fields.get("package") if isinstance(fields, dict) else None
+        _, title_package = explicit_package({}, variant.title, variant.model)
+        if title_package["status"] == "ambiguous" or (
+            isinstance(package, dict) and package.get("status") in {"ambiguous", "conflict"}
+        ):
+            return None
     if identity.package_basis == "single_article" and not (
         observed("pack_count")
         and any(observed(field) for field in ("article_number", "style_code", "part_number"))

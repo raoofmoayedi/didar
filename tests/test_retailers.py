@@ -267,8 +267,8 @@ def test_explicit_synthetic_cross_store_match_capacity_split_images_and_registra
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("adapter", ["technolife", "farnaa"])
-def test_missing_package_stays_unknown_and_requires_review(adapter):
-    from catalog.models import ReviewTask
+def test_missing_package_stays_unknown_without_blocking_trusted_identity(adapter):
+    from catalog.models import MatchDecision
 
     Category.objects.create(slug="phone", name="Phone")
     store = Store.objects.create(slug=adapter, name=adapter)
@@ -284,12 +284,13 @@ def test_missing_package_stays_unknown_and_requires_review(adapter):
     assert record["_retailer_evidence"]["field_evidence"]["package"]["status"] == "missing"
     variant = ingest_record(source, record)[0]
     decision = match_variant(variant, use_llm=False)
-    assert isinstance(decision, ReviewTask)
-    assert decision.reason == "exact_identity_incomplete"
-    assert "package" in decision.evidence["missing"]
+    assert isinstance(decision, MatchDecision)
+    assert decision.evidence["package_basis"] == "ordinary"
+    assert "package" not in decision.evidence["missing"]
     variant.refresh_from_db()
-    assert variant.product_id is None
-    assert not BaseProduct.objects.exists()
+    assert variant.product_id == decision.product_id
+    assert "package" not in variant.attributes
+    assert "package" not in decision.product.attributes
 
 
 @pytest.mark.django_db

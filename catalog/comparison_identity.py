@@ -22,8 +22,13 @@ from .profiles import (
 )
 
 LEGACY_COMPARISON_CONTRACT = "exact-v3"
-COMPARISON_CONTRACT = "exact-v4"
-COMPARISON_CONTRACTS = (LEGACY_COMPARISON_CONTRACT, COMPARISON_CONTRACT)
+PACKAGE_REQUIRED_COMPARISON_CONTRACT = "exact-v4"
+COMPARISON_CONTRACT = "exact-v5"
+COMPARISON_CONTRACTS = (
+    LEGACY_COMPARISON_CONTRACT,
+    PACKAGE_REQUIRED_COMPARISON_CONTRACT,
+    COMPARISON_CONTRACT,
+)
 
 # A selected retail-unit identifier can establish facts fixed by that version.
 # Commercial terms, capacity, and configurations a retailer can change still
@@ -288,6 +293,12 @@ def comparison_identity(category, brand, model, attributes, *, contract=None, ti
             errors.append("invalid_package_signature")
     package = attrs.get("package")
     basis = ""
+    # A standard retail box is not a different hardware configuration. Keep
+    # explicit contents, bundle types and quantities, and retain older keys.
+    ordinary_packaging = contract == COMPARISON_CONTRACT and category != "clothing"
+    if ordinary_packaging and normalize_package_type(package) == "standard":
+        attrs.pop("package", None)
+        package = None
     if package:
         declared = normalize_package_type(package)
         if not declared:
@@ -326,12 +337,20 @@ def comparison_identity(category, brand, model, attributes, *, contract=None, ti
         and any(attrs.get(field) for field in ("article_number", "style_code", "part_number"))
     ):
         basis = "single_article"
+    elif ordinary_packaging:
+        # The optical configuration of a camera still needs an actual lens,
+        # selected retail identifier, or explicit body/kit declaration.
+        if category == "camera" and not attrs.get("lens"):
+            missing.append("lens")
+        else:
+            basis = "ordinary"
+        missing = [field for field in missing if field != "package"]
     if basis:
         missing = [field for field in missing if field != "package"]
 
     extra = supplementary_fields(category, attrs)
     identifier = ""
-    if contract == COMPARISON_CONTRACT and category != "clothing":
+    if contract != LEGACY_COMPARISON_CONTRACT and category != "clothing":
         fixed_fields, identifier = _version_fixed_fields(category, attrs)
         if _macbook_retail_unit(category, baseline, attrs):
             # The selected Apple retail part fixes graphics and panel details.

@@ -8,6 +8,7 @@ from django.urls import reverse
 from catalog.comparison_identity import (
     COMPARISON_CONTRACT,
     LEGACY_COMPARISON_CONTRACT,
+    PACKAGE_REQUIRED_COMPARISON_CONTRACT,
     canonical_attributes,
     comparison_identity,
 )
@@ -182,6 +183,46 @@ def test_supplementary_sim_count_does_not_split_valid_phone(make_variant):
     contradictory = make_variant("third", sim_count=1)
     assert match_variant(contradictory).reason == "exact_identity_incomplete"
     assert BaseProduct.objects.count() == 1
+
+
+def test_unknown_box_matches_standard_box_but_not_unverified_bundle(make_variant):
+    first = make_variant("first", omit=("package",))
+    second = make_variant("second")
+    ambiguous = make_variant("ambiguous", omit=("package",), title="Galaxy A17 bundle")
+    product = match_variant(first).product
+    second.refresh_from_db()
+    ambiguous.refresh_from_db()
+    assert first.identity_hash != second.identity_hash
+    assert second.product_id == product.pk and ambiguous.product_id is None
+    assert "package" not in product.attributes
+    assert price_summary(product)["store_count"] == 2
+    assert match_variant(ambiguous).reason == "exact_source_evidence_missing"
+    different = make_variant("different", package="bundle", package_signature="phone, adapter")
+    make_variant("different-two", package="bundle", package_signature="phone, adapter")
+    assert match_variant(different).product_id != product.pk
+
+
+def test_prior_package_required_comparison_remains_usable(make_variant):
+    first = make_variant("first")
+    old = comparison_identity(
+        "phone",
+        first.brand,
+        first.model,
+        first.attributes,
+        contract=PACKAGE_REQUIRED_COMPARISON_CONTRACT,
+    )
+    product = BaseProduct.objects.create(
+        category=first.category,
+        title=first.title,
+        brand=first.brand,
+        model=first.model,
+        attributes=canonical_attributes(old),
+        identity_key=old.key,
+    )
+    assert match_variant(first).product_id == product.pk
+    assert price_summary(product)["store_count"] == 1
+    product.refresh_from_db()
+    assert product.identity_key == old.key
 
 
 def test_selected_manufacturer_part_number_allows_missing_anc(make_variant):
