@@ -417,11 +417,12 @@ def product_detail(request, pk):
     )
     offers = summary["offers"]
     display_summary = summary
+    registration_required = requires_registration(product)
     registration_unconfirmed = False
     if (
         valid
         and summary["min_price"] is None
-        and requires_registration(product)
+        and registration_required
         and not exact_registration(product)
         and not filters.get("registration")
     ):
@@ -433,7 +434,7 @@ def product_detail(request, pk):
     other_registration_stores = []
     if (
         valid
-        and requires_registration(product)
+        and registration_required
         and not exact_registration(product)
         and not filters.get("registration")
     ):
@@ -509,6 +510,7 @@ def product_detail(request, pk):
             "display_summary": display_summary,
             "price_source": offer_source(headline_offer) if headline_offer else None,
             "registration_unconfirmed": registration_unconfirmed,
+            "registration_required": registration_required,
             "observed_headline": observed_headline,
             "visible_seller_count": len(visible_sellers),
             "visible_site_count": len({site_id for site_id, _ in visible_sellers}),

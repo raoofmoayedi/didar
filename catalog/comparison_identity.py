@@ -13,10 +13,12 @@ from dataclasses import dataclass
 from .exact_identity import StrictIdentity, strict_identity
 from .macbook import apple_retail_part, apple_silicon_chip, macbook_finishes
 from .profiles import (
+    ALIASES,
     EXACT_FIELDS,
     UNKNOWN,
     identity_conflicts,
     normalize_attributes,
+    normalize_brand,
     normalize_gtin,
     normalize_text,
 )
@@ -24,10 +26,13 @@ from .profiles import (
 LEGACY_COMPARISON_CONTRACT = "exact-v3"
 PACKAGE_REQUIRED_COMPARISON_CONTRACT = "exact-v4"
 COMPARISON_CONTRACT = "exact-v5"
+NON_IPHONE_PHONE_COMPARISON_CONTRACT = "exact-v6"
+ORDINARY_PACKAGE_CONTRACTS = (COMPARISON_CONTRACT, NON_IPHONE_PHONE_COMPARISON_CONTRACT)
 COMPARISON_CONTRACTS = (
     LEGACY_COMPARISON_CONTRACT,
     PACKAGE_REQUIRED_COMPARISON_CONTRACT,
     COMPARISON_CONTRACT,
+    NON_IPHONE_PHONE_COMPARISON_CONTRACT,
 )
 
 # A selected retail-unit identifier can establish facts fixed by that version.
@@ -261,16 +266,45 @@ def _macbook_retail_unit(category, identity, attrs):
     )
 
 
+def is_non_iphone_phone(category, brand, model):
+    return category == "phone" and not (
+        normalize_brand(brand) == "apple"
+        or re.search(r"(?<!\w)(?:iphone|آیفون|ایفون)(?!\w)", normalize_text(model))
+    )
+
+
 def comparison_identity(category, brand, model, attributes, *, contract=None, title=""):
     """Project a complete, orderable identity without inventing a default package."""
+    non_iphone = is_non_iphone_phone(category, brand, model)
     if contract is None:
-        contract = LEGACY_COMPARISON_CONTRACT if category == "clothing" else COMPARISON_CONTRACT
+        contract = (
+            LEGACY_COMPARISON_CONTRACT
+            if category == "clothing"
+            else NON_IPHONE_PHONE_COMPARISON_CONTRACT
+            if non_iphone
+            else COMPARISON_CONTRACT
+        )
     if contract not in COMPARISON_CONTRACTS:
         raise ValueError(f"Unknown comparison contract: {contract}")
+    optional_registration = non_iphone and contract == NON_IPHONE_PHONE_COMPARISON_CONTRACT
+    if optional_registration and isinstance(attributes, dict):
+        attributes = {
+            key: value
+            for key, value in attributes.items()
+            if ALIASES.get(normalize_text(key), normalize_text(key)) != "registration"
+        }
+        if isinstance(attributes.get("identity_conflicts"), list):
+            attributes["identity_conflicts"] = [
+                field for field in attributes["identity_conflicts"] if field != "registration"
+            ]
+            if not attributes["identity_conflicts"]:
+                attributes.pop("identity_conflicts")
     baseline = strict_identity(category, brand, model, attributes)
     attrs = dict(baseline.attributes)
     attrs.pop("comparison_contract", None)
     missing, errors = list(baseline.missing), list(baseline.errors)
+    if optional_registration:
+        missing = [field for field in missing if field != "registration"]
     if category not in EXACT_FIELDS:
         return ComparisonIdentity(
             category,
@@ -295,7 +329,7 @@ def comparison_identity(category, brand, model, attributes, *, contract=None, ti
     basis = ""
     # A standard retail box is not a different hardware configuration. Keep
     # explicit contents, bundle types and quantities, and retain older keys.
-    ordinary_packaging = contract == COMPARISON_CONTRACT and category != "clothing"
+    ordinary_packaging = contract in ORDINARY_PACKAGE_CONTRACTS and category != "clothing"
     if ordinary_packaging and normalize_package_type(package) == "standard":
         attrs.pop("package", None)
         package = None

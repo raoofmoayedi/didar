@@ -8,21 +8,28 @@ from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color, normalize_color
+from catalog.comparison_identity import NON_IPHONE_PHONE_COMPARISON_CONTRACT, is_non_iphone_phone
 from catalog.models import Offer, PriceObservation, SourceVariant
 from catalog.profiles import normalize_text
 from catalog.services.visibility import compatible_authenticity, live_offers
 
 
-def requires_registration(product):
-    return product.category.slug == "phone" or (
-        product.category.slug == "tablet"
+def requires_registration(product, *, category_slug=None):
+    category_slug = category_slug or product.category.slug
+    optional_phone_registration = product.attributes.get(
+        "comparison_contract"
+    ) == NON_IPHONE_PHONE_COMPARISON_CONTRACT and is_non_iphone_phone(
+        category_slug, product.brand, product.model
+    )
+    return (category_slug == "phone" and not optional_phone_registration) or (
+        category_slug == "tablet"
         and normalize_text(product.attributes.get("connectivity"))
         not in {"wifi", "wi-fi", "wi fi", "wifi only", "وای فای"}
     )
 
 
 def exact_registration(product):
-    """Registration is part of the new phone comparison identity."""
+    """Respect registration requirements recorded by a canonical product's policy."""
     attrs = product.attributes if isinstance(product.attributes, dict) else {}
     if attrs.get("identity_contract") == "exact-v2" and requires_registration(product):
         value = normalize_text(attrs.get("registration"))

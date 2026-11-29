@@ -6,8 +6,8 @@ from django.core.management import call_command
 from django.urls import reverse
 
 from catalog.comparison_identity import (
-    COMPARISON_CONTRACT,
     LEGACY_COMPARISON_CONTRACT,
+    NON_IPHONE_PHONE_COMPARISON_CONTRACT,
     PACKAGE_REQUIRED_COMPARISON_CONTRACT,
     canonical_attributes,
     comparison_identity,
@@ -47,6 +47,7 @@ def make_variant():
         sku="sku",
         category="phone",
         registration="registered",
+        iphone=False,
         omit=(),
         title=None,
         price=1500000,
@@ -71,6 +72,9 @@ def make_variant():
                 "sim_configuration": "dual_physical",
                 "registration": registration,
             }
+            if iphone:
+                brand, model = "apple", "iphone 17 pro"
+                attrs.update(activation="not_active", part_number="za/a", region="za")
         elif category == "audio":
             brand, model = "example", "studio 701"
             attrs = {"connection": "bluetooth", "anc": True, "package": "standard"}
@@ -152,7 +156,9 @@ def test_explicit_selected_contents_replace_missing_package_label_without_guessi
     assert left.identity_hash != right.identity_hash  # Immutable source keys stay distinct.
     decision = match_variant(left)
     assert isinstance(decision, MatchDecision)
-    assert decision.product.attributes["comparison_contract"] == COMPARISON_CONTRACT
+    assert (
+        decision.product.attributes["comparison_contract"] == NON_IPHONE_PHONE_COMPARISON_CONTRACT
+    )
     assert "package" not in decision.product.attributes
     assert decision.evidence["package_basis"] == "contents"
     right.refresh_from_db()
@@ -405,11 +411,11 @@ def test_existing_exact_v2_canonical_is_reused_without_rewriting_history(make_va
 
 
 def test_registration_is_identity_and_price_scope(make_variant):
-    registered = make_variant("left")
-    make_variant("right")
+    registered = make_variant("left", iphone=True)
+    make_variant("right", iphone=True)
     p1 = match_variant(registered, use_llm=False).product
-    unregistered = make_variant("left", sku="different", registration="unregistered")
-    make_variant("right", sku="different", registration="unregistered")
+    unregistered = make_variant("left", sku="different", registration="unregistered", iphone=True)
+    make_variant("right", sku="different", registration="unregistered", iphone=True)
     p2 = match_variant(unregistered, use_llm=False).product
     assert p1.pk != p2.pk and p1.family_id == p2.family_id
     assert p1.attributes["registration"] == "registered"
@@ -443,12 +449,31 @@ def test_inconsistent_historical_member_cannot_contribute_price(make_variant):
 
 @pytest.mark.parametrize("field", ["ram_gb", "sim_configuration", "registration"])
 def test_missing_required_phone_identity_never_auto_merges(make_variant, field):
-    left = make_variant("left", omit=(field,))
-    make_variant("right", omit=(field,))
+    left = make_variant("left", omit=(field,), iphone=field == "registration")
+    make_variant("right", omit=(field,), iphone=field == "registration")
     review = match_variant(left, use_llm=False)
     assert review.reason == "exact_identity_incomplete"
     assert field in review.evidence["missing"]
     assert not BaseProduct.objects.exists()
+
+
+def test_non_iphone_registration_does_not_block_catalog_or_price(make_variant):
+    unknown = make_variant("left", omit=("registration",), price=1000000)
+    registered = make_variant("right", price=1200000)
+    unregistered = make_variant("third", registration="unregistered", price=1300000)
+    product = match_variant(unknown).product
+    for row in (unknown, registered, unregistered):
+        row.refresh_from_db()
+        assert row.product_id == product.pk
+    assert "registration" not in product.attributes
+    assert product.attributes["comparison_contract"] == NON_IPHONE_PHONE_COMPARISON_CONTRACT
+    assert unknown.offers.get().registration == "unknown"
+    assert price_summary(product)["min_price"] == 1000000
+    assert price_summary(product)["offer_count"] == 3
+    assert price_summary(product, registration="registered")["min_price"] == 1200000
+    assert price_summaries([product])[product.pk]["offer_count"] == 3
+    assert all(offer.comparison_eligible for offer in observed_price_quotes([product])[product.pk])
+    assert price_history(product)[0]["price"] == 1000000
 
 
 def test_same_source_store_creates_one_canonical_with_an_honest_store_count(make_variant):
@@ -543,7 +568,7 @@ def test_deferred_peer_cannot_be_reassigned_by_another_store(make_variant):
 
 
 def test_incomplete_identity_uses_no_provider_even_when_requested(make_variant, monkeypatch):
-    variant = make_variant("left", omit=("registration",))
+    variant = make_variant("left", omit=("registration",), iphone=True)
     monkeypatch.setattr(
         "matching.llm.requests.post", lambda *a, **k: pytest.fail("No provider calls")
     )
@@ -625,7 +650,7 @@ def test_audit_and_review_recheck_are_bounded_and_audit_is_read_only(make_varian
 def test_audit_preview_separates_ready_groups_from_blocked_or_out_of_scope_rows(make_variant):
     first = make_variant("left")
     second = make_variant("right")
-    incomplete = make_variant("incomplete", omit=("registration",))
+    incomplete = make_variant("incomplete", omit=("sim_configuration",))
     make_variant("single", storage_gb=256)
     deferred = make_variant("left", sku="deferred", storage_gb=512)
     ReviewTask.objects.create(variant=deferred, reason="exact_peer_required", status="deferred")
@@ -638,7 +663,7 @@ def test_audit_preview_separates_ready_groups_from_blocked_or_out_of_scope_rows(
     assert data["scope"]["all_current_in_scope_scanned"] is True
     assert data["by_category"]["phone"]["scanned"] == 6
     assert data["by_source"]["left"]["complete_identity"] == 2
-    assert data["missing_or_invalid_fields"]["phone.registration"] == 1
+    assert data["missing_or_invalid_fields"]["phone.sim_configuration"] == 1
     assert preview["variants_by_outcome"] == {
         "would_create": 4,
         "deferred_preserved": 1,
@@ -692,8 +717,8 @@ def test_audit_preview_distinguishes_existing_catalog_from_legacy_color_candidat
 
 
 def test_batch_finishes_without_any_model_calls(make_variant, monkeypatch):
-    make_variant("left", omit=("registration",))
-    make_variant("right", omit=("registration",))
+    make_variant("left", omit=("registration",), iphone=True)
+    make_variant("right", omit=("registration",), iphone=True)
     monkeypatch.setattr(
         "matching.llm.requests.post", lambda *a, **k: pytest.fail("No provider calls")
     )
@@ -703,8 +728,8 @@ def test_batch_finishes_without_any_model_calls(make_variant, monkeypatch):
 
 
 def test_adaptive_backlog_can_resume_after_variant_id(make_variant):
-    first = make_variant("left", omit=("registration",))
-    second = make_variant("right", omit=("registration",))
+    first = make_variant("left", omit=("registration",), iphone=True)
+    second = make_variant("right", omit=("registration",), iphone=True)
     match_variant(first, use_llm=False)
     match_variant(second, use_llm=False)
     report = match_pending_variants(
@@ -719,8 +744,8 @@ def test_adaptive_backlog_can_resume_after_variant_id(make_variant):
 def test_backlog_reports_deterministic_cursor_even_if_legacy_flag_enabled(
     make_variant, monkeypatch
 ):
-    first = make_variant("left", omit=("registration",))
-    second = make_variant("right", omit=("registration",))
+    first = make_variant("left", omit=("registration",), iphone=True)
+    second = make_variant("right", omit=("registration",), iphone=True)
 
     monkeypatch.setattr(
         "matching.llm.requests.post", lambda *a, **k: pytest.fail("No provider calls")

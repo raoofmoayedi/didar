@@ -9,6 +9,7 @@ from django.db.models import Exists, OuterRef
 
 from catalog.comparison_identity import (
     COMPARISON_CONTRACT,
+    NON_IPHONE_PHONE_COMPARISON_CONTRACT,
     canonical_attributes,
     compatible_catalog_member,
 )
@@ -250,6 +251,7 @@ class Command(BaseCommand):
         )
         data = {
             "comparison_policy": COMPARISON_CONTRACT,
+            "non_iphone_phone_policy": NON_IPHONE_PHONE_COMPARISON_CONTRACT,
             "package_evidence_basis": dict(package_bases),
             "total_current": total,
             **dict(counts),

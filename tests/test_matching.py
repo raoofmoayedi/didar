@@ -281,9 +281,9 @@ def test_synthetic_model_cannot_approve_live_data(factory, monkeypatch, settings
     monkeypatch.setattr("matching.services.score_pairs", lambda artifact, pairs: [0.999])
     result = match_variant(variant)
     assert isinstance(result, ReviewTask)
-    from catalog.comparison_identity import COMPARISON_CONTRACT
+    from catalog.comparison_identity import NON_IPHONE_PHONE_COMPARISON_CONTRACT
 
-    assert result.evidence["policy"] == COMPARISON_CONTRACT
+    assert result.evidence["policy"] == NON_IPHONE_PHONE_COMPARISON_CONTRACT
     assert result.reason in {"exact_identity_incomplete", "exact_source_evidence_missing"}
     variant.refresh_from_db()
     assert variant.product_id is None

@@ -22,7 +22,7 @@ from catalog.profiles import (
     normalize_brand,
     normalize_text,
 )
-from catalog.services.pricing import exact_registration
+from catalog.services.pricing import exact_registration, requires_registration
 from catalog.services.visibility import compatible_authenticity, live_data
 
 
@@ -97,6 +97,7 @@ def public_observed_offer(pk):
 
 def _compatible_lineage(variant, product, category_slug):
     from catalog.comparison_identity import (
+        NON_IPHONE_PHONE_COMPARISON_CONTRACT,
         comparison_conflicts,
         compatible_catalog_member,
         is_comparison_catalog,
@@ -104,7 +105,9 @@ def _compatible_lineage(variant, product, category_slug):
 
     if variant.category_id != product.category_id:
         return False
-    if category_slug == "laptop" and product.attributes.get("macbook_retail_unit") is True:
+    if (
+        category_slug == "laptop" and product.attributes.get("macbook_retail_unit") is True
+    ) or product.attributes.get("comparison_contract") == NON_IPHONE_PHONE_COMPARISON_CONTRACT:
         return compatible_catalog_member(product, variant)
     try:
         left = normalize_attributes(category_slug, variant.attributes)
@@ -124,14 +127,6 @@ def _compatible_lineage(variant, product, category_slug):
     except (KeyError, TypeError, ValueError):
         return False
     return True
-
-
-def _registration_required(product, category_slug):
-    return category_slug == "phone" or (
-        category_slug == "tablet"
-        and normalize_text(product.attributes.get("connectivity"))
-        not in {"wifi", "wi-fi", "wi fi", "wifi only", "وای فای"}
-    )
 
 
 def observed_price_quotes(products, *, color="", condition="", registration=None, now=None):
@@ -242,7 +237,7 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
             and offer.price_kind == "cash"
             and offer.condition == "new"
             and (
-                not _registration_required(product, category_slug)
+                not requires_registration(product, category_slug=category_slug)
                 or offer.registration == (scope or "registered")
             )
         )

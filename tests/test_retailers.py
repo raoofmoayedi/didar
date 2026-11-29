@@ -419,13 +419,12 @@ def test_explicit_synthetic_cross_store_match_capacity_split_images_and_registra
         variants.append(variant)
     assert variants[0].product_id == variants[1].product_id
     assert variants[2].product_id != variants[0].product_id
-    assert variants[3].product_id != variants[0].product_id
-    assert BaseProduct.objects.count() == 3
+    assert variants[3].product_id == variants[0].product_id
+    assert BaseProduct.objects.count() == 2
     product = variants[0].product
     assert product.image_url and not product.is_demo
     assert "source_identity" not in product.attributes
-    assert product.attributes["registration"] == "registered"
-    assert variants[3].product.attributes["registration"] == "unregistered"
+    assert "registration" not in product.attributes
     assert price_summary(product)["store_count"] == 1
     summary = price_summary(product, registration="any")
     # Farnaa's observed amount has no verified payment mode; identity matching
@@ -484,7 +483,8 @@ def test_source_registration_default_cannot_certify_selected_phone():
     assert variant.offers.get().registration == "unknown"
     decision = match_variant(variant, use_llm=False)
     assert decision.reason == "exact_identity_incomplete"
-    assert "registration" in decision.evidence["missing"]
+    assert "registration" not in decision.evidence["missing"]
+    assert "sim_configuration" in decision.evidence["missing"]
     assert "registration" not in decision.evidence.get("deterministic_recovery", {}).get(
         "fields", {}
     )

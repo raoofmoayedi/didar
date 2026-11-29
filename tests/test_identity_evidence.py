@@ -78,7 +78,8 @@ def test_public_selected_text_is_extracted_deterministically_on_new_observation(
     old_snapshot = PageSnapshot.objects.get(page=older.page)
     review = match_variant(older, use_llm=True)
     assert review.evidence["deterministic_recovery"]["fields"]["storage_gb"] == 256
-    assert review.evidence["deterministic_recovery"]["fields"]["registration"] == "unregistered"
+    assert "registration" not in review.evidence["missing"]
+    assert "registration" not in review.evidence["deterministic_recovery"]["fields"]
     assert "registration" not in older.attributes
 
     raw["_identity_source_scope"] = PUBLIC_IDENTITY_SCOPE

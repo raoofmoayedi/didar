@@ -7,7 +7,8 @@ from django.db import transaction
 
 from catalog.colors import normalize_color
 from catalog.comparison_identity import (
-    COMPARISON_CONTRACT,
+    NON_IPHONE_PHONE_COMPARISON_CONTRACT,
+    ORDINARY_PACKAGE_CONTRACTS,
     PACKAGE_REQUIRED_COMPARISON_CONTRACT,
     canonical_attributes,
     catalog_identity,
@@ -60,11 +61,16 @@ def _source_proof(variant, identity=None):
     identity = identity or exact_identity_for(variant)
     gaps = selected_scope_gaps(variant, item)
     if (
-        identity.contract == COMPARISON_CONTRACT
+        identity.contract in ORDINARY_PACKAGE_CONTRACTS
         and "package" not in identity.attributes
         and normalize_package_type(variant.attributes.get("package")) == "standard"
     ):
         gaps = [field for field in gaps if field != "package"]
+    if (
+        identity.contract == NON_IPHONE_PHONE_COMPARISON_CONTRACT
+        and "registration" not in identity.attributes
+    ):
+        gaps = [field for field in gaps if field != "registration"]
     marked = bool(
         variant.attributes.get("identity_contract") == EXACT_CONTRACT
         and isinstance(item, dict)
@@ -133,7 +139,7 @@ def _source_proof(variant, identity=None):
             return None
     if identity.package_basis == "ordinary" or (
         identity.package_basis == "gtin"
-        and identity.contract in {PACKAGE_REQUIRED_COMPARISON_CONTRACT, COMPARISON_CONTRACT}
+        and identity.contract in {PACKAGE_REQUIRED_COMPARISON_CONTRACT, *ORDINARY_PACKAGE_CONTRACTS}
     ):
         # Absence of a retail-box label is permitted, but an ambiguous seller
         # bundle or conflicting composition still needs independent proof.

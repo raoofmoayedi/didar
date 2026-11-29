@@ -3,6 +3,8 @@
 import pytest
 
 from catalog.comparison_identity import (
+    COMPARISON_CONTRACT,
+    NON_IPHONE_PHONE_COMPARISON_CONTRACT,
     PACKAGE_REQUIRED_COMPARISON_CONTRACT,
     comparison_identity,
     normalize_package_signature,
@@ -88,7 +90,6 @@ def test_camera_contents_without_exact_lens_or_selected_unit_identifier_are_inco
         {"storage_gb": 128},
         {"ram_gb": 6},
         {"network": "4g"},
-        {"registration": "unregistered"},
         {"sim_configuration": "physical_esim"},
         {"package_signature": "cable, adapter"},
     ],
@@ -98,6 +99,46 @@ def test_phone_orderable_discriminators_change_key(changed):
     first = comparison_identity("phone", "example", "x", base)
     second = comparison_identity("phone", "example", "x", {**base, **changed})
     assert first.eligible and second.eligible and first.key != second.key
+
+
+def test_non_iphone_registration_is_optional_and_previous_keys_keep_their_policy():
+    attrs = phone()
+    attrs.pop("registration")
+    unknown = comparison_identity("phone", "samsung", "galaxy a56", attrs)
+    registered = comparison_identity(
+        "phone", "samsung", "galaxy a56", {**attrs, "registration": "registered"}
+    )
+    unregistered = comparison_identity(
+        "phone", "samsung", "galaxy a56", {**attrs, "registration": "unregistered"}
+    )
+    disputed = comparison_identity(
+        "phone", "samsung", "galaxy a56", {**attrs, "identity_conflicts": ["registration"]}
+    )
+    assert unknown.eligible and unknown.contract == NON_IPHONE_PHONE_COMPARISON_CONTRACT
+    assert unknown.key == registered.key == unregistered.key == disputed.key
+    assert "registration" not in registered.attributes
+    assert not comparison_identity(
+        "phone",
+        "samsung",
+        "galaxy a56",
+        {**attrs, "identity_conflicts": ["registration", "storage_gb"]},
+    ).eligible
+    old = comparison_identity("phone", "samsung", "galaxy a56", attrs, contract=COMPARISON_CONTRACT)
+    assert not old.eligible and "registration" in old.missing
+
+
+def test_iphone_registration_remains_required_and_distinguishes_keys():
+    attrs = phone(
+        activation="not_active", part_number="za/a", region="za", sim_configuration="dual_physical"
+    )
+    first = comparison_identity("phone", "apple", "iphone 17 pro", attrs)
+    second = comparison_identity(
+        "phone", "apple", "iphone 17 pro", {**attrs, "registration": "unregistered"}
+    )
+    assert first.eligible and second.eligible and first.key != second.key
+    attrs.pop("registration")
+    missing = comparison_identity("phone", "apple", "iphone 17 pro", attrs)
+    assert not missing.eligible and "registration" in missing.missing
 
 
 def test_esim_count_is_not_guessed_and_bundle_composition_is_required():
