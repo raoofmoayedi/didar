@@ -16,7 +16,16 @@ from matching.services import match_variant
 pytestmark = pytest.mark.django_db
 
 
-def retailer_record(slug, title, *, merchant_code=None, selected_group=False, properties=None):
+def retailer_record(
+    slug,
+    title,
+    *,
+    merchant_code=None,
+    selected_group=False,
+    properties=None,
+    model=None,
+    description=None,
+):
     Category.objects.get_or_create(slug="laptop", defaults={"name": "Laptop"})
     origin = f"https://{slug}.example"
     store = Store.objects.create(name=slug, slug=slug, website=origin)
@@ -34,6 +43,10 @@ def retailer_record(slug, title, *, merchant_code=None, selected_group=False, pr
     }
     if merchant_code:
         node["mpn"] = merchant_code
+    if model:
+        node["model"] = model
+    if description:
+        node["description"] = description
     if properties:
         node["additionalProperty"] = [
             {"@type": "PropertyValue", "name": label, "value": value} for label, value in properties
@@ -103,6 +116,40 @@ def test_short_laptop_table_labels_supply_the_missing_matching_specs():
     left.refresh_from_db()
     right.refresh_from_db()
     assert left.product_id and left.product_id == right.product_id
+
+
+def test_selected_description_with_same_retail_part_supplies_macbook_identity():
+    first, record = retailer_record("first", "MacBook Pro M5 MJ3D4 32GB 1TB SSD")
+    left = ingest_record(first, record)[0]
+    second, record = retailer_record(
+        "second",
+        "Apple MacBook Pro 14 MJ3D4",
+        model="MJ3D4",
+        description="Apple MacBook Pro MJ3D4 Apple M5 Chip 32GB 1TB SSD And Apple Graphics",
+    )
+    right = ingest_record(second, record)[0]
+    match_variant(right)
+    left.refresh_from_db()
+    right.refresh_from_db()
+    assert left.product_id and left.product_id == right.product_id
+    assert right.attributes["ram_gb"] == 32
+    assert right.attributes["storage_gb"] == 1024
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Apple MacBook Pro MJ3E4 M5 32GB 1TB SSD",
+        "Apple MacBook Pro MJ3D4 M5 32GB 1TB SSD or 512GB SSD",
+        "Apple MacBook Pro MJ3D4 M5 32GB 1TB SSD bundle",
+    ],
+)
+def test_conflicting_description_cannot_certify_a_retail_part(description):
+    source, record = retailer_record(
+        "conflict", "Apple MacBook Pro 14 MJ3D4", model="MJ3D4", description=description
+    )
+    row = ingest_record(source, record)[0]
+    assert not row.attributes.get("macbook_retail_unit")
 
 
 def test_macbook_finish_conflict_keeps_the_conflicting_offer_out_of_existing_group():

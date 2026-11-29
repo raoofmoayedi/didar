@@ -17,9 +17,9 @@ from catalog.comparison_identity import (
     normalize_package_type,
 )
 from catalog.exact_identity import EXACT_CONTRACT
-from catalog.macbook import macbook_title_facts
 from catalog.models import BaseProduct, SourceVariant
 from catalog.profiles import UNKNOWN, normalize_brand, normalize_gtin, normalize_text
+from ingestion.macbook_evidence import selected_macbook_facts
 from ingestion.retailer_claims import explicit_package
 from matching.deterministic_evidence import label_mapping_candidates, recovery_candidates
 from matching.evidence import (
@@ -96,15 +96,22 @@ def _source_proof(variant, identity=None):
         return None
     if identity.package_basis == "apple_retail_part":
         selected_title = entity.get("title", "") if isinstance(entity, dict) else ""
-        title_facts = macbook_title_facts(selected_title)
+        title_facts, fact_source, fact_text = selected_macbook_facts(item)
         if (
             not marked
             or normalize_text(selected_title) != normalize_text(variant.title)
             or title_facts.get("part_number") != identity.model
             or title_facts.get("cpu") != identity.attributes["cpu"]
+            or (
+                fact_source == "schema.product.description"
+                and any(
+                    title_facts.get(field) != identity.attributes.get(field)
+                    for field in ("ram_gb", "storage_gb")
+                )
+            )
         ):
             return None
-        _, title_package = explicit_package({}, selected_title, identity.model)
+        _, title_package = explicit_package({}, fact_text, identity.model)
         if title_package["status"] in {"ambiguous", "conflict"}:
             return None
     if identity.package_basis == "declared" and not observed("package", normalize_package_type):

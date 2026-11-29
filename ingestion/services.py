@@ -170,7 +170,10 @@ def _prepare(source, record):
         attributes.pop("macbook_finish", None)
         attributes.pop("macbook_finish_conflict", None)
         selected = raw_items[index]
-        if selected.get("_model_evidence", {}).get("kind") == "selected_title_part":
+        if selected.get("_model_evidence", {}).get("kind") in {
+            "selected_title_part",
+            "selected_description_part",
+        }:
             attributes["macbook_retail_unit"] = True
             color_claim = selected.get("_color_evidence") or {}
             if color_claim.get("status") == "observed":
