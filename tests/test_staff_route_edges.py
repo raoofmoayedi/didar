@@ -1,11 +1,12 @@
 """HTTP audit of staff screens using an isolated, explicitly synthetic catalog."""
 
+from datetime import timedelta
+
 import pytest
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.urls import reverse
-from django.utils import timezone
 
 from catalog import models
 from ingestion.services import ingest_record
@@ -205,7 +206,8 @@ def test_imported_non_scalar_claim_status_remains_inspectable(client, staff_cata
     record["_retailer_evidence"] = {
         "field_evidence": {"storage_gb": {"status": status, "value": 256}}
     }
-    ingest_record(staff_catalog["source"], record, observed_at=timezone.now())
+    previous = staff_catalog["variant"].offers.get().last_seen_at
+    ingest_record(staff_catalog["source"], record, observed_at=previous + timedelta(seconds=1))
     response = client.get(reverse("review_detail", args=[staff_catalog["task"].pk]))
     assert response.status_code == 200
     field = next(

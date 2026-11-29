@@ -233,6 +233,8 @@ def test_approved_label_or_conflicting_value_or_no_unit_skips_model(source, reco
 def test_matching_saves_mapping_suggestion_in_review(
     source, record, free_configuration, monkeypatch
 ):
+    record.update(brand="apple", model="iphone 17 pro", title="iPhone 17 Pro")
+    record["attributes"].update(activation="not_active", part_number="za/a", region="za")
     variant = ingest_record(source, record)[0]
     _, permitted, _ = label_mapping_payload(variant, ["registration"])
     post = Mock(return_value=mock_response({"mappings": list(permitted.values())}))
@@ -252,6 +254,8 @@ def test_matching_saves_mapping_suggestion_in_review(
 def test_mapping_refuses_paid_provider_and_rate_limit_is_review_only(
     source, record, free_configuration, monkeypatch
 ):
+    record.update(brand="apple", model="iphone 17 pro", title="iPhone 17 Pro")
+    record["attributes"].update(activation="not_active", part_number="za/a", region="za")
     variant = ingest_record(source, record)[0]
     post = Mock(return_value=mock_response({}, status=429))
     monkeypatch.setattr("matching.llm.requests.post", post)

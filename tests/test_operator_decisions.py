@@ -1,5 +1,6 @@
 """Operator decisions retain evidence without converting uncertainty into labels."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -163,9 +164,7 @@ def test_changed_source_or_review_rejects_stale_form_atomically(case, change):
     elif change == "page":
         case.variant.page.title = "Changed source page"
         # last_seen_at is part of the version token, even if identity stays the same.
-        from django.utils import timezone
-
-        case.variant.page.last_seen_at = timezone.now()
+        case.variant.page.last_seen_at += timedelta(seconds=1)
         case.variant.page.save(update_fields=["title", "last_seen_at"])
     elif change == "review":
         case.task.evidence = {"missing": ["package"]}
