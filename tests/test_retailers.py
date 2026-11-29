@@ -118,7 +118,17 @@ def parsed(adapter, **kwargs):
     )
 
 
-def technolife_spec_record(category, title, model, groups, *, mpn="99485", samples=None):
+def technolife_spec_record(
+    category,
+    title,
+    model,
+    groups,
+    *,
+    mpn="99485",
+    samples=None,
+    seller_groups=None,
+    option_title="رنگ",
+):
     soup = BeautifulSoup(
         page("technolife", condition="https://schema.org/NewCondition"), "html.parser"
     )
@@ -130,6 +140,11 @@ def technolife_spec_record(category, title, model, groups, *, mpn="99485", sampl
         {"title": heading, "info": [{"item": label, "value": value} for label, value in rows]}
         for heading, rows in groups
     ]
+    if seller_groups is not None:
+        data["product_info"].update(
+            show_color=True, image_group_attribute_type={"display_title": option_title}
+        )
+        data["seller_items_component"] = seller_groups
     script.string = json.dumps(state)
     schema_script = soup.select_one('script[type="application/ld+json"]')
     schema = json.loads(schema_script.string)
@@ -225,6 +240,53 @@ def test_technolife_anc_requires_an_explicit_fact(raw, expected):
         for fact in record["variants"][0]["_selected_identity"]
         if fact["field"] == "anc"
     } == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "option_title,override,confirmed",
+    [("رنگ", {}, True), ("ظرفیت", {}, False), ("رنگ", {"model": "Different model"}, False)],
+)
+def test_technolife_multiple_sellers_certify_only_explicit_color_scope(
+    option_title, override, confirmed
+):
+    from matching.exact_catalog import _source_proof, exact_identity_for
+
+    Category.objects.create(slug="audio", name="Audio")
+    store = Store.objects.create(slug="technolife", name="Technolife")
+    source = Source.objects.create(
+        key="technolife-audio",
+        store=store,
+        adapter="technolife",
+        base_url="https://www.technolife.com",
+        config={"allow_structured_identity": False},
+    )
+    groups = [
+        {
+            "color": {"value": "مشکی", "code": "#1a1a1a"},
+            "seller_items": [{"_id": "seller-a", "price": 1000000, "available": 1}],
+            "cluster_seller_items": [],
+        },
+        {
+            "color": {"value": "سفید", "code": "#ffffff"},
+            "seller_items": [{"_id": "seller-b", "price": 1100000, "available": 1, **override}],
+            "cluster_seller_items": [],
+        },
+    ]
+    record = technolife_spec_record(
+        "audio",
+        "هندزفری بلوتوثی مدل Redmi Buds 6 Lite",
+        "Redmi Buds 6 Lite",
+        [("مشخصات فنی", [("قابلیت حذف نویز (ANC)", "دارد"), ("نوع رابط", "بلوتوث")])],
+        mpn="manufacturer-real-123",
+        seller_groups=groups,
+        option_title=option_title,
+    )
+    results = ingest_record(source, record)
+    assert all(exact_identity_for(v).eligible for v in results)
+    assert all(bool(_source_proof(v)) == confirmed for v in results)
+    assert all("part_number" not in v.attributes for v in results)
+    assert {v.offers.get().color for v in results} == {"مشکی", "سفید"}
 
 
 @pytest.mark.parametrize(

@@ -488,6 +488,7 @@ class RetailerCrawler(JSONLDCrawler):
         image,
         variants,
         evidence,
+        shared_color_entity=False,
     ):
         brand = BRANDS.get(normalize_text(brand), normalize_brand(brand))
         fields = {}
@@ -604,7 +605,13 @@ class RetailerCrawler(JSONLDCrawler):
             # An explicit offer is always its own scope. Page-wide retailer
             # properties can describe one SKU only on a singleton listing.
             selected_properties = list(variant.get("_selected_properties", []))
-            if len(variants) == 1 and variant["external_id"] != "unavailable":
+            if variant["external_id"] != "unavailable" and (
+                len(variants) == 1
+                or (
+                    shared_color_entity
+                    and variant.get("_color_evidence", {}).get("status") == "observed"
+                )
+            ):
                 if (
                     brand not in UNKNOWN
                     and normalized_model not in UNKNOWN
@@ -617,8 +624,10 @@ class RetailerCrawler(JSONLDCrawler):
                             "brand": brand,
                             "model": normalized_model,
                             "source": evidence.get("model_source", "retailer.product"),
+                            **({"scope": "product_color_options"} if len(variants) > 1 else {}),
                         },
                     )
+            if len(variants) == 1 and variant["external_id"] != "unavailable":
                 rows = (
                     [{"label": label, "value": value} for label, value in properties.items()]
                     if isinstance(properties, dict)
@@ -671,7 +680,7 @@ class RetailerCrawler(JSONLDCrawler):
 
 class TechnolifeCrawler(RetailerCrawler):
     host = "www.technolife.com"
-    parser_version = "technolife-9"
+    parser_version = "technolife-10"
 
     @staticmethod
     def product_properties(data):
@@ -729,6 +738,47 @@ class TechnolifeCrawler(RetailerCrawler):
                 if label not in existing and label not in {"مدل پردازنده", "نوع صفحه نمایش"}:
                     properties.append(row)
         return properties
+
+    @staticmethod
+    def shared_color_entity(info, groups, url):
+        """A verified product page may select sellers by color only."""
+        code = str(info["code"]).removeprefix("TLP-")
+        group_type = info.get("image_group_attribute_type")
+        if (
+            not re.fullmatch(r"\d+", code)
+            or not re.match(rf"^/product-{code}(?:/|$)", urlsplit(url).path)
+            or info.get("show_color") is not True
+            or not isinstance(group_type, dict)
+            or normalize_text(group_type.get("display_title")) not in {"رنگ", "color", "colour"}
+            or not groups
+        ):
+            return False
+        for group in groups:
+            if set(group) - {"color", "seller_items", "cluster_seller_items"}:
+                return False
+            color = _marketplace_color_observation(
+                group.get("color"), "seller_items_component.color"
+            )
+            if not color["normalized"] or color["ambiguous"]:
+                return False
+            if any(
+                any(
+                    offer.get(key)
+                    for key in (
+                        "model",
+                        "brand",
+                        "product_id",
+                        "product_code",
+                        "variant",
+                        "variation",
+                        "attributes",
+                        "sku",
+                    )
+                )
+                for offer in group["seller_items"]
+            ):
+                return False
+        return True
 
     @staticmethod
     def product_image(soup, info, url):
@@ -942,6 +992,7 @@ class TechnolifeCrawler(RetailerCrawler):
             )
         offer_conditions(variants, schema, info["title"])
         model = info.get("model") or explicit_title_model(info["title"])
+        shared_color_entity = self.shared_color_entity(info, groups, url)
         yield self.record(
             url=urljoin(url, "/product-" + str(info["code"]).removeprefix("TLP-") + "/"),
             external_id=info["code"],
@@ -952,6 +1003,7 @@ class TechnolifeCrawler(RetailerCrawler):
             properties=properties,
             image=image,
             variants=variants,
+            shared_color_entity=shared_color_entity,
             evidence={
                 "model": model,
                 "model_raw": info.get("model"),
@@ -959,6 +1011,7 @@ class TechnolifeCrawler(RetailerCrawler):
                 if info.get("model")
                 else "retailer.product_title",
                 "merchant_identifiers": merchant_identifiers,
+                "shared_color_entity": shared_color_entity,
                 "category": info.get("category"),
                 "properties": properties,
                 "currency_source": "public product state / toman UI",
