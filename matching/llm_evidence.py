@@ -17,7 +17,12 @@ from catalog.profiles import (
     normalize_text,
 )
 from ingestion.digital_evidence import digital_text_claims, digital_typed_fields
-from ingestion.identity_evidence import PROPERTY_LABELS, description_claims, property_claims
+from ingestion.identity_evidence import (
+    PROPERTY_LABELS,
+    PUBLIC_IDENTITY_SCOPE,
+    description_claims,
+    property_claims,
+)
 from ingestion.property_evidence import extract_property_attributes
 from ingestion.retailer_claims import explicit_package
 from ingestion.retailers import ATTRIBUTE_LABELS
@@ -68,17 +73,21 @@ def _scopes(raw, variant):
     return [specific, ("", raw)] if len(items) == 1 else [specific]
 
 
-def _rows(scopes, fields):
+def _rows(scopes, fields, *, public_scope=False):
     rows = []
+    # Public adapter records may contain a configured registration default.
+    # Only the selected observed properties/text can certify these services.
+    unverified_service_fields = {"registration", "activation"} if public_scope else set()
     for prefix, item in scopes:
         for key in sorted(fields):
-            if key in item:
+            if key in item and key not in unverified_service_fields:
                 rows.append({"source": _pointer(prefix, key), "label": key, "value": item[key]})
         attributes = item.get("attributes", {})
         if isinstance(attributes, dict):
             rows.extend(
                 {"source": _pointer(prefix, "attributes", key), "label": key, "value": value}
                 for key, value in attributes.items()
+                if key not in unverified_service_fields
             )
         retailer = item.get("_retailer_evidence", {})
         properties = retailer.get("properties") if isinstance(retailer, dict) else None
@@ -333,9 +342,11 @@ def _text_options(variant, blocks, requested, permitted, *, include_existing=Fal
     }, disputed
 
 
-def _permitted_claims(variant, scopes, requested, *, exact_v2, include_existing=False):
-    rows = _rows(scopes, requested)
-    selected_rows = _rows(scopes[:1], requested)
+def _permitted_claims(
+    variant, scopes, requested, *, exact_v2, include_existing=False, public_scope=False
+):
+    rows = _rows(scopes, requested, public_scope=public_scope)
+    selected_rows = _rows(scopes[:1], requested, public_scope=public_scope)
     strict_only = set(EXACT_FIELDS[variant.category.slug]) - set(
         PROFILES[variant.category.slug]["identity"]
     )
@@ -556,7 +567,13 @@ def extraction_payload(variant, missing_fields=None, *, include_existing=False):
     scopes = _scopes(linked["snapshot"].raw_data, variant)
     requested -= _disputed_fields(scopes)
     claims = _permitted_claims(
-        variant, scopes, requested, exact_v2=exact_v2, include_existing=include_existing
+        variant,
+        scopes,
+        requested,
+        exact_v2=exact_v2,
+        include_existing=include_existing,
+        public_scope=linked["snapshot"].raw_data.get("_identity_source_scope")
+        == PUBLIC_IDENTITY_SCOPE,
     )
     if include_existing and exact_v2:
         certified = _selected_certified_claims(variant, scopes[0], requested)

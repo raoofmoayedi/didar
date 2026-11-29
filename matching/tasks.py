@@ -114,3 +114,26 @@ def analyze_current_catalog(limit=0, after_id=0, category="", source_key=""):
     if report["status"] == "success" and report["provider_errors"]:
         report["status"] = "partial"
     return report
+
+
+@shared_task
+def analyze_catalog_batches(
+    limit=100,
+    after_id=0,
+    category="",
+    source_key="",
+    batch_size=None,
+    max_requests=None,
+    include_existing=False,
+):
+    from matching.catalog_llm_batch import analyze_batched_catalog
+
+    return analyze_batched_catalog(
+        limit=limit,
+        after_id=after_id,
+        category=category,
+        source_key=source_key,
+        batch_size=batch_size,
+        max_requests=max_requests,
+        include_existing=include_existing,
+    )

@@ -313,6 +313,9 @@ def test_source_registration_default_cannot_certify_selected_phone():
     decision = match_variant(variant, use_llm=False)
     assert decision.reason == "exact_identity_incomplete"
     assert "registration" in decision.evidence["missing"]
+    assert "registration" not in decision.evidence.get("deterministic_recovery", {}).get(
+        "fields", {}
+    )
 
 
 @pytest.mark.django_db
