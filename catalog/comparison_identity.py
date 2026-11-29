@@ -495,10 +495,9 @@ def catalog_identity(product, entity=None):
     return strict_identity(*values)
 
 
-def compatible_catalog_member(product, variant, *, canonical=None):
-    """Price/display membership guard for old exact-v2 and new comparison catalogs."""
+def _compatible_member_identity(product, variant, canonical=None):
     if product.category_id != variant.category_id:
-        return False
+        return None
     canonical = canonical or catalog_identity(product)
     candidate = catalog_identity(product, variant)
     if (
@@ -506,10 +505,17 @@ def compatible_catalog_member(product, variant, *, canonical=None):
         or candidate.key != product.identity_key
         or canonical.key != candidate.key
     ):
-        return False
-    return not is_comparison_catalog(product) or not comparison_conflicts(
+        return None
+    if is_comparison_catalog(product) and comparison_conflicts(
         canonical.category, canonical.attributes, candidate.attributes
-    )
+    ):
+        return None
+    return candidate
+
+
+def compatible_catalog_member(product, variant, *, canonical=None):
+    """Price/display membership guard for old exact-v2 and new comparison catalogs."""
+    return _compatible_member_identity(product, variant, canonical) is not None
 
 
 def compatible_member_ids(product, variants):
@@ -517,10 +523,10 @@ def compatible_member_ids(product, variants):
     accepted = []
     aggregate = dict(canonical.attributes)
     for variant in variants:
-        if not compatible_catalog_member(product, variant, canonical=canonical):
+        current = _compatible_member_identity(product, variant, canonical)
+        if current is None:
             continue
         if is_comparison_catalog(product):
-            current = catalog_identity(product, variant)
             if comparison_conflicts(canonical.category, aggregate, current.attributes):
                 # A damaged membership must not publish an ambiguous comparison
                 # merely because the canonical did not record the disputed field.

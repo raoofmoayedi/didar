@@ -1,9 +1,11 @@
 from datetime import timedelta
 from decimal import Decimal
+from itertools import groupby
+from operator import itemgetter
 from statistics import median
 
 from django.conf import settings
-from django.db.models import Case, CharField, Count, F, Max, Min, OuterRef, Q, Subquery, Value, When
+from django.db.models import Case, CharField, Count, F, Max, Min, Q, Value, When
 from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
@@ -38,7 +40,7 @@ def exact_registration(product):
     return ""
 
 
-def _exact_member_offers(offers, products):
+def _exact_member_offers(offers, products, *, member_ids=None):
     """Defend strict catalogs against a stale or inconsistent membership."""
     exact = {
         p.pk: p
@@ -47,7 +49,7 @@ def _exact_member_offers(offers, products):
     }
     if not exact:
         return offers
-    valid_ids = _exact_member_ids(exact, current_only=True)
+    valid_ids = _exact_member_ids(exact, current_only=True) if member_ids is None else member_ids
     allowed = ~Q(variant__product_id__in=list(exact)) | Q(variant_id__in=valid_ids)
     for scope in ("registered", "unregistered"):
         scoped_ids = [p.pk for p in exact.values() if exact_registration(p) == scope]
@@ -84,6 +86,16 @@ def _exact_member_ids(products, *, current_only):
         for product_id, rows in members.items()
         for member_id in compatible_member_ids(products[product_id], rows)
     ]
+
+
+def current_exact_member_ids(products):
+    """Validate current exact memberships once for a single catalog read."""
+    exact = {
+        product.pk: product
+        for product in products
+        if product.attributes.get("identity_contract") == "exact-v2"
+    }
+    return _exact_member_ids(exact, current_only=True) if exact else []
 
 
 def merchant_key():
@@ -140,7 +152,14 @@ def eligible_offers(product, *, color="", condition="new", registration=None):
 
 
 def price_summaries(
-    products, *, color="", condition="new", registration=None, min_price=None, max_price=None
+    products,
+    *,
+    color="",
+    condition="new",
+    registration=None,
+    min_price=None,
+    max_price=None,
+    member_ids=None,
 ):
     """Aggregate one catalog page/search corpus with the same eligibility policy."""
     products = list(products)
@@ -149,7 +168,7 @@ def price_summaries(
     offers = _current_offers(normalize_text(condition) or "unknown").filter(
         variant__product_id__in=[p.pk for p in products]
     )
-    offers = _exact_member_offers(offers, products)
+    offers = _exact_member_offers(offers, products, member_ids=member_ids)
     if min_price not in (None, ""):
         offers = offers.filter(price_toman__gte=min_price)
     if max_price not in (None, ""):
@@ -164,23 +183,23 @@ def price_summaries(
     else:
         required = [p.pk for p in products if requires_registration(p) and p.pk not in scoped]
         offers = offers.filter(~Q(variant__product_id__in=required) | Q(registration="registered"))
-    return {
-        row.pop("variant__product_id"): row
-        for row in offers.order_by()
-        .values("variant__product_id")
-        .annotate(
-            min_price=Min("price_toman"),
-            max_price=Max("price_toman"),
-            store_count=Count(merchant_key(), distinct=True),
-            site_count=Count("seller_id", distinct=True),
-            offer_count=Count("pk"),
-            offer_id=Subquery(
-                offers.filter(variant__product_id=OuterRef("variant__product_id"))
-                .order_by("price_toman", "pk")
-                .values("pk")[:1]
-            ),
-        )
-    }
+    # Select each qualifying offer once. A correlated minimum-offer subquery
+    # repeats the full identity and freshness predicates for every product.
+    rows = offers.order_by("variant__product_id", "price_toman", "pk").values_list(
+        "variant__product_id", "price_toman", "pk", "seller_id", "merchant_name", "seller__name"
+    )
+    summaries = {}
+    for product_id, group in groupby(rows.iterator(chunk_size=1000), key=itemgetter(0)):
+        members = list(group)
+        summaries[product_id] = {
+            "min_price": members[0][1],
+            "max_price": members[-1][1],
+            "offer_id": members[0][2],
+            "offer_count": len(members),
+            "store_count": len({(row[3], row[4] or row[5]) for row in members}),
+            "site_count": len({row[3] for row in members}),
+        }
+    return summaries
 
 
 def price_summary(product, **kwargs):

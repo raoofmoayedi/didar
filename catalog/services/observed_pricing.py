@@ -129,7 +129,9 @@ def _compatible_lineage(variant, product, category_slug):
     return True
 
 
-def observed_price_quotes(products, *, color="", condition="", registration=None, now=None):
+def observed_price_quotes(
+    products, *, color="", condition="", registration=None, now=None, member_ids=None
+):
     """Return ``{product_id: [Offer, ...]}`` with observation metadata.
 
     Filters are explicit: omitted condition/registration do not hide observed
@@ -162,7 +164,9 @@ def observed_price_quotes(products, *, color="", condition="", registration=None
         if product.attributes.get("identity_contract") == "exact-v2"
     }
     exact_identities = {pk: catalog_identity(product) for pk, product in exact_products.items()}
-    confirmed_members = set(_exact_member_ids(exact_products, current_only=True))
+    confirmed_members = set(
+        _exact_member_ids(exact_products, current_only=True) if member_ids is None else member_ids
+    )
     prior_assignment = SourceVariant.objects.filter(
         page_id=OuterRef("variant__page_id"),
         external_id=OuterRef("variant__external_id"),

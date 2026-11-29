@@ -9,7 +9,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import connection, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.http import FileResponse, Http404, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -189,13 +189,46 @@ def home(request):
             )
         ).order_by("order", "pk")
     )
-    results = search_products(sort="popular", include_source_offers=False)
-    featured = {}
-    for product in sorted(results, key=lambda p: (p.is_demo, p.display_price is None)):
-        featured.setdefault(product.category_id, product)
-    products = decorate(
-        [featured[category.pk] for category in categories if category.pk in featured]
+    active_products = BaseProduct.objects.filter(live_data(), is_active=True)
+    popularity = dict(
+        InteractionEvent.objects.filter(day__gte=timezone.localdate() - timedelta(days=30))
+        .values_list("product_id")
+        .annotate(count=Count("id"))
     )
+    # The homepage needs one card per category. Prioritize products with a
+    # recorded current offer and verify prices only for a small shortlist.
+    recorded_price = Offer.objects.filter(
+        variant__product_id=OuterRef("pk"),
+        variant__is_current=True,
+        variant__page__source__enabled=True,
+        variant__page__source__store__is_active=True,
+        seller__is_active=True,
+        price_toman__gt=0,
+        last_seen_at__lte=timezone.now() + timedelta(minutes=5),
+    )
+    candidates = sorted(
+        active_products.annotate(has_recorded_price=Exists(recorded_price)).values_list(
+            "pk", "category_id", "is_demo", "has_recorded_price"
+        ),
+        key=lambda row: (row[2], not row[3], -popularity.get(row[0], 0), row[0]),
+    )
+    shortlist = {}
+    for pk, category_id, _, _ in candidates:
+        ids = shortlist.setdefault(category_id, [])
+        if len(ids) < 4:
+            ids.append(pk)
+    results = decorate(
+        active_products.filter(pk__in=[pk for ids in shortlist.values() for pk in ids])
+        .select_related("category", "family")
+        .order_by("pk")
+    )
+    featured = {}
+    for product in sorted(
+        results,
+        key=lambda p: (p.is_demo, p.display_price is None, -popularity.get(p.pk, 0), p.pk),
+    ):
+        featured.setdefault(product.category_id, product)
+    products = [featured[category.pk] for category in categories if category.pk in featured]
     now = timezone.now()
     stale_before = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
     observed = public_observed_offers(now=now, unlinked_only=True)

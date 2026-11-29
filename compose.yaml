@@ -71,6 +71,7 @@ services:
   worker:
     <<: *application
     command: ["worker"]
+    cpu_shares: ${CELERY_WORKER_CPU_SHARES:-256}
     depends_on:
       web:
         condition: service_healthy

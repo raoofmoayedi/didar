@@ -890,6 +890,28 @@ def test_home_features_one_product_per_nonempty_category_in_category_order(clien
     assert len({product.category_id for product in featured}) == len(featured)
 
 
+def test_home_limits_price_verification_to_featured_candidates(client, market, monkeypatch):
+    from web import views
+
+    for index in range(12):
+        popular = sibling(market, model=f"featured-{index}")
+    InteractionEvent.objects.create(product=popular, kind="view", session_hash="featured")
+    decorate = views.decorate
+    checked = []
+
+    def track(products):
+        products = list(products)
+        checked.extend(p.pk for p in products)
+        return decorate(products)
+
+    monkeypatch.setattr(views, "decorate", track)
+    response = client.get(reverse("home"))
+    assert response.status_code == 200
+    assert len(checked) == 4
+    assert [p.pk for p in response.context["products"]] == [popular.pk]
+    assert response.context["products"][0].display_price == 25_000_000
+
+
 def test_text_technical_filters_normalize_case_and_whitespace(client, market):
     category = Category.objects.create(slug="console", name="کنسول")
     console = sibling(market, category=category, model="C1")

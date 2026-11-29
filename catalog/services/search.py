@@ -30,7 +30,7 @@ from catalog.services.model_search import (
 )
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
-from catalog.services.pricing import catalog_price_summaries
+from catalog.services.pricing import catalog_price_summaries, current_exact_member_ids
 from catalog.services.query_intent import (
     APPEARANCE,
     choose_model_expansion,
@@ -650,13 +650,15 @@ def search_products(
     offer_filters = {
         key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)
     }
+    member_ids = current_exact_member_ids(products)
     summaries = catalog_price_summaries(
         products,
         min_price=min_price,
         max_price=max_price,
+        member_ids=member_ids,
         **{**offer_filters, **({"color": preferred_color} if preferred_color else {})},
     )
-    quotes = observed_price_quotes(products, **offer_filters)
+    quotes = observed_price_quotes(products, member_ids=member_ids, **offer_filters)
     if query or budgeted or in_stock:
         # Search keeps provisional re-crawls in the separate merchant results.
         quotes = {
