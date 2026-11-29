@@ -1,4 +1,5 @@
 from io import StringIO
+from urllib.parse import urlencode
 
 import numpy as np
 import pytest
@@ -48,7 +49,7 @@ def test_budget_requires_the_same_current_offer_and_uses_integer_toman(client):
     assert search_products(query)[0].display_offer.pk == current.pk
 
 
-def test_llm_budget_understands_informal_and_misspelled_limits(settings, monkeypatch):
+def test_llm_budget_understands_informal_and_misspelled_limits(client, settings, monkeypatch):
     settings.SEARCH_LLM_ENABLED = True
     settings.LLM_PROVIDER = "ollama"
     settings.LLM_MODEL = "local-model"
@@ -111,6 +112,22 @@ def test_llm_budget_understands_informal_and_misspelled_limits(settings, monkeyp
         ("آیفون ۱۷ پرو ۲۵۶ گیگ بین ۹۹ تا ۱۰۰ میلیون", [offers[0].pk, offers[1].pk]),
     ):
         assert [offer.pk for offer in search_products(query).source_offers] == expected
+    assert len(calls) == 5
+    response = client.get(reverse("search"), {"q": "آیفون ۱۷ پرو ۲۵۶ گیگ بین ۹۹ تا ۱۰۰ میلیون"})
+    price_chip = next(
+        chip for chip in response.context["query_filter_chips"] if chip["key"] == "min_price"
+    )
+    assert price_chip["value"] == "99,000,000 تا 100,000,000 تومان"
+    settings.SEARCH_LLM_ENABLED = False
+    response = client.get(
+        reverse("search")
+        + "?"
+        + urlencode([*price_chip["hidden"], ("min_price", 100_000_000), ("max_price", 110_000_000)])
+    )
+    assert {offer.pk for offer in response.context["source_offer_page"]} == {
+        offers[1].pk,
+        offers[2].pk,
+    }
     assert len(calls) == 5
 
 
@@ -201,6 +218,84 @@ def test_exact_model_search_understands_store_region_suffix_without_mixing_capac
     ]
     response = client.get(reverse("api_search"), {"q": "آیفون ۱۷ پرو ۲۵۶ گیگ"}).json()
     assert response["model_query"] and response["source_offer_count"] == 2
+
+
+def test_search_filter_chips_edit_and_remove_inferred_constraints(client, settings):
+    settings.SEARCH_LLM_ENABLED = False
+    settings.SEARCH_VISUAL_ENABLED = False
+    category = Category.objects.create(slug="phone", name="موبایل")
+    store = Store.objects.create(name="فروشگاه", slug="shop")
+    source = Source.objects.create(store=store, key="shop", base_url="https://shop.example")
+    offers = []
+    for index, (storage, price, color) in enumerate(
+        [
+            (256, 90_000_000, "مشکی"),
+            (512, 90_000_000, "مشکی"),
+            (512, 110_000_000, "مشکی"),
+            (512, 90_000_000, "سفید"),
+            (256, 95_000_000, "مشکی"),
+        ]
+    ):
+        page = ProductPage.objects.create(
+            source=source, external_id=str(index), url=f"https://shop.example/{index}"
+        )
+        model = "iPhone 17 Pro Max" if index == 4 else "iPhone 17 Pro"
+        variant = SourceVariant.objects.create(
+            page=page,
+            category=category,
+            title=model,
+            model=model,
+            brand="apple",
+            attributes={"storage_gb": storage},
+            identity_hash=str(index),
+        )
+        offers.append(
+            Offer.objects.create(
+                variant=variant,
+                seller=store,
+                price_toman=price,
+                color=color,
+                availability="in_stock",
+            )
+        )
+
+    def chips(response):
+        assert response.status_code == 200
+        return {chip["key"]: chip for chip in response.context["query_filter_chips"]}
+
+    def result_ids(response):
+        return {offer.pk for offer in response.context["source_offer_page"]}
+
+    def edit(chip, **values):
+        return client.get(reverse("search") + "?" + urlencode([*chip["hidden"], *values.items()]))
+
+    response = client.get(reverse("search"), {"q": "آیفون ۱۷ پرو ۲۵۶ گیگ مشکی زیر ۱۰۰ میلیون"})
+    assert result_ids(response) == {offers[0].pk}
+    initial = chips(response)
+    assert initial["q"]["value"] == "iphone 17 pro"
+    assert initial["category"]["value"] == "موبایل"
+    assert initial["storage_gb"]["value"] == 256
+    assert initial["min_price"]["value"] == "تا 99,999,999 تومان"
+    assert initial["color"]["value"] == "مشکی"
+    assert initial["q"]["fields"][0].value() == "iphone 17 pro"
+    changed_model = edit(initial["q"], q="iphone 17 pro max")
+    assert result_ids(changed_model) == {offers[4].pk}
+    assert chips(changed_model)["storage_gb"]["value"] == 256
+    assert chips(changed_model)["color"]["value"] == "مشکی"
+    assert chips(changed_model)["min_price"]["value"] == initial["min_price"]["value"]
+    response = edit(initial["storage_gb"], storage_gb=512)
+    assert result_ids(response) == {offers[1].pk}
+    response = edit(chips(response)["min_price"], max_price=120_000_000)
+    assert result_ids(response) == {offers[1].pk, offers[2].pk}
+    response = client.get(chips(response)["color"]["remove_url"])
+    assert result_ids(response) == {offers[1].pk, offers[2].pk, offers[3].pk}
+    assert "color" not in chips(response)
+    response = client.get(chips(response)["storage_gb"]["remove_url"])
+    assert result_ids(response) == {offer.pk for offer in offers[:4]}
+    assert "storage_gb" not in chips(response)
+    response = client.get(chips(response)["min_price"]["remove_url"])
+    assert "min_price" not in chips(response)
+    assert result_ids(response) == {offer.pk for offer in offers[:4]}
 
 
 def test_macbook_chip_search_uses_part_number_catalog_entries_and_specifications(client):

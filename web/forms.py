@@ -1,8 +1,23 @@
 from django import forms
 
 from catalog.models import BaseProduct, Category, Source, Store
-from catalog.profiles import normalize_text
+from catalog.profiles import CLOTHING_ATTRIBUTES, normalize_text
 from catalog.services.visibility import live_data
+
+QUERY_FILTER_FIELDS = (
+    "category",
+    "brand",
+    "min_price",
+    "max_price",
+    "in_stock",
+    "ram_gb",
+    "storage_gb",
+    "screen_inches",
+    "connectivity",
+    "edition",
+    "color",
+    *CLOTHING_ATTRIBUTES,
+)
 
 
 class SearchForm(forms.Form):
@@ -35,6 +50,11 @@ class SearchForm(forms.Form):
     gender = forms.CharField(required=False, max_length=80, label="مناسب برای")
     style = forms.CharField(required=False, max_length=80, label="سبک")
     pattern = forms.CharField(required=False, max_length=80, label="طرح")
+    query_overrides = forms.MultipleChoiceField(
+        required=False,
+        choices=[(name, name) for name in QUERY_FILTER_FIELDS],
+        widget=forms.MultipleHiddenInput,
+    )
     mode = forms.ChoiceField(
         required=False, choices=[("hybrid", "ترکیبی"), ("lexical", "کلاسیک"), ("vector", "برداری")]
     )

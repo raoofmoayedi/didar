@@ -69,7 +69,7 @@ from catalog.services.variant_navigation import family_variants, source_variant_
 from catalog.services.visibility import compatible_authenticity, live_data, live_offers
 from ingestion.monitoring import crawl_health
 from ingestion.product_images import CONTENT_TYPES, image_file
-from web.forms import OfferFilterForm, ReportForm, ReviewQueueForm, SearchForm
+from web.forms import QUERY_FILTER_FIELDS, OfferFilterForm, ReportForm, ReviewQueueForm, SearchForm
 from web.url_safety import display_image_url, safe_http_url, source_product_url
 
 
@@ -301,6 +301,72 @@ def search_data(request, category_slug=None):
     return form, products, page
 
 
+def search_filter_chips(form, products):
+    filters = getattr(products, "search_filters", {})
+    model = getattr(products, "model_label", "")
+    if not form.is_valid() or not (form.cleaned_data["q"] or form.cleaned_data["query_overrides"]):
+        return []
+    editor_data = form.data.copy()
+    for name, value in filters.items():
+        editor_data[name] = value
+    if model:
+        editor_data["q"] = model
+    editor = SearchForm(editor_data, auto_id="query-filter-%s")
+    editor.fields["q"].label = "مدل"
+    chips = []
+
+    def add_chip(label, value, names):
+        params = form.data.copy()
+        for name, effective_value in filters.items():
+            if name != "color" or not products.color_is_preference:
+                params[name] = effective_value
+        if products.query_without_budget is not None:
+            params["q"] = products.query_without_budget
+        for key in list(params):
+            if key not in form.fields or key in names:
+                params.pop(key)
+        overrides = set(form.cleaned_data["query_overrides"]) | (set(names) - {"q"})
+        params.setlist("query_overrides", sorted(overrides))
+        chips.append(
+            {
+                "key": names[0],
+                "label": label,
+                "value": value,
+                "fields": [editor[name] for name in names],
+                "hidden": [(key, value) for key, values in params.lists() for value in values],
+                "remove_url": reverse("search") + "?" + params.urlencode()
+                if names != ("q",)
+                else "",
+            }
+        )
+
+    category_labels = dict(editor.fields["category"].choices)
+    if model:
+        add_chip("مدل", model, ("q",))
+    for name in QUERY_FILTER_FIELDS:
+        if name in {"min_price", "max_price"} or name not in filters:
+            continue
+        value = filters[name]
+        label = editor.fields[name].label
+        if name == "category":
+            value = category_labels.get(value, value)
+        elif name == "in_stock":
+            label, value = "موجودی", "فقط موجود"
+        elif name == "color" and products.color_is_preference:
+            label = "رنگ دلخواه"
+        add_chip(label, value, (name,))
+    lower, upper = filters.get("min_price"), filters.get("max_price")
+    if lower is not None or upper is not None:
+        if lower is None:
+            price = f"تا {upper:,} تومان"
+        elif upper is None:
+            price = f"از {lower:,} تومان"
+        else:
+            price = f"{lower:,} تا {upper:,} تومان"
+        add_chip("قیمت", price, ("min_price", "max_price"))
+    return chips
+
+
 @require_GET
 def search(request, category_slug=None):
     form, products, page = search_data(request, category_slug)
@@ -362,6 +428,7 @@ def search(request, category_slug=None):
             "brand_options": brand_options,
             "selected_brand": selected_brand,
             "technical_fields": technical_fields,
+            "query_filter_chips": search_filter_chips(form, products),
             "category_stores": category_stores.distinct().order_by("name"),
         },
         status=200 if page is not None else 400,

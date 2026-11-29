@@ -318,3 +318,22 @@ a.source-quote-title{color:#284861;text-decoration:underline;text-underline-offs
   .compact-card .card-price small,.compact-card-meta{font-size:9px}
   .compact-card-meta .compare-choice{font-size:9px}
 }
+.query-filters{padding:12px 15px;margin:0 0 16px;background:#fff;border:1px solid var(--line);border-radius:12px}
+.query-filters h2{margin:0 0 9px;font-size:13px;font-weight:650;color:var(--muted)}
+.query-filter-list{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
+.query-filter-chip{min-width:0;max-width:100%;position:relative}
+.query-filter-chip>summary{display:flex;align-items:center;gap:7px;cursor:pointer;list-style:none;padding:7px 10px;background:#f2f6f8;border:1px solid #d6e2e9;border-radius:8px;line-height:1.6;font-size:12px;min-height:36px;overflow-wrap:anywhere}
+.query-filter-chip>summary::-webkit-details-marker{display:none}
+.query-filter-chip>summary:hover,.query-filter-chip[open]>summary{background:#e6eef3;border-color:#97b1c3}
+.query-filter-label{color:var(--muted)}
+.query-filter-chip>summary strong{font-weight:700}
+.query-filter-chip>summary svg{width:15px;height:15px;flex-shrink:0;color:#42667c}
+.query-filter-chip[open]{width:270px;max-width:100%}
+.query-filter-editor{display:flex;flex-direction:column;gap:7px;padding:12px;margin-top:6px;background:#fff;border:1px solid #d6e2e9;border-radius:10px;font-size:12px}
+.query-filter-chip:not([open])>.query-filter-editor{display:none}
+.query-filter-editor input:not([type=hidden]):not([type=checkbox]),.query-filter-editor select{width:100%;min-height:37px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;font:inherit}
+.query-filter-editor input[type=checkbox]{align-self:flex-start}
+.query-filter-actions{display:flex;align-items:center;gap:12px;margin-top:5px}
+.query-filter-actions .button{min-height:34px;padding:5px 15px;font-size:12px}
+.query-filter-actions a{color:#42667c;font-size:12px}
+@media(max-width:760px){.query-filters{padding:10px;margin-bottom:10px}.query-filter-list{gap:6px}.query-filter-chip>summary{font-size:11px;padding:6px 8px}.query-filter-chip[open]{flex-basis:100%}.query-filter-editor{position:static;width:100%;max-width:none;margin-top:6px;box-shadow:none}}

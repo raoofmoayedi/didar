@@ -4,8 +4,10 @@
 {% block content %}
 <nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span><span>{% if current_category %}{{ current_category.name }}{% else %}همهٔ محصولات{% endif %}</span></nav>
 <div class="section-heading search-heading"><div><h1>{% if request.GET.q %}نتایج «{{ request.GET.q }}»{% elif current_category %}{{ current_category.name }}{% else %}کاتالوگ محصولات{% endif %}</h1><p>{{ display_total_result_count|fa }} نتیجه {% if source_display_page.paginator.count %}· {{ source_display_page.paginator.count|fa }} محصول از فروشگاه‌ها{% endif %}{% if current_category %} در {{ current_category.name }}{% endif %}</p></div></div>
+{% include 'web/query_filters.html' %}
 {% if category_stores %}<div class="section-tabs" aria-label="فروشگاه‌های این دسته"><span>فروشگاه‌های این دسته:</span>{% for store in category_stores %}<a href="{% url 'store' store.slug %}">{{ store.name }}</a>{% endfor %}</div>{% endif %}
 <button id="filters-toggle" class="button secondary filters-toggle" type="button" hidden aria-controls="search-filters" aria-expanded="true">فیلتر و مرتب‌سازی</button><div class="search-layout"><aside id="search-filters" class="filter-panel"><div class="filter-heading"><h2>فیلترها</h2><a href="{% if current_category %}{% url 'category' current_category.slug %}{% else %}{% url 'search' %}{% endif %}">پاک‌کردن</a></div><form action="{% url 'search' %}" method="get" class="stack-form">
+  {{ form.query_overrides }}
   <label for="filter-q">عبارت جست‌وجو</label><input id="filter-q" name="q" maxlength="200" value="{{ form.q.value|default:'' }}" placeholder="نام محصول، مدل یا برند">
   <label for="filter-category">دسته‌بندی</label><select id="filter-category" name="category"><option value="">همه دسته‌ها</option>{% for category in nav_categories %}<option value="{{ category.slug }}" {% if form.category.value == category.slug %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select>
   {% include 'web/brand_filter.html' %}
