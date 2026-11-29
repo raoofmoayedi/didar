@@ -9,6 +9,7 @@ from PIL import Image
 from catalog.management.commands import index_search_images
 from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
 from catalog.services import query_intent, visual_search
+from catalog.services import search as search_service
 from catalog.services.search import parse_query, search_products
 from matching.llm import AdjudicationUnavailable
 
@@ -45,6 +46,125 @@ def test_budget_requires_the_same_current_offer_and_uses_integer_toman(client):
     current.price_toman = 1_990_000
     current.save()
     assert search_products(query)[0].display_offer.pk == current.pk
+
+
+def test_llm_budget_understands_informal_and_misspelled_limits(settings, monkeypatch):
+    settings.SEARCH_LLM_ENABLED = True
+    settings.LLM_PROVIDER = "ollama"
+    settings.LLM_MODEL = "local-model"
+    settings.LLM_BASE_URL = "http://127.0.0.1:11434"
+    category = Category.objects.create(slug="phone", name="موبایل")
+    store = Store.objects.create(name="فروشگاه", slug="shop")
+    source = Source.objects.create(store=store, key="shop", base_url="https://shop.example")
+    offers = []
+    for index, (model, storage, price, stock) in enumerate(
+        (
+            ("iPhone 17 Pro", 256, 99_000_000, "in_stock"),
+            ("iPhone 17 Pro", 256, 100_000_000, "in_stock"),
+            ("iPhone 17 Pro", 256, 101_000_000, "in_stock"),
+            ("iPhone 17 Pro", 512, 90_000_000, "in_stock"),
+            ("iPhone 17 Pro Max", 256, 90_000_000, "in_stock"),
+            ("iPhone 17 Pro", 256, 90_000_000, "out_of_stock"),
+        )
+    ):
+        page = ProductPage.objects.create(
+            source=source, external_id=str(index), url=f"https://shop.example/{index}"
+        )
+        variant = SourceVariant.objects.create(
+            page=page,
+            category=category,
+            title=model,
+            model=model,
+            brand="apple",
+            attributes={"storage_gb": storage},
+            identity_hash=str(index),
+        )
+        offers.append(
+            Offer.objects.create(
+                variant=variant, seller=store, price_toman=price, availability=stock
+            )
+        )
+    calls = []
+
+    def request(configuration, payload, system, validate, schema, **options):
+        calls.append(payload)
+        assert options["schema_name"] == "search_budget"
+        phrase = payload["query"].split("گیگ ", 1)[1]
+        number = "1000" if "1000" in phrase else "صد" if "صد" in phrase else "100"
+        upper = {
+            "number": number,
+            "scale": 1_000_000,
+            "currency": "rial" if "ریاله" in phrase else "toman",
+            "inclusive": not phrase.startswith("زیر"),
+        }
+        lower = None
+        if phrase.startswith("بین"):
+            lower = {**upper, "number": "99", "inclusive": True}
+        return validate({"lower": lower, "upper": upper, "phrase": phrase}), 20
+
+    monkeypatch.setattr(query_intent, "request_structured_json", request)
+    for query, expected in (
+        ("آیفون ۱۷ پرو ۲۵۶ گیگ زیر صد ملیون", [offers[0].pk]),
+        ("آیفون ۱۷ پرو ۲۵۶ گیگ بودجم حدود صد میلیونه", [offers[0].pk, offers[1].pk]),
+        ("آیفون ۱۷ پرو ۲۵۶ گیگ بودجم ۱۰۰۰ میلیون ریاله", [offers[0].pk, offers[1].pk]),
+        ("آیفون ۱۷ پرو ۲۵۶ گیگ زیر ۱۰۰ میلیون", [offers[0].pk]),
+        ("آیفون ۱۷ پرو ۲۵۶ گیگ بین ۹۹ تا ۱۰۰ میلیون", [offers[0].pk, offers[1].pk]),
+    ):
+        assert [offer.pk for offer in search_products(query).source_offers] == expected
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize(
+    "phrase,number,scale,currency",
+    [
+        ("زیر 100 میلیون", "10", 1_000_000, "toman"),
+        ("زیر 100 میلیون", "100", 1000, "toman"),
+        ("زیر 100 میلیون", "100", 1_000_000, "rial"),
+        ("iphone 17 pro 256 گیگ زیر 100 میلیون", "100", 1_000_000, "toman"),
+    ],
+)
+def test_llm_budget_discards_ungrounded_claims(
+    settings, monkeypatch, phrase, number, scale, currency
+):
+    settings.SEARCH_LLM_ENABLED = True
+    intent = {
+        "phrase": phrase,
+        "lower": None,
+        "upper": {"number": number, "scale": scale, "currency": currency, "inclusive": False},
+    }
+    monkeypatch.setattr(search_service, "interpret_budget", lambda query: intent)
+    query = "iphone 17 pro 256 گیگ زیر 100 میلیون"
+    assert search_service._price_intent(query) is None
+    assert parse_query(query)["max_price"] == 100_000_000
+
+
+def test_llm_budget_rejects_partial_range(settings, monkeypatch):
+    settings.SEARCH_LLM_ENABLED = True
+    intent = {
+        "phrase": "تا 100 میلیون",
+        "lower": None,
+        "upper": {"number": "100", "scale": 1_000_000, "currency": "toman", "inclusive": True},
+    }
+    monkeypatch.setattr(search_service, "interpret_budget", lambda query: intent)
+    assert search_service._price_intent("گوشی از 90 میلیون تا 100 میلیون") is None
+    assert search_service._price_intent("گوشی بین 90 تا 100 میلیون") is None
+    assert "max_price" not in parse_query("گوشی بین 90 تا 100 میلیون")
+
+
+def test_llm_budget_preserves_clear_limit_on_omitted_or_reversed_intent(settings, monkeypatch):
+    settings.SEARCH_LLM_ENABLED = True
+    query = "گوشی زیر 100 میلیون"
+    for intent in (
+        {"phrase": "", "lower": None, "upper": None},
+        {
+            "phrase": "زیر 100 میلیون",
+            "lower": {"number": "100", "scale": 1_000_000, "currency": "toman", "inclusive": False},
+            "upper": None,
+        },
+    ):
+        monkeypatch.setattr(search_service, "interpret_budget", lambda query: intent)
+        assert search_service._price_intent(query) is None
+        assert parse_query(query)["max_price"] == 100_000_000
 
 
 def test_exact_model_search_understands_store_region_suffix_without_mixing_capacity(client):
@@ -302,6 +422,19 @@ def test_search_preferences_rank_catalog_evidence_within_the_same_offer_scope(
 
     def request(configuration, payload, system, validate, schema, **options):
         calls.append(payload)
+        if options["schema_name"] == "search_budget":
+            return validate(
+                {
+                    "phrase": "زیر دو میلیون تومان",
+                    "lower": None,
+                    "upper": {
+                        "number": "دو",
+                        "scale": 1_000_000,
+                        "currency": "toman",
+                        "inclusive": False,
+                    },
+                }
+            ), 30
         return validate({"ids": [5]}), 30
 
     monkeypatch.setattr(query_intent, "request_structured_json", request)
@@ -309,10 +442,10 @@ def test_search_preferences_rank_catalog_evidence_within_the_same_offer_scope(
     url = reverse("api_search")
     response = client.get(url, {"q": query}).json()
     assert [row["id"] for row in response["source_offers"]] == [eligible.pk]
-    assert calls[0]["criteria"]["5"] == "active noise cancellation (ANC)"
-    assert len(calls) == 1
+    assert calls[1]["criteria"]["5"] == "active noise cancellation (ANC)"
+    assert len(calls) == 2
     client.get(url, {"q": "آیفون 17 پرو 256 گیگ برای عکس"})
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def test_search_preferences_unavailable_and_invalid_responses_keep_existing_search(

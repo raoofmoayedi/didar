@@ -30,7 +30,7 @@ from catalog.services.model_search import (
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
-from catalog.services.query_intent import APPEARANCE, interpret_query
+from catalog.services.query_intent import APPEARANCE, interpret_budget, interpret_query
 from catalog.services.search_aliases import (
     BRAND_GROUPS,
     CATEGORY_TERMS,
@@ -44,7 +44,7 @@ from catalog.services.search_aliases import (
     supplementary_search_text,
 )
 from catalog.services.search_preferences import PREFERENCES, preference_score
-from catalog.services.search_spelling import repair_spelling
+from catalog.services.search_spelling import _one_edit, repair_spelling
 from catalog.services.source_search import search_source_offers
 from catalog.services.visibility import live_data
 from catalog.services.visual_search import visual_rank, visual_search
@@ -57,13 +57,27 @@ _NUMBER_WORDS = dict(
     )
 )
 _WORD_NUMBER = "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True))
+_PRICE_NUMBER = (
+    rf"[\d.,٬٫]+(?:\s+\d{{3}}(?!\d))*|"
+    rf"(?:{_WORD_NUMBER})(?:\s+و\s+(?:{_WORD_NUMBER})){{0,2}}(?:\s+و\s+نیم)?|نیم"
+)
 _BUDGET = re.compile(
     rf"(?<!\w)(?P<op>زیر|کمتر\s+از|ارزان\s+تر\s+از|تا|حداکثر)\s+"
-    rf"(?P<number>[\d.,٬٫]+(?:\s+\d{{3}}(?!\d))*|"
-    rf"(?:{_WORD_NUMBER})(?:\s+و\s+(?:{_WORD_NUMBER})){{0,2}})"
-    r"\s*(?:(?P<scale>میلیون|هزار)\b\s*(?P<scaled_unit>تومان|تومن|ریال)?"
+    rf"(?P<number>{_PRICE_NUMBER})"
+    r"\s*(?:(?P<scale>میلیون|میلیارد|هزار)\b\s*(?P<scaled_unit>تومان|تومن|ریال)?"
     r"|(?P<unit>تومان|تومن|ریال)\b)"
 )
+_MONEY_AMOUNT = re.compile(rf"(?<!\w)(?P<number>{_PRICE_NUMBER})\s*(?P<unit>[^\W\d_]+)")
+_MONEY_UNITS = {
+    "میلیون": "میلیون",
+    "میلیارد": "میلیارد",
+    "هزار": "هزار",
+    "تومان": "تومان",
+    "تومن": "تومان",
+    "ریال": "ریال",
+}
+_PRICE_SCALES = {"هزار": 1000, "میلیون": 1_000_000, "میلیارد": 1_000_000_000}
+_PRICE_CURRENCIES = {"تومان", "ریال"}
 _IN_STOCK = re.compile(r"(?<!\w)(?:فقط\s+موجود(?:ها|ی)?|در\s+انبار\s+موجود)(?!\w)")
 _PURPOSE = re.compile(r"(?<!\w)(?:برای|که)\s+")
 _PREFERENCE_NEGATION = re.compile(r"(?<!\w)(?:بدون|غیر از|به جز|یا)(?!\w)")
@@ -111,33 +125,169 @@ def _corpus_index(corpus):
     return vectorizer, matrix
 
 
-def _budget_value(match):
-    if not match:
-        return None
-    number = match["number"].replace("٬", ",").replace("٫", ".")
+def _price_number_value(number):
+    number = number.replace("٬", ",").replace("٫", ".")
     try:
         if re.fullmatch(r"(?:\d+|\d{1,3}(?:[,\s]\d{3})+)(?:\.\d+)?", number):
-            value = Decimal(re.sub(r"[,\s]", "", number))
-        else:
-            words = [_NUMBER_WORDS[word] for word in number.split(" و ")]
-            if any(a <= b or a // 10 == b // 10 or a < 20 for a, b in zip(words, words[1:])):
-                return None
-            value = Decimal(sum(words))
-        value *= {"میلیون": 1_000_000, "هزار": 1000, None: 1}[match["scale"]]
-        if (match["unit"] or match["scaled_unit"]) == "ریال":
-            value /= 10
-        if 0 <= value <= 9223372036854775807:
-            return value
+            return Decimal(re.sub(r"[,\s]", "", number))
+        if number == "نیم":
+            return Decimal("0.5")
+        whole, half = number.removesuffix(" و نیم"), number.endswith(" و نیم")
+        words = [_NUMBER_WORDS[word] for word in whole.split(" و ")]
+        if not any(a <= b or a // 10 == b // 10 or a < 20 for a, b in zip(words, words[1:])):
+            return Decimal(sum(words)) + (Decimal("0.5") if half else 0)
     except (InvalidOperation, KeyError, ValueError, OverflowError):
         pass
     return None
+
+
+def _budget_value(match):
+    if not match or (value := _price_number_value(match["number"])) is None:
+        return None
+    value *= _PRICE_SCALES.get(match["scale"], 1)
+    if (match["unit"] or match["scaled_unit"]) == "ریال":
+        value /= 10
+    return value if 0 <= value <= 9223372036854775807 else None
+
+
+def _simple_budget_match(text):
+    """Keep the original upper-limit fallback only for an unambiguous single limit."""
+    matches = list(_BUDGET.finditer(text))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    if re.search(
+        rf"(?<!\w)(?:بین|از)\s+(?:{_PRICE_NUMBER})(?:\s+[^\W\d_]+){{0,2}}\s*$",
+        text[: match.start()],
+    ) or re.search(r"(?<!\w)(?:نباشه|نباشد|نمیخوام)(?!\w)", text[match.end() :]):
+        return None
+    return match
+
+
+def _monetary_unit(word, choices):
+    """Accept a uniquely identifiable unit, including a single typo or colloquial ending."""
+    if word in choices:
+        return choices[word]
+    variants = {word, word.removesuffix("ه")}
+    matches = {
+        value
+        for spelling, value in choices.items()
+        if any(part == spelling or _one_edit(part, spelling) for part in variants)
+    }
+    return next(iter(matches)) if len(matches) == 1 else ""
+
+
+def _price_units(suffix):
+    """Read only the unit immediately after a quoted number to verify the model's claim."""
+    words = re.findall(r"[^\W\d_]+", suffix)
+    first = _monetary_unit(words[0], _MONEY_UNITS) if words else ""
+    if first in _PRICE_CURRENCIES:
+        return 1, first
+    if first in _PRICE_SCALES:
+        currency = _monetary_unit(words[1], _MONEY_UNITS) if len(words) > 1 else ""
+        return _PRICE_SCALES[first], currency if currency in _PRICE_CURRENCIES else ""
+    return None, ""
+
+
+def _price_boundary(amount, *, lower, inclusive):
+    if lower:
+        if inclusive:
+            return int(amount.to_integral_value(rounding=ROUND_CEILING))
+        return int(amount.to_integral_value(rounding=ROUND_FLOOR)) + 1
+    if inclusive:
+        return int(amount.to_integral_value(rounding=ROUND_FLOOR))
+    return int(amount.to_integral_value(rounding=ROUND_CEILING)) - 1
+
+
+def _price_intent(text):
+    """The LLM chooses bounds; the backend verifies literal amounts and monetary units."""
+    if not settings.SEARCH_LLM_ENABLED or not any(
+        _monetary_unit(match["unit"], _MONEY_UNITS) for match in _MONEY_AMOUNT.finditer(text)
+    ):
+        return None
+    intent = interpret_budget(text)
+    if not intent:
+        return None
+    literal_limit = _simple_budget_match(text)
+    literal_amount = _budget_value(literal_limit)
+    phrase = intent["phrase"]
+    if not phrase:
+        return (text, None, None) if literal_amount is None else None
+    prefix, _, suffix = text.partition(phrase)
+    if any(
+        _monetary_unit(match["unit"], _MONEY_UNITS)
+        for fragment in (prefix, suffix)
+        for match in _MONEY_AMOUNT.finditer(fragment)
+    ):
+        return None
+    if re.search(rf"(?<!\w)(?:{_PRICE_NUMBER})\s*$", prefix) and phrase.startswith("تا "):
+        return None
+    numbers = list(re.finditer(rf"(?<!\w)(?:{_PRICE_NUMBER})(?!\w)", phrase))
+    bounds = [intent[name] for name in ("lower", "upper") if intent[name] is not None]
+    if sorted(match[0] for match in numbers) != sorted(bound["number"] for bound in bounds):
+        return None
+    # Verify that the quoted phrase did not consume product identity or filters.
+    surrounding = re.sub(rf"(?<!\w)(?:{_PRICE_NUMBER})(?!\w)", " ", phrase)
+    names = CATEGORY_TERMS.keys() | FAMILY_CATEGORIES.keys() | BRAND_GROUPS.keys()
+    if re.search(r"[a-z0-9]", surrounding) or any(
+        re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", surrounding) for name in names
+    ):
+        return None
+    if query_color(surrounding, "visual")[0] or re.search(
+        r"(?<!\w)(?:نباشه|نباشد|نمیخوام|رم|گیگ|گیگابایت|مدل|سایز|اینچ)(?!\w)",
+        surrounding,
+    ):
+        return None
+    units = {}
+    for index, match in enumerate(numbers):
+        end = numbers[index + 1].start() if index + 1 < len(numbers) else len(phrase)
+        units[match[0]] = _price_units(phrase[match.end() : end])
+    scales = {scale for scale, _ in units.values() if scale is not None}
+    currencies = {currency for _, currency in units.values() if currency}
+    if not scales:
+        return None
+    prices = {}
+    for name in ("lower", "upper"):
+        bound = intent[name]
+        if bound is None:
+            prices[name] = None
+            continue
+        scale, currency = units[bound["number"]]
+        if scale is None and len(scales) == 1:
+            scale = next(iter(scales))
+        if not currency:
+            if not currencies:
+                currency = "تومان"
+            elif len(currencies) == 1:
+                currency = next(iter(currencies))
+        if (
+            scale != bound["scale"]
+            or {"تومان": "toman", "ریال": "rial"}.get(currency) != bound["currency"]
+        ):
+            return None
+        amount = _price_number_value(bound["number"])
+        if amount is None:
+            return None
+        amount *= scale
+        if currency == "ریال":
+            amount /= 10
+        if not 0 <= amount <= 9223372036854775807:
+            return None
+        prices[name] = _price_boundary(amount, lower=name == "lower", inclusive=bound["inclusive"])
+    if literal_amount is not None and literal_limit[0].strip() == phrase:
+        expected = _price_boundary(
+            literal_amount, lower=False, inclusive=literal_limit["op"] in {"تا", "حداکثر"}
+        )
+        if prices["lower"] is not None or prices["upper"] != expected:
+            return None
+    return normalize_text(text.replace(phrase, " ", 1)), prices["lower"], prices["upper"]
 
 
 def parse_query(query):
     return _parse_query(normalize_display_query(query))
 
 
-def _parse_query(text, *, category=""):
+def _parse_query(text, *, category="", include_budget=True):
     result = {}
     family_categories = (
         FAMILY_CATEGORIES | {"galaxy": "phone"} if _GALAXY_PHONE.search(text) else FAMILY_CATEGORIES
@@ -152,7 +302,7 @@ def _parse_query(text, *, category=""):
             if len(categories) == 1:
                 result["category"] = categories.pop()
             break
-    if (budget := _budget_value(_BUDGET.search(text))) is not None:
+    if include_budget and (budget := _budget_value(_simple_budget_match(text))) is not None:
         result["max_price"] = int(budget)
     if _IN_STOCK.search(text):
         result["in_stock"] = True
@@ -234,7 +384,20 @@ def search_products(
     )
     if corrected != normalized_query:
         normalized_query = normalize_display_query(corrected, category=category)
-    inferred = _parse_query(normalized_query, category=category)
+    price_intent = (
+        _price_intent(normalized_query)
+        if mode == "hybrid" and (min_price in (None, "") or max_price in (None, ""))
+        else None
+    )
+    if price_intent is not None:
+        normalized_query, lower, upper = price_intent
+        if min_price in (None, ""):
+            min_price = lower
+        if max_price in (None, ""):
+            max_price = upper
+    inferred = _parse_query(
+        normalized_query, category=category, include_budget=price_intent is None
+    )
     category = category or inferred.get("category", "")
     smartphone = category == "phone" and bool(_SMARTPHONE_QUERY.search(normalize_text(query)))
     if not category and any(filters.get(key) for key in CLOTHING_ATTRIBUTES):
@@ -244,7 +407,7 @@ def search_products(
         normalized_query, category or ("visual" if appearance else "")
     )
     if max_price in (None, "") and "max_price" in inferred:
-        budget = _BUDGET.search(normalized_query)
+        budget = _simple_budget_match(normalized_query)
         value = _budget_value(budget)
         if budget["op"] in {"تا", "حداکثر"}:
             max_price = int(value.to_integral_value(rounding=ROUND_FLOOR))
