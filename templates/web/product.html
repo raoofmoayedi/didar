@@ -1,7 +1,7 @@
 {% extends 'web/base.html' %}{% load static market %}
 {% block title %}{{ product.title }} · قیمت و مشخصات · دیدار{% endblock %}
 {% block body_class %}item-detail-view{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/item-detail.css' %}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/item-detail.css' %}?v=2">{% endblock %}
 {% block content %}
 <nav class="breadcrumbs" aria-label="مسیر صفحه">
   <a href="{% url 'home' %}">دیدار</a><span>/</span>
