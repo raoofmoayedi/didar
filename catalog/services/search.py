@@ -22,6 +22,7 @@ from catalog.profiles import (
 )
 from catalog.services.model_search import (
     SearchResults,
+    model_expansion_candidates,
     model_query,
     query_storage,
     smartphone_relevance,
@@ -30,7 +31,12 @@ from catalog.services.model_search import (
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import catalog_price_summaries
-from catalog.services.query_intent import APPEARANCE, interpret_budget, interpret_query
+from catalog.services.query_intent import (
+    APPEARANCE,
+    choose_model_expansion,
+    interpret_budget,
+    interpret_query,
+)
 from catalog.services.search_aliases import (
     BRAND_GROUPS,
     CATEGORY_TERMS,
@@ -45,7 +51,7 @@ from catalog.services.search_aliases import (
 )
 from catalog.services.search_preferences import PREFERENCES, preference_score
 from catalog.services.search_spelling import _one_edit, repair_spelling
-from catalog.services.source_search import search_source_offers
+from catalog.services.source_search import observed_model_names, search_source_offers
 from catalog.services.visibility import live_data
 from catalog.services.visual_search import visual_rank, visual_search
 
@@ -468,7 +474,9 @@ def search_products(
     if clothing_size:
         terms = _CLOTHING_SIZE.sub(" ", terms).strip()
     requested_model = (
-        model_query(terms, catalog_brands=[product.brand for product in products])
+        model_query(
+            terms, catalog_brands=[product.brand for product in products], category=category
+        )
         if category != "clothing"
         else None
     )
@@ -480,7 +488,8 @@ def search_products(
             model_query(
                 _query_terms(
                     model_phrase, color_span=phrase_color_span, remove_screen=remove_screen
-                )
+                ),
+                category=category,
             )
             or requested_model
         )
@@ -488,12 +497,16 @@ def search_products(
         model_phrase = normalized_query[: appearance.start()]
         _, phrase_color_span = query_color(model_phrase, category)
         visible_model = model_query(
-            _query_terms(model_phrase, color_span=phrase_color_span, remove_screen=remove_screen)
+            _query_terms(model_phrase, color_span=phrase_color_span, remove_screen=remove_screen),
+            category=category,
         )
         explicit_model = re.search(r"(?<!\w)مدل\s+(\S+)", normalized_query[appearance.end() :])
         requested_model = visible_model or (
-            model_query(explicit_model[1]) if explicit_model else None
+            model_query(explicit_model[1], category=category) if explicit_model else None
         )
+    if requested_model and requested_model.macbook and not category:
+        category = "laptop"
+        products = [product for product in products if product.category.slug == category]
     intent = {}
     criteria = ()
     preference_family = None
@@ -546,8 +559,42 @@ def search_products(
         re.compile(r"(?<!\w)" + re.escape(product_terms) + r"(?!\w)") if product_terms else None
     )
     if requested_model:
-        terms = " ".join(requested_model.tokens)
+
+        def matching_source_offers(model):
+            if not include_source_offers:
+                return []
+            return search_source_offers(
+                model,
+                category=category,
+                brand=brand,
+                attributes=requested,
+                min_price=min_price,
+                max_price=max_price,
+                in_stock=in_stock,
+                smartphone=smartphone,
+                sort=sort,
+                **filters,
+            )
+
         exact_model_ids = {p.pk for p in products if requested_model.matches(p)}
+        source_model_offers = matching_source_offers(requested_model)
+        if not exact_model_ids and not source_model_offers and not requested_model.macbook:
+            model_names = [(p.brand, p.model) for p in products]
+            if include_source_offers:
+                model_names.extend(
+                    observed_model_names(requested_model, category=category, brand=brand)
+                )
+            expansions = model_expansion_candidates(requested_model, model_names)
+            choice = 1 if len(expansions) == 1 else None
+            if 2 <= len(expansions) <= 6 and mode == "hybrid":
+                choice = choose_model_expansion(
+                    query, [f"{item.brand}: {' '.join(item.tokens)}" for item in expansions]
+                )
+            if choice and 1 <= choice <= len(expansions):
+                requested_model = expansions[choice - 1]
+                exact_model_ids = {p.pk for p in products if requested_model.matches(p)}
+                source_model_offers = matching_source_offers(requested_model)
+        terms = " ".join(requested_model.tokens)
         products = [p for p in products if p.pk in exact_model_ids or requested_model.related(p)]
     else:
         exact_model_ids = set()
@@ -723,27 +770,11 @@ def search_products(
         ]
         if sort == "relevance":
             alternatives.sort(key=requested_model.alternative_rank)
-        source_offers = (
-            search_source_offers(
-                requested_model,
-                category=category,
-                brand=brand,
-                attributes=requested,
-                min_price=min_price,
-                max_price=max_price,
-                in_stock=in_stock,
-                smartphone=smartphone,
-                sort=sort,
-                **filters,
-            )
-            if include_source_offers
-            else []
-        )
         output = SearchResults(
             exact,
             model_query=True,
             alternatives=alternatives[:6],
-            source_offers=source_offers,
+            source_offers=source_model_offers,
         )
     else:
         output = SearchResults(

@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color, normalize_color
 from catalog.profiles import UNKNOWN, normalize_attributes, normalize_text
-from catalog.services.model_search import model_tokens, smartphone_relevance
+from catalog.services.model_search import model_fragment_matches, model_tokens, smartphone_relevance
 from catalog.services.observed_pricing import public_observed_offers
 from catalog.services.search_aliases import (
     clothing_search_text,
@@ -19,7 +19,6 @@ from catalog.services.search_aliases import (
 from catalog.services.search_preferences import preference_score
 from catalog.services.visual_search import visual_rank
 
-_MODIFIERS = {"pro", "max", "plus", "mini", "ultra", "fe", "lite", "neo", "prime", "s", "t"}
 _ACCESSORY = re.compile(
     r"\b(?:case|cover|charger|cable|protector|battery)\b|قاب|کاور|گلس|شارژر|باتری|کابل|محافظ"
 )
@@ -43,58 +42,34 @@ def listing_matches(requested, variant):
     # Prefer the supplied model; titles fill missing models, not contradictions.
     text = variant.model if normalize_text(variant.model) not in UNKNOWN else variant.title
     tokens = model_tokens(text, strip_region=not requested.region_requested)
-    wanted = requested.tokens
-    for start in range(len(tokens) - len(wanted) + 1):
-        end = start + len(wanted)
-        if tokens[start:end] != wanted:
-            continue
-        if end < len(tokens) and tokens[end] in _MODIFIERS:
-            continue
-        if (
-            end < len(tokens)
-            and re.fullmatch(r"[a-z]+", tokens[end])
-            and tokens[end]
-            not in {
-                "gb",
-                "tb",
-                "ram",
-                "storage",
-                "capacity",
-                "dual",
-                "single",
-                "sim",
-                "ch",
-                "za",
-                "hn",
-                "ll",
-                "a",
-                "new",
-                "used",
-                "refurbished",
-            }
-        ):
-            continue
-        if (
-            end < len(tokens)
-            and tokens[end].isdigit()
-            and tokens[end]
-            not in {
-                "32",
-                "64",
-                "128",
-                "256",
-                "512",
-                "1024",
-                "2048",
-            }
-        ):
-            continue
-        if requested.network:
-            network_text = normalize_text(f"{text} {variant.attributes.get('network', '')}")
-            if not re.search(r"(?<!\w)" + requested.network[0] + r"\s*g(?!\w)", network_text):
-                continue
-        return True
-    return False
+    if requested.network:
+        network_text = normalize_text(f"{text} {variant.attributes.get('network', '')}")
+        if not re.search(r"(?<!\w)" + requested.network[0] + r"\s*g(?!\w)", network_text):
+            return False
+    return model_fragment_matches(requested.tokens, tokens)
+
+
+def observed_model_names(requested, *, category="", brand=""):
+    """Bound catalog expansion to visible, observed model names with query anchors."""
+    offers = public_observed_offers(unlinked_only=True)
+    if category:
+        offers = offers.filter(variant__category__slug=category)
+    if brand:
+        offers = offers.filter(variant__brand__iexact=normalize_search_brand(brand))
+    number = max((token for token in requested.tokens if token.isdigit()), key=len)
+    word = max(
+        (token for token in requested.tokens if token.isascii() and token.isalpha()),
+        key=len,
+        default="",
+    )
+    offers = offers.filter(variant__model__icontains=number)
+    if len(word) > 1:
+        offers = offers.filter(variant__model__icontains=word)
+    return list(
+        offers.order_by("variant__brand", "variant__model")
+        .values_list("variant__brand", "variant__model")
+        .distinct()[:500]
+    )
 
 
 def search_source_offers(

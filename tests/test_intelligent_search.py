@@ -247,6 +247,130 @@ def test_macbook_chip_search_uses_part_number_catalog_entries_and_specifications
     assert not search_products("مک بوک پرو M5 512GB")
 
 
+def test_short_apple_notebook_family_search_reuses_exact_macbook_matching(client):
+    laptop = Category.objects.create(slug="laptop", name="لپ‌تاپ")
+    tablet = Category.objects.create(slug="tablet", name="تبلت")
+    store = Store.objects.create(name="فروشگاه", slug="short-model-shop")
+    source = Source.objects.create(
+        store=store, key="short-model-shop", base_url="https://shop.example"
+    )
+
+    def product(category, title, model, chip, brand="apple"):
+        return BaseProduct.objects.create(
+            category=category,
+            brand=brand,
+            title=title,
+            model=model,
+            attributes={"cpu": chip, "storage_gb": 1024},
+            identity_key=model,
+        )
+
+    air = product(laptop, "Apple MacBook Air MDH74", "mdh74", "m5")
+    pro = product(laptop, "Apple MacBook Pro MDE34", "mde34", "m5")
+    product(laptop, "Apple MacBook Air M4", "mw123", "m4")
+    product(laptop, "Example Air M5", "air m5", "m5", brand="example")
+    ipad = product(tablet, "Apple iPad Air M5", "ipad air m5", "m5")
+    page = ProductPage.objects.create(
+        source=source, external_id="air", url="https://shop.example/air"
+    )
+    variant = SourceVariant.objects.create(
+        page=page,
+        category=laptop,
+        title="MacBook Air M5 MDHF4",
+        brand="apple",
+        model="mdhf4",
+        identity_hash="mdhf4",
+        attributes={"cpu": "m5", "storage_gb": 1024},
+    )
+    offer = Offer.objects.create(variant=variant, seller=store, price_toman=1_000_000)
+
+    for query in ("air m5", "M5 Air", "Apple Air M5", "ایر M۵", "خرید ایر M5", "air m5 1TB"):
+        for mode in ("hybrid", "lexical", "vector"):
+            result = search_products(query, mode=mode)
+            assert result.model_query and result == [air]
+            assert [row.pk for row in result.source_offers] == [offer.pk]
+    assert search_products("pro m5") == [pro]
+    assert search_products("ipad air m5") == [ipad]
+    assert search_products("air m5", category="tablet") == [ipad]
+    payload = client.get(reverse("api_search"), {"q": "air m5"}).json()
+    assert [row["id"] for row in payload["results"]] == [air.pk]
+    assert [row["id"] for row in payload["source_offers"]] == [offer.pk]
+
+
+def test_partial_model_search_expands_only_observed_names_and_preserves_editions(
+    settings, monkeypatch
+):
+    phone = Category.objects.create(slug="phone", name="موبایل")
+
+    def product(model, *, brand="xiaomi", title=None, attributes=None):
+        return BaseProduct.objects.create(
+            category=phone,
+            brand=brand,
+            title=title or model,
+            model=model,
+            identity_key=model,
+            attributes=attributes or {},
+        )
+
+    note = product("redmi note 14 pro")
+    product("redmi note 14 pro plus")
+    product("redmi note 13 pro")
+    part = product(
+        "sm-a556e",
+        brand="samsung",
+        title="Samsung Galaxy A55 5G",
+        attributes={"part_number": "sm-a556e", "network": "5g"},
+    )
+    product("galaxy a55 pro", brand="samsung")
+    assert search_products("redmi 14 pro", mode="lexical") == [note]
+    assert search_products("a55") == [part]
+    assert search_products("redmi 14 pro max") == []
+    store = Store.objects.create(name="فروشگاه", slug="partial-source")
+    source = Source.objects.create(
+        store=store, key="partial-source", base_url="https://shop.example"
+    )
+    page = ProductPage.objects.create(
+        source=source, external_id="note15", url="https://shop.example/note15"
+    )
+    variant = SourceVariant.objects.create(
+        page=page,
+        category=phone,
+        brand="xiaomi",
+        title="Redmi Note 15 Pro",
+        model="redmi note 15 pro",
+        identity_hash="note15",
+    )
+    offer = Offer.objects.create(variant=variant, seller=store, price_toman=1_000_000)
+    assert [row.pk for row in search_products("redmi 15 pro").source_offers] == [offer.pk]
+
+    a24 = product("galaxy a24", brand="samsung")
+    s24 = product("galaxy s24", brand="samsung")
+    settings.SEARCH_LLM_ENABLED = True
+    settings.LLM_PROVIDER = "ollama"
+    settings.LLM_MODEL = "local-model"
+    settings.LLM_BASE_URL = "http://127.0.0.1:11434"
+    calls = []
+
+    def request(configuration, payload, system, validate, schema, **options):
+        assert options["schema_name"] == "search_model_expansion"
+        calls.append(payload)
+        if payload["query"].endswith("؟"):
+            try:
+                return validate({"id": 99}), 10
+            except ValueError:
+                raise AdjudicationUnavailable("invalid") from None
+        selected = next(int(i) for i, value in payload["options"].items() if "galaxy s 24" in value)
+        return validate({"id": selected}), 10
+
+    monkeypatch.setattr(query_intent, "request_structured_json", request)
+    assert search_products("galaxy 24", mode="hybrid") == [s24]
+    assert len(calls) == 1 and len(calls[0]["options"]) == 2
+    assert search_products("galaxy a24", mode="hybrid") == [a24]
+    assert len(calls) == 1
+    assert search_products("galaxy 24؟", mode="hybrid") == []
+    assert len(calls) == 2
+
+
 def test_explicit_smartphone_search_filters_basic_phones_and_ranks_recorded_specs():
     category = Category.objects.create(slug="phone", name="موبایل")
     store = Store.objects.create(name="فروشگاه", slug="shop")

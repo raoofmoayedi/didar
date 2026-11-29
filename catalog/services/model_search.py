@@ -22,12 +22,34 @@ _MODEL_ALIASES = re.compile(
     + r")(?!\w)"
 )
 _MACBOOK_QUERY = re.compile(r"macbook(?: (air|pro))? (m[1-9][0-9]?)(?: (pro|max))?")
+_MACBOOK_SHORT_QUERY = re.compile(r"(?:air|pro) m[1-9][0-9]?(?: (?:pro|max))?")
+_MACBOOK_REVERSED_AIR = re.compile(r"(m[1-9][0-9]?) air")
 _MACBOOK_FAMILY = re.compile(r"(?<!\w)macbook(?: (air|pro))?(?!\w)")
 _MACBOOK_CHIP = re.compile(r"(?<!\w)m[1-9][0-9]?(?: (?:pro|max))?(?!\w)")
 _NON_LAPTOP = re.compile(
     r"\b(?:case|cover|charger|skin|protector|replacement)\b|قاب|کاور|شارژر|محافظ|کیف"
 )
 _BASIC_PHONE = re.compile(r"(?<!\w)(?:دکمه ای|کلیدی|غیر هوشمند|feature phone|keypad)(?!\w)")
+_MODEL_MODIFIERS = {"pro", "max", "plus", "mini", "ultra", "fe", "lite", "neo", "prime", "s", "t"}
+_TRAILING_SPEC_WORDS = {
+    "gb",
+    "tb",
+    "ram",
+    "storage",
+    "capacity",
+    "dual",
+    "single",
+    "sim",
+    "ch",
+    "za",
+    "hn",
+    "ll",
+    "a",
+    "new",
+    "used",
+    "refurbished",
+}
+_TRAILING_CAPACITIES = {"32", "64", "128", "256", "512", "1024", "2048"}
 
 
 def smartphone_relevance(product):
@@ -84,6 +106,25 @@ def query_storage(text):
 
 def without_storage(text):
     return _CAPACITY.sub(" ", text).strip()
+
+
+def model_fragment_matches(wanted, tokens):
+    """Match whole model tokens while preserving a specific variant suffix."""
+    for start in range(len(tokens) - len(wanted) + 1):
+        end = start + len(wanted)
+        if tokens[start:end] != wanted:
+            continue
+        if end == len(tokens):
+            return True
+        following = tokens[end]
+        if following in _MODEL_MODIFIERS:
+            continue
+        if following.isdigit() and following not in _TRAILING_CAPACITIES:
+            continue
+        if following.isascii() and following.isalpha() and following not in _TRAILING_SPEC_WORDS:
+            continue
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -173,7 +214,22 @@ class ModelQuery:
             ("redmi", "buds"),
             ("galaxy", "tab"),
         }
-        return exact or (family and tokens[: len(self.tokens)] == self.tokens)
+        if exact or (family and tokens[: len(self.tokens)] == self.tokens):
+            return True
+        if model_fragment_matches(self.tokens, tokens):
+            return True
+        # A selected manufacturer part can be the canonical model field. Its
+        # own title is a search alias, while conflicting model evidence is not.
+        part = normalize_text(product.attributes.get("part_number"))
+        if (
+            part not in UNKNOWN
+            and part == normalize_text(product.model)
+            and "model" not in product.attributes.get("identity_conflicts", [])
+        ):
+            return model_fragment_matches(
+                self.tokens, model_tokens(product.title, strip_region=not self.region_requested)
+            )
+        return False
 
     def related(self, product):
         if self.brand and normalize_search_brand(product.brand) != self.brand:
@@ -195,7 +251,7 @@ class ModelQuery:
         return (abs(requested_number - candidate_number), -product.rank, product.pk)
 
 
-def model_query(terms, *, catalog_brands=()):
+def model_query(terms, *, catalog_brands=(), category=""):
     text = without_storage(terms)
     brands = (
         set(BRAND_GROUPS)
@@ -208,12 +264,55 @@ def model_query(terms, *, catalog_brands=()):
     for profile in PROFILES.values():
         ignored.update(normalize_text(profile["name"]).split())
     tokens = model_tokens(" ".join(word for word in words if word not in ignored))
+    # A family name followed by an Apple Silicon generation is a common
+    # notebook shorthand. Explicit tablet/other-brand searches keep their scope.
+    if category in {"", "laptop"} and brand in {"", "apple"}:
+        short_model = re.sub(r"\bm (\d+)\b", r"m\1", " ".join(tokens))
+        if _MACBOOK_SHORT_QUERY.fullmatch(short_model):
+            tokens = ("macbook", *tokens)
+        elif reversed_air := _MACBOOK_REVERSED_AIR.fullmatch(short_model):
+            tokens = ("macbook", "air", "m", reversed_air[1][1:])
     if not any(token.isdigit() for token in tokens) or not any(
         re.fullmatch(r"[a-z]+", token) for token in tokens
     ):
         return None
     network = re.search(r"(?<!\w)([45])\s*g(?!\w)", text)
     return ModelQuery(tokens, brand, network.group(1) + "g" if network else "")
+
+
+def model_expansion_candidates(requested, observed_models):
+    """Find bounded, catalog-observed expansions of a partial model name.
+
+    Missing words may fill gaps in the family name. Model digits and an
+    explicitly selected edition are preserved, including when a model chooses
+    between candidates.
+    """
+    wanted = requested.tokens
+    numbers = tuple(token for token in wanted if token.isdigit())
+    candidates = {}
+    if not numbers or requested.macbook:
+        return []
+    for raw_brand, raw_model in observed_models:
+        brand = normalize_search_brand(raw_brand)
+        if brand in UNKNOWN or (requested.brand and brand != requested.brand):
+            continue
+        tokens = model_tokens(raw_model, strip_region=not requested.region_requested)
+        if not len(wanted) < len(tokens) <= len(wanted) + 3:
+            continue
+        if tuple(token for token in tokens if token.isdigit()) != numbers:
+            continue
+        # The last provided token must still select the requested edition.
+        # A query such as 'iPhone 13' cannot be expanded to 'iPhone 13 Pro'.
+        if wanted[-1] != tokens[-1]:
+            continue
+        remaining = iter(tokens)
+        if not all(any(candidate == token for candidate in remaining) for token in wanted):
+            continue
+        expansion = ModelQuery(tokens, brand, requested.network)
+        candidates.setdefault((brand, tokens), expansion)
+    return sorted(
+        candidates.values(), key=lambda item: (len(item.tokens), item.brand, item.tokens)
+    )[:7]
 
 
 class SearchResults(list):
