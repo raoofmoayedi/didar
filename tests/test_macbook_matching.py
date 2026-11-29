@@ -77,9 +77,12 @@ def test_selected_macbook_titles_compare_across_three_merchants():
     for row in rows:
         match_variant(row)
         row.refresh_from_db()
-    assert BaseProduct.objects.count() == 1
-    assert {r.product_id for r in rows[:3]} == {BaseProduct.objects.get().pk}
-    assert all(r.product_id is None for r in rows[3:])
+    assert BaseProduct.objects.count() == 4
+    assert rows[0].product_id is not None
+    assert {r.product_id for r in rows[:3]} == {rows[0].product_id}
+    separate_ids = {r.product_id for r in rows[3:]}
+    assert None not in separate_ids
+    assert len(separate_ids) == 3 and rows[0].product_id not in separate_ids
     assert rows[1].model == "mde34"
     assert rows[2].attributes["storage_gb"] == 1024
 
