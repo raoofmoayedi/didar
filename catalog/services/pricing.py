@@ -1,3 +1,6 @@
+import hashlib
+import json
+from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
 from itertools import groupby
@@ -5,6 +8,7 @@ from operator import itemgetter
 from statistics import median
 
 from django.conf import settings
+from django.core.cache.backends.locmem import LocMemCache
 from django.db.models import Case, CharField, Count, F, Max, Min, Q, Value, When
 from django.db.models.functions import Cast, Concat
 from django.utils import timezone
@@ -70,32 +74,83 @@ def _exact_member_offers(offers, products, *, member_ids=None):
     return offers.filter(allowed)
 
 
-def _exact_member_ids(products, *, current_only):
-    from collections import defaultdict
+_membership_cache = LocMemCache(
+    "catalog-validated-memberships", {"TIMEOUT": 600, "OPTIONS": {"MAX_ENTRIES": 4096}}
+)
 
+
+def member_evidence(variant):
+    return (
+        variant.product_id,
+        variant.category_id,
+        variant.category.slug,
+        variant.brand,
+        variant.model,
+        variant.title,
+        variant.attributes,
+    )
+
+
+def _membership_key(product, variants):
+    # Only identity evidence is cached. Prices, availability and timestamps
+    # are read from the database for every request.
+    evidence = (
+        product.pk,
+        product.category_id,
+        product.category.slug,
+        product.brand,
+        product.model,
+        product.title,
+        product.identity_key,
+        product.attributes,
+        [(variant.pk, member_evidence(variant)) for variant in variants],
+    )
+    return hashlib.sha256(
+        json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def _validated_members(products, *, current_only):
     from catalog.comparison_identity import compatible_member_ids
 
+    if not products:
+        return {}
     variants = SourceVariant.objects.filter(product_id__in=products).select_related("category")
     if current_only:
         variants = variants.filter(is_current=True)
     members = defaultdict(list)
-    for variant in variants:
+    for variant in variants.order_by("product_id", "pk"):
         members[variant.product_id].append(variant)
-    return [
-        member_id
-        for product_id, rows in members.items()
-        for member_id in compatible_member_ids(products[product_id], rows)
-    ]
+    validated = {}
+    for product_id, rows in members.items():
+        product = products[product_id]
+        try:
+            key = _membership_key(product, rows)
+        except (TypeError, ValueError):
+            key = None
+        ids = _membership_cache.get(key) if key is not None else None
+        if ids is None:
+            ids = set(compatible_member_ids(product, rows))
+            if key is not None:
+                _membership_cache.set(key, ids)
+        validated.update(
+            {variant.pk: member_evidence(variant) for variant in rows if variant.pk in ids}
+        )
+    return validated
 
 
-def current_exact_member_ids(products):
-    """Validate current exact memberships once for a single catalog read."""
+def _exact_member_ids(products, *, current_only):
+    return list(_validated_members(products, current_only=current_only))
+
+
+def current_exact_members(products):
+    """Return validated member evidence for a single catalog read."""
     exact = {
         product.pk: product
         for product in products
         if product.attributes.get("identity_contract") == "exact-v2"
     }
-    return _exact_member_ids(exact, current_only=True) if exact else []
+    return _validated_members(exact, current_only=True)
 
 
 def merchant_key():

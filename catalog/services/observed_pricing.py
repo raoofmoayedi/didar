@@ -130,7 +130,14 @@ def _compatible_lineage(variant, product, category_slug):
 
 
 def observed_price_quotes(
-    products, *, color="", condition="", registration=None, now=None, member_ids=None
+    products,
+    *,
+    color="",
+    condition="",
+    registration=None,
+    now=None,
+    members=None,
+    include_provisional=True,
 ):
     """Return ``{product_id: [Offer, ...]}`` with observation metadata.
 
@@ -156,46 +163,51 @@ def observed_price_quotes(
         ).values_list("pk", "slug")
     )
     from catalog.comparison_identity import catalog_identity, compatible_catalog_member
-    from catalog.services.pricing import _exact_member_ids
+    from catalog.services.pricing import current_exact_members, member_evidence
 
     exact_products = {
         pk: product
         for pk, product in visible.items()
         if product.attributes.get("identity_contract") == "exact-v2"
     }
-    exact_identities = {pk: catalog_identity(product) for pk, product in exact_products.items()}
-    confirmed_members = set(
-        _exact_member_ids(exact_products, current_only=True) if member_ids is None else member_ids
+    exact_identities = {}
+    confirmed_members = (
+        current_exact_members(exact_products.values()) if members is None else members
     )
-    prior_assignment = SourceVariant.objects.filter(
-        page_id=OuterRef("variant__page_id"),
-        external_id=OuterRef("variant__external_id"),
-        revision__lt=OuterRef("variant__revision"),
-        is_current=False,
-        product__isnull=False,
-    ).order_by("-revision", "-pk")
-    offers = (
-        public_observed_offers(now=now)
-        .annotate(_observed_previous_product_id=Subquery(prior_assignment.values("product_id")[:1]))
-        .annotate(
-            _observed_pair_rejected=Exists(
-                MatchLabel.objects.filter(
-                    variant_id=OuterRef("variant_id"),
-                    product_id=OuterRef("_observed_previous_product_id"),
-                    label="different",
-                    is_active=True,
+    offers = public_observed_offers(now=now)
+    if not include_provisional:
+        offers = offers.filter(variant__product_id__in=visible)
+    else:
+        prior_assignment = SourceVariant.objects.filter(
+            page_id=OuterRef("variant__page_id"),
+            external_id=OuterRef("variant__external_id"),
+            revision__lt=OuterRef("variant__revision"),
+            is_current=False,
+            product__isnull=False,
+        ).order_by("-revision", "-pk")
+        offers = (
+            offers.annotate(
+                _observed_previous_product_id=Subquery(prior_assignment.values("product_id")[:1])
+            )
+            .annotate(
+                _observed_pair_rejected=Exists(
+                    MatchLabel.objects.filter(
+                        variant_id=OuterRef("variant_id"),
+                        product_id=OuterRef("_observed_previous_product_id"),
+                        label="different",
+                        is_active=True,
+                    )
+                )
+            )
+            .filter(
+                Q(variant__product_id__in=visible)
+                | Q(
+                    variant__product__isnull=True,
+                    _observed_previous_product_id__in=visible,
+                    _observed_pair_rejected=False,
                 )
             )
         )
-        .filter(
-            Q(variant__product_id__in=visible)
-            | Q(
-                variant__product__isnull=True,
-                _observed_previous_product_id__in=visible,
-                _observed_pair_rejected=False,
-            )
-        )
-    )
     if color:
         offers = filter_color(offers, color)
     for field, raw_value in (
@@ -215,14 +227,18 @@ def observed_price_quotes(
         if scope and offer.registration != scope:
             continue
         if product_id in exact_products:
-            if (
-                confirmed
-                and variant.pk not in confirmed_members
-                or not compatible_catalog_member(
+            if confirmed:
+                # A crawler can change identity evidence between the two reads.
+                # Require the same evidence that passed the cluster validation.
+                if confirmed_members.get(variant.pk) != member_evidence(variant):
+                    continue
+            else:
+                if product_id not in exact_identities:
+                    exact_identities[product_id] = catalog_identity(product)
+                if not compatible_catalog_member(
                     product, variant, canonical=exact_identities[product_id]
-                )
-            ):
-                continue
+                ):
+                    continue
             if category_slug == "clothing" and not color_matches(
                 offer.color, product.attributes.get("colorway")
             ):

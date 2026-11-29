@@ -447,6 +447,26 @@ def test_inconsistent_historical_member_cannot_contribute_price(make_variant):
     assert price_history(product)[0]["price"] == 1500000
 
 
+def test_cached_membership_tracks_identity_changes_and_live_prices(make_variant):
+    left = make_variant("left")
+    right = make_variant("right")
+    product = match_variant(left, use_llm=False).product
+    right.refresh_from_db()
+    assert right.product_id == product.pk
+    assert price_summaries([product])[product.pk]["min_price"] == 1_500_000
+    Offer.objects.filter(variant=right).update(price_toman=1_300_000)
+    assert price_summaries([product])[product.pk]["min_price"] == 1_300_000
+    assert observed_price_quotes([product])[product.pk][0].price_toman == 1_300_000
+
+    # A database-level change to the existing member must invalidate its
+    # cached identity even though its primary key and membership link remain.
+    type(right).objects.filter(pk=right.pk).update(
+        attributes={**right.attributes, "storage_gb": 256}
+    )
+    assert price_summaries([product])[product.pk]["min_price"] == 1_500_000
+    assert [quote.variant_id for quote in observed_price_quotes([product])[product.pk]] == [left.pk]
+
+
 @pytest.mark.parametrize("field", ["ram_gb", "sim_configuration", "registration"])
 def test_missing_required_phone_identity_never_auto_merges(make_variant, field):
     left = make_variant("left", omit=(field,), iphone=field == "registration")
