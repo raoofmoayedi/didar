@@ -29,7 +29,7 @@ from matching.evidence import (
 )
 from matching.features import hard_conflicts, retrieve_candidates
 
-PUBLIC_ADAPTERS = {"technolife", "farnaa", "phone-jsonld", "jsonld", "clothing"}
+PUBLIC_ADAPTERS = {"technolife", "farnaa", "phone-jsonld", "jsonld", "clothing", "modiseh"}
 TRUSTED_CATALOG_ADAPTERS = {"technolife", "farnaa", "phone-jsonld"}
 
 
