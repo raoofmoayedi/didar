@@ -33,7 +33,7 @@ def selected_macbook_facts(item):
     if len(descriptions) != 1 or not isinstance(descriptions[0], str):
         return {}, "", ""
     evidence_text = title + " " + descriptions[0]
-    facts = macbook_title_facts(evidence_text)
+    facts = macbook_title_facts(evidence_text, repeated_capacities=True)
     if facts.get("part_number") != part or not {"ram_gb", "storage_gb"} <= facts.keys():
         return {}, "", ""
     return facts, "schema.product.description", evidence_text

@@ -125,7 +125,12 @@ def test_selected_description_with_same_retail_part_supplies_macbook_identity():
         "second",
         "Apple MacBook Pro 14 MJ3D4",
         model="MJ3D4",
-        description="Apple MacBook Pro MJ3D4 Apple M5 Chip 32GB 1TB SSD And Apple Graphics",
+        description=(
+            "لپ تاپ اپل مدل مک بوک پرو MJ3 D4 با مشخصات Apple MacBook Pro MJ3D4 "
+            "Apple M5 Chip 32GB 1TB SSD And Apple Graphics with 14.2 Inch Display "
+            "پردازنده مرکزی: Apple M5 Chip حافظه RAM: ظرفیت: 32 گیگابایت "
+            "حافظه داخلی: ظرفیت: 1 ترابایت"
+        ),
     )
     right = ingest_record(second, record)[0]
     match_variant(right)

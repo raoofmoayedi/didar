@@ -50,7 +50,7 @@ def apple_silicon_chip(value):
     return isinstance(value, str) and bool(re.fullmatch(_CHIP, value))
 
 
-def macbook_title_facts(title):
+def macbook_title_facts(title, *, repeated_capacities=False):
     """Read one explicit catalog SKU without filling in unobserved specifications."""
     text = normalize_text(title)
     if not _FAMILY.search(text) or _NON_RETAIL.search(text):
@@ -89,9 +89,15 @@ def macbook_title_facts(title):
             ram.add(value)
         else:
             unlabelled.add(value)
+    # A selected description may repeat the same capacity in two languages.
+    # Distinct quantities and conflicting roles still prevent inference.
+    quantity_count = len(amounts)
+    if repeated_capacities:
+        unlabelled -= ram | storage
+        quantity_count = len(ram | storage | unlabelled)
     # With exactly two quantities and a clear disk or RAM role, the other
     # quantity can complete a standard RAM / internal-storage title.
-    if len(amounts) == 2 and len(unlabelled) == 1:
+    if quantity_count == 2 and len(unlabelled) == 1:
         if len(storage) == 1 and not ram and next(iter(unlabelled)) <= 128:
             ram = unlabelled
         elif len(ram) == 1 and not storage and next(iter(unlabelled)) >= 128:
@@ -100,7 +106,7 @@ def macbook_title_facts(title):
         facts["ram_gb"] = ram.pop()
     if len(storage) == 1 and 128 <= next(iter(storage)) <= 16384:
         facts["storage_gb"] = storage.pop()
-    if len(ram) > 1 or len(storage) > 1 or unlabelled and len(amounts) > 2:
+    if len(ram) > 1 or len(storage) > 1 or unlabelled and quantity_count > 2:
         return {}
     core_counts = {int(pair[1] or pair[3]) for pair in _CORE_PAIR.findall(text)}
     if len(core_counts) > 1:
