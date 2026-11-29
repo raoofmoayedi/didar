@@ -1,4 +1,4 @@
-"""Inspect how much of the current live catalog has an exact, corroborated identity."""
+"""Inspect how much of the current live catalog has a verified exact identity."""
 
 import json
 from collections import Counter, defaultdict
@@ -67,8 +67,6 @@ def _pending_blocker(variant, identity, proof):
 def _group_preview(members):
     """Evaluate sampled peer groups without altering memberships or creating rows."""
     first, identity, _ = members[0]
-    stores = {variant.page.source.store_id for variant, _, _ in members}
-    trusted = any(proof["trusted_source"] for _, _, proof in members)
     candidates = _catalog_candidates(first, identity)
     candidate_ids = [product.pk for product in candidates]
     if len(candidates) > 1 or any(
@@ -85,9 +83,6 @@ def _group_preview(members):
     )
     if existing is None and candidates:
         return "exact_canonical_reverification", candidate_ids
-    if existing is None and len(stores) < 2 and not trusted:
-        return "exact_peer_required", candidate_ids
-
     if existing is not None:
         existing_members = list(
             existing.variants.filter(is_current=True).select_related(

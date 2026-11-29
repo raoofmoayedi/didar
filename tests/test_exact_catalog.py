@@ -123,7 +123,10 @@ def make_variant():
 
 def test_independent_exact_peers_form_one_canonical_and_remain_idempotent(make_variant):
     left = make_variant("left")
-    assert match_variant(left, use_llm=False).reason == "exact_peer_required"
+    first = match_variant(left, use_llm=False)
+    assert isinstance(first, MatchDecision)
+    assert first.evidence["independent_store_count"] == 1
+    assert price_summary(first.product)["store_count"] == 1
     right = make_variant("right")
     decision = match_variant(right, use_llm=False)
     assert isinstance(decision, MatchDecision)
@@ -249,9 +252,12 @@ def test_unknown_supplementary_field_cannot_bridge_conflicting_observations(make
 def test_device_barcode_does_not_verify_seller_bundle(make_variant):
     options = {"category": "audio", "gtin": "4006381333931", "omit": ("package", "anc")}
     first = make_variant("left", title="studio 701 bundle", **options)
-    match_variant(make_variant("right", **options))
+    ordinary = match_variant(make_variant("right", **options)).product
     assert match_variant(first).reason == "exact_source_evidence_missing"
-    assert not BaseProduct.objects.exists()
+    first.refresh_from_db()
+    assert first.product_id is None
+    assert BaseProduct.objects.count() == 1
+    assert ordinary.variants.count() == 1
 
 
 def test_existing_comparison_key_and_policy_stay_usable(make_variant):
@@ -287,8 +293,9 @@ def test_valid_selected_gtin_is_a_distinct_package_basis(make_variant):
     right.refresh_from_db()
     assert right.product_id == product.pk
     invalid = make_variant("third", omit=("package",), gtin="4006381333932")
-    assert isinstance(match_variant(invalid), ReviewTask)
-    assert not invalid.product_id
+    separate = match_variant(invalid).product
+    assert separate.pk != product.pk
+    assert "gtin" not in separate.attributes
 
 
 def test_clothing_article_quantity_can_certify_package_but_size_and_color_remain_exact(
@@ -444,12 +451,15 @@ def test_missing_required_phone_identity_never_auto_merges(make_variant, field):
     assert not BaseProduct.objects.exists()
 
 
-def test_same_source_store_is_not_independent_corroboration(make_variant):
+def test_same_source_store_creates_one_canonical_with_an_honest_store_count(make_variant):
     left = make_variant("left")
-    make_variant("left", sku="other")
-    review = match_variant(left, use_llm=False)
-    assert review.reason == "exact_peer_required"
-    assert review.evidence["independent_store_count"] == 1
+    other = make_variant("left", sku="other")
+    decision = match_variant(left, use_llm=False)
+    other.refresh_from_db()
+    assert other.product_id == decision.product_id
+    assert decision.evidence["independent_store_count"] == 1
+    assert price_summary(decision.product)["store_count"] == 1
+    assert BaseProduct.objects.count() == 1
 
 
 @pytest.mark.parametrize(
@@ -457,10 +467,11 @@ def test_same_source_store_is_not_independent_corroboration(make_variant):
 )
 def test_clothing_variants_remain_distinct(make_variant, change):
     left = make_variant("left", category="clothing")
-    make_variant("right", category="clothing", **change)
-    assert match_variant(left, use_llm=False).reason == "exact_peer_required"
-    make_variant("third", category="clothing")
+    right = make_variant("right", category="clothing", **change)
     product = match_variant(left, use_llm=False).product
+    assert match_variant(right, use_llm=False).product_id != product.pk
+    third = make_variant("third", category="clothing")
+    match_variant(third, use_llm=False)
     assert product.variants.count() == 2
     assert product.attributes["colorway"] == "مشکی"
     assert product.attributes["size"] == "l"
@@ -520,13 +531,15 @@ def test_equivalent_historical_clothing_color_key_requires_reverification(make_v
 
 def test_deferred_peer_cannot_be_reassigned_by_another_store(make_variant):
     left = make_variant("left")
-    review = match_variant(left, use_llm=False)
-    review.status = "deferred"
-    review.save(update_fields=["status"])
+    review = ReviewTask.objects.create(
+        variant=left, reason="exact_peer_required", status="deferred"
+    )
     right = make_variant("right")
-    assert match_variant(right, use_llm=False).reason == "exact_peer_required"
+    assert isinstance(match_variant(right, use_llm=False), MatchDecision)
     assert match_variant(left, use_llm=False).pk == review.pk
-    assert not BaseProduct.objects.exists()
+    left.refresh_from_db()
+    assert left.product_id is None
+    assert BaseProduct.objects.count() == 1
 
 
 def test_incomplete_identity_uses_no_provider_even_when_requested(make_variant, monkeypatch):
@@ -592,7 +605,9 @@ def test_complete_identity_without_snapshot_cannot_auto_merge(make_variant, monk
 
 def test_audit_and_review_recheck_are_bounded_and_audit_is_read_only(make_variant):
     variant = make_variant("left")
-    match_variant(variant, use_llm=False)
+    variant.status = "review"
+    variant.save(update_fields=["status"])
+    ReviewTask.objects.create(variant=variant, reason="exact_peer_required")
     make_variant("right")
     output = StringIO()
     call_command("audit_exact_catalog", stdout=output)
@@ -613,9 +628,7 @@ def test_audit_preview_separates_ready_groups_from_blocked_or_out_of_scope_rows(
     incomplete = make_variant("incomplete", omit=("registration",))
     make_variant("single", storage_gb=256)
     deferred = make_variant("left", sku="deferred", storage_gb=512)
-    review = match_variant(deferred, use_llm=False)
-    review.status = "deferred"
-    review.save(update_fields=["status"])
+    ReviewTask.objects.create(variant=deferred, reason="exact_peer_required", status="deferred")
     make_variant("right", sku="another", storage_gb=512)
 
     output = StringIO()
@@ -627,12 +640,11 @@ def test_audit_preview_separates_ready_groups_from_blocked_or_out_of_scope_rows(
     assert data["by_source"]["left"]["complete_identity"] == 2
     assert data["missing_or_invalid_fields"]["phone.registration"] == 1
     assert preview["variants_by_outcome"] == {
-        "would_create": 2,
-        "exact_peer_required": 2,
+        "would_create": 4,
         "deferred_preserved": 1,
         "exact_identity_incomplete": 1,
     }
-    assert preview["groups_by_outcome"] == {"would_create": 1, "exact_peer_required": 2}
+    assert preview["groups_by_outcome"] == {"would_create": 3}
     assert preview["candidate_group_examples"][0]["variant_ids"] == [first.pk, second.pk]
     assert any(row["variant_id"] == incomplete.pk for row in preview["blocked_variant_examples"])
     assert not BaseProduct.objects.exists()
@@ -643,7 +655,7 @@ def test_audit_preview_separates_ready_groups_from_blocked_or_out_of_scope_rows(
     call_command("audit_exact_catalog", limit=1, example_limit=0, stdout=limited)
     data = json.loads(limited.getvalue())
     assert data["scope"]["all_current_in_scope_scanned"] is False
-    assert data["matching_preview"]["variants_by_outcome"] == {"exact_peer_required": 1}
+    assert data["matching_preview"]["variants_by_outcome"] == {"would_create": 1}
     assert data["matching_preview"]["candidate_group_examples"] == []
 
 

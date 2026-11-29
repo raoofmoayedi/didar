@@ -1,4 +1,4 @@
-"""Evidence-bound cataloging of exact, orderable variants from independent sources."""
+"""Evidence-bound cataloging of exact, orderable variants from selected sources."""
 
 from difflib import SequenceMatcher
 
@@ -338,8 +338,6 @@ def match_exact_live(variant, expected, *, use_llm=False, full_llm_analysis=Fals
             suggested=products[0] if len(products) == 1 else None,
             expected=expected,
         )
-    if not products and not proof["trusted_source"] and len(peers) < 2:
-        _review_suggestion(variant, identity, evidence)
     return _commit_exact_group(variant, identity, peers, products, expected, evidence)
 
 
@@ -402,9 +400,6 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
         )
         if existing is None and products:
             return _review(locked, "exact_canonical_reverification", evidence, expected=expected)
-        if existing is None and len(stores) < 2 and not member_proofs[locked.pk]["trusted_source"]:
-            return _review(locked, "exact_peer_required", evidence, expected=expected)
-
         if existing is not None and not _usable_canonical(existing, locked, identity):
             return _review(locked, "exact_canonical_conflict", evidence, expected=expected)
         if existing is not None and (
