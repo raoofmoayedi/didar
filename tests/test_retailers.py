@@ -118,6 +118,115 @@ def parsed(adapter, **kwargs):
     )
 
 
+def technolife_spec_record(category, title, model, groups, *, mpn="99485", samples=None):
+    soup = BeautifulSoup(
+        page("technolife", condition="https://schema.org/NewCondition"), "html.parser"
+    )
+    script = soup.select_one("#__NEXT_DATA__")
+    state = json.loads(script.string)
+    data = state["props"]["pageProps"]["dehydratedState"]["queries"][0]["state"]["data"]
+    data["product_info"].update(title=title, model=model, sample_configurations=samples or [])
+    data["configurations_component"] = [
+        {"title": heading, "info": [{"item": label, "value": value} for label, value in rows]}
+        for heading, rows in groups
+    ]
+    script.string = json.dumps(state)
+    schema_script = soup.select_one('script[type="application/ld+json"]')
+    schema = json.loads(schema_script.string)
+    schema.update(name=title, mpn=mpn)
+    schema_script.string = json.dumps(schema)
+    crawler = TechnolifeCrawler(SimpleNamespace(adapter="technolife", config={}))
+    return next(
+        crawler.parse_html(
+            str(soup), "https://www.technolife.com/product-99485/", {"category": category}
+        )
+    )
+
+
+def test_technolife_component_sections_keep_cpu_and_gpu_separate():
+    record = technolife_spec_record(
+        "laptop",
+        "لپ تاپ مدل Vivobook X1504VA Core 7 150U 16GB 1TB",
+        "Vivobook X1504VA",
+        [
+            ("پردازنده مرکزی", [("سری پردازنده مرکزی", "Core 7"), ("مدل پردازنده مرکزی", "۱۵۰U")]),
+            (
+                "پردازنده گرافیکی",
+                [
+                    ("مدل پردازنده", "Intel Graphics"),
+                    ("نوع پردازنده گرافیکی", "پردازنده گرافیکی یکپارچه"),
+                    ("حافظه اختصاصی پردازنده گرافیکی", "UP TO 4GB"),
+                ],
+            ),
+            (
+                "حافظه داخلی",
+                [
+                    ("نوع حافظه ذخیره سازی", "SSD"),
+                    ("ظرفیت حافظه SSD", "1 ترابایت"),
+                    ("ظرفیت حافظه HDD", "ندارد"),
+                    ("ظرفیت حافظه داخلی", "1 ترابایت"),
+                    ("مشخصات حافظه داخلی", "PCIe NVMe"),
+                ],
+            ),
+        ],
+        samples=["ظرفیت حافظه RAM: 16 گیگابایت"],
+    )
+    attrs = record["attributes"]
+    assert attrs["cpu"] == "core 7 150u"
+    assert attrs["gpu"] == "intel graphics"
+    assert attrs["ram_gb"] == 16
+    assert "cpu" not in attrs.get("identity_conflicts", [])
+    facts = record["variants"][0]["_selected_identity"]
+    assert {fact["value"] for fact in facts if fact["field"] == "disk_type"} == {"ssd"}
+    assert {fact["value"] for fact in facts if fact["field"] == "gpu_memory_type"} == {"shared"}
+    assert not any(fact["field"] == "vram_gb" for fact in facts)
+
+
+@pytest.mark.parametrize("mpn,expected", [("99485", set()), ("actual-mpn-123", {"actual-mpn-123"})])
+def test_technolife_screen_shape_and_merchant_code_do_not_certify_identity(mpn, expected):
+    record = technolife_spec_record(
+        "television",
+        "تلویزیون مدل 55DM4500 سایز 55 اینچ",
+        "",
+        [
+            (
+                "مشخصات صفحه نمایش",
+                [("نوع صفحه نمایش", "تخت"), ("نوع پنل", "VA"), ("سایز صفحه نمایش", "55 اینچ")],
+            )
+        ],
+        mpn=mpn,
+    )
+    item = record["variants"][0]
+    assert item["_selected_entity"]["model"] == "55dm4500"
+    assert item["_selected_entity"]["source"] == "retailer.product_title"
+    assert {fact["value"] for fact in item["_selected_identity"] if fact["field"] == "panel"} == {
+        "va"
+    }
+    assert {
+        fact.get("value", fact.get("raw"))
+        for fact in item["_selected_identity"]
+        if fact["field"] == "part_number"
+    } == expected
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [("دارد+دارد", {True}), ("ندارد", {False}), ("دارد+ندارد", {True, False}), ("نامشخص", set())],
+)
+def test_technolife_anc_requires_an_explicit_fact(raw, expected):
+    record = technolife_spec_record(
+        "audio",
+        "هندزفری بلوتوثی مدل Redmi Buds 6 Lite",
+        "Redmi Buds 6 Lite",
+        [("مشخصات فنی", [("قابلیت حذف نویز (ANC)", raw), ("نوع رابط", "بلوتوث")])],
+    )
+    assert {
+        fact["value"]
+        for fact in record["variants"][0]["_selected_identity"]
+        if fact["field"] == "anc"
+    } == expected
+
+
 @pytest.mark.parametrize(
     "retailer_model, title_model, conflict",
     [

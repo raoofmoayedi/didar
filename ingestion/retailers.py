@@ -613,7 +613,11 @@ class RetailerCrawler(JSONLDCrawler):
                 ):
                     variant.setdefault(
                         "_selected_entity",
-                        {"brand": brand, "model": normalized_model, "source": "retailer.product"},
+                        {
+                            "brand": brand,
+                            "model": normalized_model,
+                            "source": evidence.get("model_source", "retailer.product"),
+                        },
                     )
                 rows = (
                     [{"label": label, "value": value} for label, value in properties.items()]
@@ -667,7 +671,64 @@ class RetailerCrawler(JSONLDCrawler):
 
 class TechnolifeCrawler(RetailerCrawler):
     host = "www.technolife.com"
-    parser_version = "technolife-8"
+    parser_version = "technolife-9"
+
+    @staticmethod
+    def product_properties(data):
+        """The same label can describe a different component in another section."""
+        properties = []
+        for gi, group in enumerate(data.get("configurations_component") or []):
+            heading = normalize_text(group.get("title"))
+            rows = group.get("info") or []
+            series = {
+                normalize_text(row.get("value"))
+                for row in rows
+                if normalize_text(row.get("item")) == "سری پردازنده مرکزی"
+            }
+            for ri, row in enumerate(rows):
+                if not row.get("item"):
+                    continue
+                label, value = row["item"], row.get("value")
+                normalized_label = normalize_text(label)
+                normalized_value = normalize_text(value)
+                if normalized_label == "مدل پردازنده" and "پردازنده گرافیکی" in heading:
+                    label = "مدل پردازنده گرافیکی"
+                elif (
+                    normalized_label in {"مدل پردازنده", "مدل پردازنده مرکزی"}
+                    and "پردازنده مرکزی" in heading
+                ):
+                    label = "مدل پردازنده مرکزی"
+                    if len(series) == 1 and re.fullmatch(r"\d{3,5}[a-z]{1,3}", normalized_value):
+                        family = next(iter(series))
+                        if re.fullmatch(r"core (?:ultra )?(?:i[3579]|[3579])|ryzen [3579]", family):
+                            value = f"{family} {normalized_value}"
+                if normalized_label in {"نوع صفحه نمایش", "نوع پنل"} and normalized_value in {
+                    "تخت",
+                    "خمیده",
+                    "منحنی",
+                    "flat",
+                    "curved",
+                }:
+                    label = "screen_shape"
+                properties.append(
+                    {
+                        "label": label,
+                        "value": value,
+                        "raw_label": row["item"],
+                        "raw_value": row.get("value"),
+                        "group": group.get("title"),
+                        "source": f"state.configurations[{gi}].info[{ri}]",
+                    }
+                )
+        existing = {normalize_text(row["raw_label"]) for row in properties}
+        for index, entry in enumerate(data["product_info"].get("sample_configurations") or []):
+            for row in labelled_text_rows(
+                entry, f"state.product_info.sample_configurations[{index}]"
+            ):
+                label = normalize_text(row["label"])
+                if label not in existing and label not in {"مدل پردازنده", "نوع صفحه نمایش"}:
+                    properties.append(row)
+        return properties
 
     @staticmethod
     def product_image(soup, info, url):
@@ -722,16 +783,25 @@ class TechnolifeCrawler(RetailerCrawler):
             raise CrawlError(
                 "Technolife seller state is missing or invalid; availability is unverified"
             )
-        properties = [
-            {
-                "label": row["item"],
-                "value": row.get("value"),
-                "source": f"state.configurations[{gi}].info[{ri}]",
-            }
-            for gi, group in enumerate(data.get("configurations_component") or [])
-            for ri, row in enumerate(group.get("info") or [])
-            if row.get("item")
-        ]
+        properties = self.product_properties(data)
+        local_codes = {
+            normalize_text(info["code"]),
+            normalize_text(str(info["code"]).removeprefix("TLP-")),
+        }
+        for row in properties:
+            if (
+                normalize_text(row["label"])
+                in {
+                    "part_number",
+                    "part number",
+                    "mpn",
+                    "پارت نامبر",
+                    "شماره قطعه",
+                    "manufacturer part number",
+                }
+                and normalize_text(row["value"]) in local_codes
+            ):
+                row["label"] = "merchant_item_code"
         image, image_selection = self.product_image(soup, info, url)
         color_images = {}
         photo_roles = {}
@@ -844,6 +914,13 @@ class TechnolifeCrawler(RetailerCrawler):
         product_facts += schema_claims(
             schema, "technolife.product_schema", category=defaults["category"]
         )
+        merchant_identifiers = [
+            fact
+            for fact in product_facts
+            if fact["field"] == "part_number"
+            and normalize_text(fact.get("value", fact.get("raw"))) in local_codes
+        ]
+        product_facts = [fact for fact in product_facts if fact not in merchant_identifiers]
         if product_facts and len(variants) == 1:
             for variant in variants:
                 variant["_selected_identity"] = [
@@ -864,18 +941,24 @@ class TechnolifeCrawler(RetailerCrawler):
                 "technolife.product_schema.description",
             )
         offer_conditions(variants, schema, info["title"])
+        model = info.get("model") or explicit_title_model(info["title"])
         yield self.record(
             url=urljoin(url, "/product-" + str(info["code"]).removeprefix("TLP-") + "/"),
             external_id=info["code"],
             title=info["title"],
             brand=info["brand"].get("enName") or info["brand"]["name"],
-            model=info.get("model") or explicit_title_model(info["title"]),
+            model=model,
             category=defaults["category"],
             properties=properties,
             image=image,
             variants=variants,
             evidence={
-                "model": info.get("model"),
+                "model": model,
+                "model_raw": info.get("model"),
+                "model_source": "retailer.product"
+                if info.get("model")
+                else "retailer.product_title",
+                "merchant_identifiers": merchant_identifiers,
                 "category": info.get("category"),
                 "properties": properties,
                 "currency_source": "public product state / toman UI",

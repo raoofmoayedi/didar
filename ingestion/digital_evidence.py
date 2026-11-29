@@ -30,6 +30,7 @@ _LABELS = {
     "connection": (
         "نوع اتصال",
         "نوع ارتباط",
+        "نوع رابط",
         "اتصال",
         "connection type",
         "بلوتوث",
@@ -60,6 +61,7 @@ _LABELS = {
     "region": ("ریجن", "ریجن دستگاه", "نسخه منطقه ای", "region code", "market region"),
     "disk_type": (
         "نوع حافظه داخلی",
+        "نوع حافظه ذخیره سازی",
         "نوع دیسک",
         "storage type",
         "disk type",
@@ -67,19 +69,26 @@ _LABELS = {
         "storage details",
     ),
     "ssd_gb": ("ظرفیت ssd", "ظرفیت حافظه ssd", "ssd capacity"),
-    "hdd_gb": ("ظرفیت hdd", "ظرفیت هارد دیسک", "hdd capacity"),
+    "hdd_gb": ("ظرفیت hdd", "ظرفیت حافظه hdd", "ظرفیت هارد دیسک", "hdd capacity"),
     "vram_gb": (
         "حافظه اختصاصی گرافیک",
+        "حافظه اختصاصی پردازنده گرافیکی",
         "حافظه کارت گرافیک",
         "vram",
         "video memory",
         "dedicated graphics memory",
     ),
-    "gpu_memory_type": ("نوع حافظه گرافیکی", "نوع حافظه گرافیک", "gpu memory type"),
+    "gpu_memory_type": (
+        "نوع حافظه گرافیکی",
+        "نوع حافظه گرافیک",
+        "نوع پردازنده گرافیکی",
+        "gpu memory type",
+    ),
     "case_material": ("جنس بدنه", "جنس قاب", "جنس فریم", "case material"),
     "anc": (
         "نویز کنسلینگ فعال یا anc",
         "حذف نویز فعال",
+        "قابلیت حذف نویز (anc)",
         "active noise cancellation",
         "active noise cancelling",
     ),
@@ -432,6 +441,8 @@ def _property_values(category, field, text, raw, label):
             "اشتراکی": "shared",
             "اختصاصی": "dedicated",
             "مجزا": "dedicated",
+            "پردازنده گرافیکی یکپارچه": "shared",
+            "پردازنده گرافیکی مجزا": "dedicated",
         }.get(text)
     elif field == "case_material":
         value = _material(text)
@@ -439,7 +450,7 @@ def _property_values(category, field, text, raw, label):
         if isinstance(raw, bool):
             value = raw
         else:
-            value = {
+            boolean_values = {
                 "دارد": True,
                 "بله": True,
                 "yes": True,
@@ -448,7 +459,14 @@ def _property_values(category, field, text, raw, label):
                 "خیر": False,
                 "no": False,
                 "false": False,
-            }.get(text)
+            }
+            parts = [part.strip() for part in text.split("+")]
+            if all(part in boolean_values for part in parts):
+                return [
+                    (field, value)
+                    for value in dict.fromkeys(boolean_values[part] for part in parts)
+                ]
+            value = None
     elif field in {"ssd_gb", "hdd_gb", "storage_gb"}:
         if label == field and re.fullmatch(r"\d+(?:\.\d+)?", text):
             value = text
