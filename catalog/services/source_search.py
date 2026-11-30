@@ -131,7 +131,7 @@ def search_source_offers(
                 actual.get(k) != v for k, v in wanted.items()
             ):
                 continue
-        known_color = normalize_color(offer.color)
+        known_color = normalize_color(offer.color) if tokens or preferred_color else ""
         color_hit = bool(preferred_color) and color_matches(known_color, preferred_color)
         if preferred_color and known_color and not color_hit:
             continue

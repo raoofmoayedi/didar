@@ -75,7 +75,7 @@ def _exact_member_offers(offers, products, *, member_ids=None):
 
 
 _membership_cache = LocMemCache(
-    "catalog-validated-memberships", {"TIMEOUT": 600, "OPTIONS": {"MAX_ENTRIES": 4096}}
+    "catalog-validated-memberships", {"TIMEOUT": None, "OPTIONS": {"MAX_ENTRIES": 4096}}
 )
 
 

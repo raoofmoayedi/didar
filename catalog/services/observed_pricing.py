@@ -7,6 +7,7 @@ No approval state is consulted and no product links or stored data are changed.
 """
 
 from datetime import timedelta
+from itertools import chain
 
 from django.conf import settings
 from django.db.models import Exists, OuterRef, Q, Subquery
@@ -26,7 +27,9 @@ from catalog.services.pricing import exact_registration, requires_registration
 from catalog.services.visibility import compatible_authenticity, live_data
 
 
-def public_observed_offers(*, now=None, include_unpriced=False, unlinked_only=False):
+def public_observed_offers(
+    *, now=None, include_unpriced=False, unlinked_only=False, linked_only=False
+):
     """Return visible current observations, including unlinked items.
 
     Old, unavailable, noncash and unreviewed records remain inspectable. Future
@@ -38,11 +41,12 @@ def public_observed_offers(*, now=None, include_unpriced=False, unlinked_only=Fa
     now = now or timezone.now()
     product_visible = Q(variant__product__isnull=True)
     if not unlinked_only:
-        product_visible |= (
+        linked = (
             Q(variant__product__is_active=True)
             & live_data("variant__product__")
             & compatible_authenticity()
         )
+        product_visible = linked if linked_only else product_visible | linked
     offers = Offer.objects.filter(
         live_data("seller__", "variant__page__source__store__"),
         product_visible,
@@ -174,10 +178,21 @@ def observed_price_quotes(
     confirmed_members = (
         current_exact_members(exact_products.values()) if members is None else members
     )
-    offers = public_observed_offers(now=now)
-    if not include_provisional:
-        offers = offers.filter(variant__product_id__in=visible)
-    else:
+    confirmed_offers = public_observed_offers(now=now, linked_only=True).filter(
+        variant__product_id__in=visible
+    )
+
+    def filtered(offers):
+        if color:
+            offers = filter_color(offers, color)
+        for field, raw_value in (("condition", condition), ("registration", registration)):
+            value = normalize_text(raw_value)
+            if value and not (field == "registration" and value == "any"):
+                offers = offers.filter(**{field: value})
+        return offers.order_by("price_toman", "pk")
+
+    queries = [filtered(confirmed_offers)]
+    if include_provisional:
         prior_assignment = SourceVariant.objects.filter(
             page_id=OuterRef("variant__page_id"),
             external_id=OuterRef("variant__external_id"),
@@ -185,11 +200,12 @@ def observed_price_quotes(
             is_current=False,
             product__isnull=False,
         ).order_by("-revision", "-pk")
-        offers = (
-            offers.annotate(
+        provisional = (
+            public_observed_offers(now=now, unlinked_only=True)
+            .annotate(
                 _observed_previous_product_id=Subquery(prior_assignment.values("product_id")[:1])
             )
-            .annotate(
+            .alias(
                 _observed_pair_rejected=Exists(
                     MatchLabel.objects.filter(
                         variant_id=OuterRef("variant_id"),
@@ -200,24 +216,12 @@ def observed_price_quotes(
                 )
             )
             .filter(
-                Q(variant__product_id__in=visible)
-                | Q(
-                    variant__product__isnull=True,
-                    _observed_previous_product_id__in=visible,
-                    _observed_pair_rejected=False,
-                )
+                _observed_previous_product_id__in=visible,
+                _observed_pair_rejected=False,
             )
         )
-    if color:
-        offers = filter_color(offers, color)
-    for field, raw_value in (
-        ("condition", condition),
-        ("registration", registration),
-    ):
-        value = normalize_text(raw_value)
-        if value and not (field == "registration" and value == "any"):
-            offers = offers.filter(**{field: value})
-    for offer in offers.order_by("price_toman", "pk"):
+        queries.append(filtered(provisional))
+    for offer in chain.from_iterable(queries):
         variant = offer.variant
         confirmed = variant.product_id is not None
         product_id = variant.product_id if confirmed else offer._observed_previous_product_id
@@ -262,6 +266,9 @@ def observed_price_quotes(
             )
         )
         result[product_id].append(offer)
+    if include_provisional:
+        for rows in result.values():
+            rows.sort(key=lambda offer: (offer.price_toman, offer.pk))
     return result
 
 
@@ -291,3 +298,59 @@ def observed_price_summary(offers):
         "min_offer": minimum,
         "preferred_offer": preferred,
     }
+
+
+def catalog_summaries_from_quotes(
+    products,
+    quotes,
+    *,
+    color="",
+    condition="new",
+    registration=None,
+    min_price=None,
+    max_price=None,
+):
+    """Aggregate the validated, live offers already read for a catalog request."""
+    result = {}
+    condition = normalize_text(condition) or "unknown"
+    color = normalize_text(color)
+    for product in products:
+        eligible = [
+            offer
+            for offer in quotes.get(product.pk, ())
+            if offer.match_confirmed
+            and offer.is_fresh
+            and offer.availability == "in_stock"
+            and offer.price_kind == "cash"
+            and offer.condition == condition
+            and (not color or color_matches(offer.color, color))
+            and (min_price in (None, "") or offer.price_toman >= min_price)
+            and (max_price in (None, "") or offer.price_toman <= max_price)
+        ]
+        if registration and registration != "any":
+            eligible = [
+                offer for offer in eligible if offer.registration == normalize_text(registration)
+            ]
+        unconfirmed = False
+        if not registration and requires_registration(product) and not exact_registration(product):
+            registered = [offer for offer in eligible if offer.registration == "registered"]
+            if registered:
+                eligible = registered
+            elif eligible:
+                unconfirmed = True
+        if eligible:
+            summary = observed_price_summary(eligible)
+            result[product.pk] = {
+                key: summary[key]
+                for key in (
+                    "min_price",
+                    "max_price",
+                    "store_count",
+                    "site_count",
+                    "offer_count",
+                    "offer_id",
+                )
+            }
+            if unconfirmed:
+                result[product.pk]["registration_unconfirmed"] = True
+    return result

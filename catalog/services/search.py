@@ -28,9 +28,8 @@ from catalog.services.model_search import (
     smartphone_relevance,
     without_storage,
 )
-from catalog.services.observed_pricing import observed_price_quotes
+from catalog.services.observed_pricing import catalog_summaries_from_quotes, observed_price_quotes
 from catalog.services.price_display import attach_price_display
-from catalog.services.pricing import catalog_price_summaries, current_exact_members
 from catalog.services.query_intent import (
     APPEARANCE,
     choose_model_expansion,
@@ -650,19 +649,17 @@ def search_products(
     offer_filters = {
         key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)
     }
-    members = current_exact_members(products)
-    summaries = catalog_price_summaries(
-        products,
-        min_price=min_price,
-        max_price=max_price,
-        member_ids=members,
-        **{**offer_filters, **({"color": preferred_color} if preferred_color else {})},
-    )
     quotes = observed_price_quotes(
         products,
-        members=members,
         include_provisional=not (query or budgeted or in_stock),
         **offer_filters,
+    )
+    summaries = catalog_summaries_from_quotes(
+        products,
+        quotes,
+        min_price=min_price,
+        max_price=max_price,
+        **{**offer_filters, **({"color": preferred_color} if preferred_color else {})},
     )
     if budgeted or in_stock:
         # All hard constraints must hold on the same current, linked offer.
@@ -717,19 +714,24 @@ def search_products(
         else {}
     )
     eligible_ids = {product.pk for product in eligible_products}
+    tokens = terms.split()
     for i, product in enumerate(products):
         if product.pk not in eligible_ids:
             continue
         form_factor = smartphone_relevance(product) if smartphone else 0
         if form_factor is None:
             continue
-        haystack = normalize_search_text(
-            f"{product.title} {product.brand} {product.model} {product.category.name}"
-            + (
-                " " + clothing_search_text(product.attributes)
-                if product.category.slug == "clothing"
-                else " " + supplementary_search_text(product.category.slug, product.attributes)
+        haystack = (
+            normalize_search_text(
+                f"{product.title} {product.brand} {product.model} {product.category.name}"
+                + (
+                    " " + clothing_search_text(product.attributes)
+                    if product.category.slug == "clothing"
+                    else " " + supplementary_search_text(product.category.slug, product.attributes)
+                )
             )
+            if tokens or product_phrase or (criteria and preference_family)
+            else ""
         )
         if criteria and (
             (brand and normalize_search_brand(product.brand) != normalize_search_brand(brand))
@@ -737,7 +739,6 @@ def search_products(
         ):
             continue
         preference = preference_score(product, criteria)
-        tokens = terms.split()
         lexical = sum(token in haystack for token in tokens) / max(len(tokens), 1)
         phrase_hit = product_phrase and product_phrase.search(haystack)
         if phrase_hit:

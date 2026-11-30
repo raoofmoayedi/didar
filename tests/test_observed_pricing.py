@@ -18,11 +18,12 @@ from catalog.models import (
     Store,
 )
 from catalog.services.observed_pricing import (
+    catalog_summaries_from_quotes,
     observed_price_quotes,
     observed_price_summary,
     public_observed_offers,
 )
-from catalog.services.pricing import price_summary
+from catalog.services.pricing import catalog_price_summaries, price_summary
 
 pytestmark = pytest.mark.django_db
 
@@ -119,6 +120,60 @@ def test_direct_current_quote_preserves_verified_price_policy(observed_market):
     assert item.match_confirmed and not item.is_provisional
     assert item.is_fresh and not item.is_stale and item.comparison_eligible
     assert price_summary(observed_market["product"])["min_price"] == item.price_toman
+
+
+def test_reusing_live_quotes_preserves_comparison_summary_filters(observed_market):
+    product = observed_market["product"]
+    for index, changes in enumerate(
+        (
+            {"price_toman": 10_000_000, "registration": "unknown"},
+            {"price_toman": 15_000_000, "color": "white"},
+            {"price_toman": 5_000_000, "last_seen_at": observed_market["now"] - timedelta(days=5)},
+            {"price_toman": 6_000_000, "availability": "out_of_stock"},
+            {"price_toman": 7_000_000, "price_kind": "installment"},
+            {"price_toman": 8_000_000, "condition": "used"},
+        )
+    ):
+        variant = SourceVariant.objects.create(
+            page=observed_market["page"],
+            external_id=f"summary-{index}",
+            category=product.category,
+            title=product.title,
+            brand=product.brand,
+            model=product.model,
+            attributes=product.attributes,
+            identity_hash=f"summary-{index}",
+            product=product,
+        )
+        Offer.objects.create(
+            variant=variant,
+            seller=observed_market["store"],
+            **{
+                **{
+                    "registration": "registered",
+                    "color": "black",
+                    "last_seen_at": observed_market["now"],
+                    "merchant_name": f"seller-{index}",
+                },
+                **changes,
+            },
+        )
+    observed = observed_price_quotes([product], now=observed_market["now"])
+    for filters in (
+        {},
+        {"color": "مشکی"},
+        {"color": "white"},
+        {"registration": "any"},
+        {"registration": "unknown"},
+        {"registration": "registered"},
+        {"condition": "used"},
+        {"max_price": 12_000_000},
+        {"min_price": 16_000_000},
+        {"max_price": 4_000_000},
+    ):
+        assert catalog_summaries_from_quotes(
+            [product], observed, **filters
+        ) == catalog_price_summaries([product], **filters)
 
 
 @pytest.mark.parametrize("status", ["review", "unmatched", "rejected"])
@@ -431,7 +486,8 @@ def test_batch_lookup_has_constant_query_count_and_does_not_modify_any_rows(
         identity_key="unrelated-observed-product",
     )
     before = list(SourceVariant.objects.values("id", "product_id", "status", "attributes"))
-    with django_assert_num_queries(2):
+    # Linked and provisional observations use separate index-friendly queries.
+    with django_assert_num_queries(3):
         result = observed_price_quotes(
             [observed_market["product"], other], now=observed_market["now"]
         )

@@ -47,6 +47,7 @@ from catalog.services.color_display import (
     qualify_offer_images,
 )
 from catalog.services.observed_pricing import (
+    catalog_summaries_from_quotes,
     observed_price_quotes,
     observed_price_summary,
     public_observed_offer,
@@ -92,8 +93,12 @@ def product_rows(product):
 
 def decorate(products):
     products = list(products)
-    summaries = catalog_price_summaries([p for p in products if not hasattr(p, "min_price")])
     quotes = observed_price_quotes([p for p in products if not hasattr(p, "observed_quotes")])
+    summary_products = [p for p in products if not hasattr(p, "min_price")]
+    summaries = catalog_summaries_from_quotes(
+        [p for p in summary_products if p.pk in quotes], quotes
+    )
+    summaries.update(catalog_price_summaries([p for p in summary_products if p.pk not in quotes]))
     qualify_offer_images(
         offer
         for product in products
