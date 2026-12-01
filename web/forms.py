@@ -2,7 +2,7 @@ from django import forms
 
 from catalog.models import BaseProduct, Category, Source, Store
 from catalog.profiles import CLOTHING_ATTRIBUTES, normalize_text
-from catalog.services.visibility import live_data
+from catalog.services.visibility import catalog_categories, live_data, live_products
 
 QUERY_FILTER_FIELDS = (
     "category",
@@ -73,7 +73,7 @@ class SearchForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields["category"].choices = [
             ("", "همه دسته‌ها"),
-            *Category.objects.values_list("slug", "name"),
+            *Category.objects.filter(catalog_categories()).values_list("slug", "name"),
         ]
 
     def clean(self):
@@ -121,7 +121,9 @@ class OfferFilterForm(forms.Form):
 class ReportForm(forms.Form):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["product"].queryset = BaseProduct.objects.filter(live_data(), is_active=True)
+        self.fields["product"].queryset = BaseProduct.objects.filter(
+            live_products(), is_active=True
+        )
         self.fields["store"].queryset = Store.objects.filter(live_data(), is_active=True)
 
     product = forms.ModelChoiceField(

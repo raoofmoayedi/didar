@@ -67,7 +67,13 @@ from catalog.services.pricing import (
 from catalog.services.search import record_interaction, search_products
 from catalog.services.search_aliases import normalize_search_brand
 from catalog.services.variant_navigation import family_variants, source_variant_options
-from catalog.services.visibility import compatible_authenticity, live_data, live_offers
+from catalog.services.visibility import (
+    catalog_categories,
+    compatible_authenticity,
+    live_data,
+    live_offers,
+    live_products,
+)
 from ingestion.monitoring import crawl_health
 from ingestion.product_images import CONTENT_TYPES, image_file
 from web.forms import QUERY_FILTER_FIELDS, OfferFilterForm, ReportForm, ReviewQueueForm, SearchForm
@@ -188,13 +194,15 @@ def product_image(request, key, extension):
 @require_GET
 def home(request):
     categories = list(
-        Category.objects.annotate(
+        Category.objects.filter(catalog_categories())
+        .annotate(
             product_count=Count(
                 "products", filter=Q(products__is_active=True) & live_data("products__")
             )
-        ).order_by("order", "pk")
+        )
+        .order_by("order", "pk")
     )
-    active_products = BaseProduct.objects.filter(live_data(), is_active=True)
+    active_products = BaseProduct.objects.filter(live_products(), is_active=True)
     popularity = dict(
         InteractionEvent.objects.filter(day__gte=timezone.localdate() - timedelta(days=30))
         .values_list("product_id")
@@ -283,7 +291,7 @@ def home(request):
             "observed_display": featured_display,
             "observed_offer_count": len(rows),
             "categories": categories,
-            "product_count": BaseProduct.objects.filter(live_data(), is_active=True).count(),
+            "product_count": active_products.count(),
             "store_count": Store.objects.filter(live_data(), is_active=True).count(),
         },
     )
@@ -292,7 +300,9 @@ def home(request):
 def search_data(request, category_slug=None):
     params = request.GET.copy()
     if category_slug is not None:
-        params["category"] = get_object_or_404(Category, slug=category_slug).slug
+        params["category"] = get_object_or_404(
+            Category, catalog_categories(), slug=category_slug
+        ).slug
     form = SearchForm(params)
     if not form.is_valid():
         return form, [], None
@@ -387,7 +397,9 @@ def search_filter_chips(form, products):
         value = filters[name]
         label = editor.fields[name].label
         if name == "category":
-            value = category_labels.get(value, value)
+            if value not in category_labels:
+                continue
+            value = category_labels[value]
         elif name == "in_stock":
             label, value = "موجودی", "فقط موجود"
         elif name == "color" and products.color_is_preference:
@@ -409,9 +421,9 @@ def search_filter_chips(form, products):
 def search(request, category_slug=None):
     form, products, page = search_data(request, category_slug)
     current_category = Category.objects.filter(
-        slug=category_slug or request.GET.get("category", "")
+        catalog_categories(), slug=category_slug or request.GET.get("category", "")
     ).first()
-    brands = BaseProduct.objects.filter(live_data(), is_active=True)
+    brands = BaseProduct.objects.filter(live_products(), is_active=True)
     source_brands = public_observed_offers(unlinked_only=True)
     if current_category:
         brands = brands.filter(category=current_category)
@@ -445,6 +457,10 @@ def search(request, category_slug=None):
     }
     if current_category:
         store_filters["sources__pages__variants__category"] = current_category
+    elif not settings.CATALOG_CLOTHING_ENABLED:
+        store_filters["sources__pages__variants__category__in"] = Category.objects.filter(
+            catalog_categories()
+        )
     category_stores = Store.objects.filter(live_data(), **store_filters)
     return render(
         request,
@@ -499,7 +515,7 @@ def history_chart(rows):
 @require_GET
 def product_detail(request, pk):
     product = (
-        BaseProduct.objects.filter(live_data(), pk=pk, is_active=True)
+        BaseProduct.objects.filter(live_products(), pk=pk, is_active=True)
         .select_related("category", "family")
         .first()
     )
@@ -598,7 +614,7 @@ def product_detail(request, pk):
         ]
     color_options = product_color_options(product, colors, filters, request.GET) if valid else []
     siblings = BaseProduct.objects.filter(
-        live_data(), is_active=True, category=product.category
+        live_products(), is_active=True, category=product.category
     ).exclude(pk=product.pk)
     if product.family_id:
         siblings = siblings.filter(family=product.family)
@@ -656,7 +672,7 @@ def compare(request):
                 error = "برای مقایسه دست‌کم دو محصول انتخاب کنید."
             else:
                 found = BaseProduct.objects.filter(
-                    live_data(), pk__in=ids, is_active=True
+                    live_products(), pk__in=ids, is_active=True
                 ).select_related("category")
                 by_id = {product.pk: product for product in found}
                 if len(by_id) != len(ids):
@@ -702,7 +718,11 @@ def store_detail(request, slug):
     store = get_object_or_404(Store.objects.filter(live_data()), slug=slug, is_active=True)
     products = (
         BaseProduct.objects.filter(
-            live_data(), is_active=True, variants__is_current=True, variants__offers__seller=store
+            live_products(),
+            variants__category__in=Category.objects.filter(catalog_categories()),
+            is_active=True,
+            variants__is_current=True,
+            variants__offers__seller=store,
         )
         .select_related("category")
         .distinct()
@@ -1161,7 +1181,7 @@ def api_search(request):
 def api_product(request, pk):
     product = (
         BaseProduct.objects.select_related("category")
-        .filter(live_data(), pk=pk, is_active=True)
+        .filter(live_products(), pk=pk, is_active=True)
         .first()
     )
     if product is None:
@@ -1211,7 +1231,7 @@ def api_product(request, pk):
 
 @require_GET
 def api_history(request, pk):
-    product = BaseProduct.objects.filter(live_data(), pk=pk, is_active=True).first()
+    product = BaseProduct.objects.filter(live_products(), pk=pk, is_active=True).first()
     if product is None:
         return JsonResponse({"error": "product_not_found"}, status=404)
     form = OfferFilterForm(request.GET)

@@ -20,6 +20,7 @@ from catalog.models import (
     Store,
 )
 from catalog.services.pricing import catalog_sellers, price_history, price_summary
+from ingestion.services import ingest_record
 from ingestion.tasks import crawl_due_sources, crawl_source_task
 
 pytestmark = pytest.mark.django_db
@@ -141,6 +142,70 @@ def test_live_activation_is_repeatable_and_preserves_real_data_and_history(mixed
     assert list(PriceObservation.objects.values_list("pk", flat=True)) == history_ids
     assert Category.objects.count() == 11
     assert Category.objects.filter(slug="clothing", name="پوشاک").exists()
+
+
+def test_digital_catalog_retires_clothing_and_keeps_mixed_store(client, settings, mixed_catalog):
+    settings.CATALOG_CLOTHING_ENABLED = False
+    (phone, mixed_store, mixed_source, _), _ = mixed_catalog
+    clothing = Category.objects.create(slug="clothing", name="پوشاک")
+    apparel_store = Store.objects.create(slug="apparel-only", name="Apparel only")
+    apparel_source = Source.objects.create(
+        store=apparel_store, key="apparel-only", adapter="clothing", crawl_lease_token="in-flight"
+    )
+    shirt = BaseProduct.objects.create(category=clothing, title="Shirt", identity_key="shirt")
+    offers = []
+    for source in (apparel_source, mixed_source):
+        page = ProductPage.objects.create(source=source, external_id="shirt")
+        variant = SourceVariant.objects.create(
+            page=page,
+            external_id="shirt",
+            category=clothing,
+            title="Shirt",
+            product=shirt if source == apparel_source else None,
+            identity_hash="shirt",
+        )
+        offers.append(Offer.objects.create(variant=variant, seller=source.store, price_toman=3000))
+    history = PriceObservation.objects.create(offer=offers[0], price_toman=3000, event_key="shirt")
+
+    assert client.get(reverse("category", args=["clothing"])).status_code == 404
+    assert client.get(reverse("product", args=[shirt.pk])).status_code == 404
+    assert client.get(reverse("api_history", args=[shirt.pk])).status_code == 404
+    for offer in offers:
+        assert client.get(reverse("offer", args=[offer.pk])).status_code == 404
+    search = client.get(reverse("search"))
+    assert list(search.context["category_stores"]) == [mixed_store]
+    assert list(search.context["nav_categories"].values_list("slug", flat=True)) == ["phone"]
+    assert client.get(reverse("api_search")).json()["source_offer_count"] == 0
+
+    for _ in range(2):
+        call_command("activate_live", stdout=StringIO())
+    for obj in (shirt, phone, mixed_store, mixed_source, apparel_store, apparel_source):
+        obj.refresh_from_db()
+    assert not shirt.is_active and not apparel_store.is_active and not apparel_source.enabled
+    assert not apparel_source.crawl_lease_token
+    assert phone.is_active and mixed_store.is_active and mixed_source.enabled
+    assert not SourceVariant.objects.filter(category=clothing, is_current=True).exists()
+    assert PriceObservation.objects.filter(pk=history.pk).exists()
+
+
+def test_digital_ingestion_skips_apparel_in_mixed_records(settings, mixed_catalog):
+    settings.CATALOG_CLOTHING_ENABLED = False
+    _, store, source, _ = mixed_catalog[0]
+    source.base_url = "https://shop.example"
+    source.save(update_fields=["base_url"])
+    record = {
+        "url": "https://shop.example/new",
+        "title": "Mixed listing",
+        "variants": [
+            {"external_id": "shirt", "category": "clothing", "currency": "IRT", "price": 3000},
+            {"external_id": "phone", "category": "phone", "currency": "IRT", "price": 4000},
+        ],
+    }
+    variants = ingest_record(source, record)
+    assert [variant.category.slug for variant in variants] == ["phone"]
+    record["variants"] = record["variants"][:1]
+    assert ingest_record(source, record) == []
+    assert Offer.objects.filter(seller=store, variant__page__url=record["url"]).count() == 1
 
 
 def test_seed_requires_explicit_demo_mode():

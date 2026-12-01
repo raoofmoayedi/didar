@@ -13,11 +13,24 @@ def live_data(*prefixes):
     return Q(**{f"{prefix}is_demo": False for prefix in (prefixes or ("",))})
 
 
+def catalog_categories(prefix=""):
+    if settings.CATALOG_CLOTHING_ENABLED:
+        return Q()
+    return ~Q(**{f"{prefix}slug": "clothing"})
+
+
+def live_products(prefix=""):
+    return live_data(prefix) & catalog_categories(f"{prefix}category__")
+
+
 def live_offers(prefix=""):
-    return live_data(
-        f"{prefix}seller__",
-        f"{prefix}variant__product__",
-        f"{prefix}variant__page__source__store__",
+    return (
+        live_data(
+            f"{prefix}seller__",
+            f"{prefix}variant__page__source__store__",
+        )
+        & live_products(f"{prefix}variant__product__")
+        & catalog_categories(f"{prefix}variant__category__")
     )
 
 

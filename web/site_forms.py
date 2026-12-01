@@ -4,11 +4,14 @@ from django import forms
 
 from catalog.models import Category, SiteSuggestion
 from catalog.profiles import PROFILES
+from catalog.services.visibility import catalog_categories
 from ingestion.site_suggestions import normalize_site_url
 
 
 def categories():
-    return Category.objects.filter(slug__in=PROFILES).order_by("order", "name")
+    return Category.objects.filter(catalog_categories(), slug__in=PROFILES).order_by(
+        "order", "name"
+    )
 
 
 class SiteSuggestionForm(forms.Form):

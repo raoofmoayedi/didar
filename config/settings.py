@@ -6,6 +6,7 @@ DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
 DEBUG = os.getenv("DJANGO_DEBUG", "1") == "1"
 CATALOG_DEMO_ENABLED = DEBUG and os.getenv("CATALOG_DEMO_ENABLED", "0") == "1"
+CATALOG_CLOTHING_ENABLED = DEBUG
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "development-only-change-before-deployment")
 if not DEBUG and SECRET_KEY == "development-only-change-before-deployment":
     raise RuntimeError("DJANGO_SECRET_KEY must be set for production")

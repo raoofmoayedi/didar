@@ -1,16 +1,20 @@
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.db.models import Q
 
-from catalog.models import BaseProduct, Category, Source, Store
+from catalog.models import BaseProduct, Category, Offer, Source, SourceVariant, Store
 from catalog.profiles import PROFILES
 
 
 class Command(BaseCommand):
-    help = "Initialize real catalog categories and retire demo data without deleting history."
+    help = "Initialize public categories and retire out-of-scope catalog entries."
 
     @transaction.atomic
     def handle(self, *args, **options):
         for order, (slug, profile) in enumerate(PROFILES.items()):
+            if slug == "clothing" and not settings.CATALOG_CLOTHING_ENABLED:
+                continue
             Category.objects.get_or_create(
                 slug=slug,
                 defaults={
@@ -29,3 +33,30 @@ class Command(BaseCommand):
                 f"{sources} demo sources. Historical evidence retained."
             )
         )
+        if not settings.CATALOG_CLOTHING_ENABLED:
+            clothing_sources = Source.objects.filter(adapter__in=("clothing", "modiseh"))
+            sources = clothing_sources.filter(
+                Q(enabled=True) | ~Q(crawl_lease_token="") | Q(crawl_lease_expires_at__isnull=False)
+            ).update(enabled=False, crawl_lease_token="", crawl_lease_expires_at=None)
+            stores = (
+                Store.objects.filter(is_active=True, pk__in=clothing_sources.values("store_id"))
+                .exclude(pk__in=Source.objects.exclude(pk__in=clothing_sources).values("store_id"))
+                .exclude(
+                    pk__in=Offer.objects.exclude(variant__category__slug="clothing").values(
+                        "seller_id"
+                    )
+                )
+                .update(is_active=False)
+            )
+            products = BaseProduct.objects.filter(category__slug="clothing", is_active=True).update(
+                is_active=False
+            )
+            variants = SourceVariant.objects.filter(
+                category__slug="clothing", is_current=True
+            ).update(is_current=False)
+            self.stdout.write(
+                self.style.SUCCESS(
+                    f"Clothing retired: {products} products, {variants} current variants, "
+                    f"{sources} sources, {stores} stores. Historical evidence retained."
+                )
+            )

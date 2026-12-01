@@ -17,6 +17,7 @@ from django.utils import timezone
 
 from catalog.models import Category, SiteSuggestion, Source, Store
 from catalog.profiles import PROFILES
+from catalog.services.visibility import catalog_categories
 
 REVIEW_PERMISSION = "catalog.review_sitesuggestion"
 _LOCAL_SUFFIXES = (
@@ -116,7 +117,7 @@ def _category(value, *, required=False):
         not isinstance(value, Category)
         or not value.pk
         or value.slug not in PROFILES
-        or not Category.objects.filter(pk=value.pk, slug=value.slug).exists()
+        or not Category.objects.filter(catalog_categories(), pk=value.pk, slug=value.slug).exists()
     ):
         raise ValidationError("یک دسته‌بندی پشتیبانی‌شده انتخاب کنید.")
     return value

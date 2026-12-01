@@ -3,6 +3,7 @@ import json
 import logging
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db.models import Q
@@ -122,6 +123,7 @@ def _prepare(source, record):
     if not isinstance(variants, list) or not variants:
         raise RecordError("variants must be a nonempty list")
     prepared = []
+    prepared_raw_items = []
     seen_ids = set()
     public_identity = record.get("_identity_source_scope") == PUBLIC_IDENTITY_SCOPE
     raw_items = raw.get("variants", [raw])
@@ -131,6 +133,8 @@ def _prepare(source, record):
         category_slug = _text(
             item.get("category", record.get("category")), "category", 50, required=True
         )
+        if category_slug == "clothing" and not settings.CATALOG_CLOTHING_ENABLED:
+            continue
         if category_slug not in categories:
             try:
                 categories[category_slug] = Category.objects.get(slug=category_slug)
@@ -256,6 +260,7 @@ def _prepare(source, record):
             "registration": _text(registration, "registration", 30),
         }
         prepared.append((variant_data, offer_data))
+        prepared_raw_items.append(raw_items[index])
     image_colors = {}
     for variant_data, offer_data in prepared:
         if variant_data["image_url"] and offer_data["color"]:
@@ -266,7 +271,7 @@ def _prepare(source, record):
             and len(image_colors.get(variant_data["image_url"], ())) > 1
         ):
             variant_data["image_color_confirmed"] = False
-            raw_items[index]["_image_color_verification"] = "shared_image_across_colors"
+            prepared_raw_items[index]["_image_color_verification"] = "shared_image_across_colors"
     return page_data, prepared, raw
 
 
@@ -358,6 +363,8 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
     if observed_at > timezone.now() + timedelta(minutes=5):
         raise RecordError("observed_at cannot be in the future")
     page_data, prepared, raw = _prepare(source, record)
+    if not prepared:
+        return []
     if dry_run:
         page = ProductPage(source=source, **page_data, last_seen_at=observed_at)
         result = []

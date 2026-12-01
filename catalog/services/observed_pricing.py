@@ -24,7 +24,12 @@ from catalog.profiles import (
     normalize_text,
 )
 from catalog.services.pricing import exact_registration, requires_registration
-from catalog.services.visibility import compatible_authenticity, live_data
+from catalog.services.visibility import (
+    catalog_categories,
+    compatible_authenticity,
+    live_data,
+    live_products,
+)
 
 
 def public_observed_offers(
@@ -43,12 +48,13 @@ def public_observed_offers(
     if not unlinked_only:
         linked = (
             Q(variant__product__is_active=True)
-            & live_data("variant__product__")
+            & live_products("variant__product__")
             & compatible_authenticity()
         )
         product_visible = linked if linked_only else product_visible | linked
     offers = Offer.objects.filter(
         live_data("seller__", "variant__page__source__store__"),
+        catalog_categories("variant__category__"),
         product_visible,
         variant__is_current=True,
         variant__page__source__enabled=True,
@@ -71,7 +77,9 @@ def public_observed_offer(pk):
     if offer is not None:
         return offer
     previous = (
-        Offer.objects.filter(pk=pk, variant__is_current=False)
+        Offer.objects.filter(
+            catalog_categories("variant__category__"), pk=pk, variant__is_current=False
+        )
         .values("seller_id", "variant_id", "variant__page_id", "variant__external_id")
         .first()
     )
