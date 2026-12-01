@@ -82,6 +82,14 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LOGIN_URL = "/accounts/login/"
 LOGIN_REDIRECT_URL = "/accounts/"
 LOGOUT_REDIRECT_URL = "/"
+AUTHENTICATION_BACKENDS = [
+    "django.contrib.auth.backends.ModelBackend",
+    "web.auth_backends.SmsSessionBackend",
+]
+SMS_LOGIN_ENABLED = os.getenv("SMS_LOGIN_ENABLED", "0") == "1"
+SMS_LOGIN_DAILY_LIMIT = int(os.getenv("SMS_LOGIN_DAILY_LIMIT", "200"))
+KAVENEGAR_API_KEY = os.getenv("KAVENEGAR_API_KEY", "").strip()
+KAVENEGAR_OTP_TEMPLATE = os.getenv("KAVENEGAR_OTP_TEMPLATE", "").strip()
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},

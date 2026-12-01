@@ -1,0 +1,23 @@
+{% extends 'web/base.html' %}{% load static market %}
+{% block title %}{% if verifying %}تأیید کد پیامکی{% else %}ورود با کد پیامکی{% endif %} · دیدار{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}">{% endblock %}
+{% block content %}
+<section class="panel form-page account-form-page">
+  {% if verifying %}
+    <h1>تأیید کد پیامکی</h1>
+    <p class="muted">کد شش‌رقمی به شمارهٔ منتهی به {{ phone_suffix|fa }} ارسال شد و پنج دقیقه معتبر است.</p>
+  {% else %}
+    <h1>ورود با کد پیامکی</h1>
+    <p class="muted">شمارهٔ موبایل را وارد کنید. اگر اولین بار باشد، پس از تأیید شماره برایتان حساب می‌سازیم.</p>
+  {% endif %}
+  {% if form.non_field_errors %}<div class="notice error" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+  <form method="post" class="account-form">
+    {% csrf_token %}
+    {% if not verifying %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    {% for field in form %}{% include 'registration/field.html' %}{% endfor %}
+    <button type="submit" class="button">{% if verifying %}تأیید و ورود{% else %}دریافت کد{% endif %}</button>
+  </form>
+  {% if verifying %}<p class="account-switch"><a href="{% url 'sms_login' %}">دریافت دوبارهٔ کد یا تغییر شماره</a></p>{% endif %}
+  <a class="back-link" href="{% url 'login' %}">ورود با رمز عبور ←</a>
+</section>
+{% endblock %}

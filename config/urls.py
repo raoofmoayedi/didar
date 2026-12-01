@@ -58,6 +58,8 @@ urlpatterns = [
         name="login",
     ),
     path("accounts/signup/", account_views.signup, name="signup"),
+    path("accounts/sms/", account_views.sms_login, name="sms_login"),
+    path("accounts/sms/verify/", account_views.sms_verify, name="sms_verify"),
     path("accounts/", account_views.account, name="account"),
     path(
         "accounts/password-change/",

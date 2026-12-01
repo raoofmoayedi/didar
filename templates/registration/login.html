@@ -22,6 +22,7 @@
       {% if form.password.errors %}<div id="password-errors" class="notice error" role="alert">{{ form.password.errors }}</div>{% endif %}
       <button class="button" type="submit">ورود</button>
     </form>
+    {% if sms_login_available %}<p class="account-switch"><a href="{% url 'sms_login' %}{% if next %}?next={{ next|urlencode }}{% endif %}">ورود با کد پیامکی</a></p>{% endif %}
     <p class="account-switch">هنوز حساب ندارید؟ <a href="{% url 'signup' %}">ثبت‌نام در دیدار</a></p>
   {% endif %}
   <a class="back-link" href="{% url 'home' %}">بازگشت به کاتالوگ ←</a>

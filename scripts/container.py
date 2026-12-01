@@ -3,12 +3,24 @@
 import os
 import subprocess
 import sys
+from ipaddress import ip_address
 
 
 def main():
     args = sys.argv[1:] or ["web"]
     role = args[0]
     if role == "web":
+        proxy = os.getenv("WAITRESS_TRUSTED_PROXY", "").strip()
+        proxy_options = []
+        if proxy:
+            try:
+                proxy = str(ip_address(proxy))
+            except ValueError:
+                raise SystemExit("WAITRESS_TRUSTED_PROXY must be a single IP address") from None
+            proxy_options = [
+                f"--trusted-proxy={proxy}",
+                "--trusted-proxy-headers=x-forwarded-for x-forwarded-proto",
+            ]
         subprocess.run([sys.executable, "manage.py", "migrate", "--noinput"], check=True)
         subprocess.run([sys.executable, "manage.py", "activate_live"], check=True)
         subprocess.run([sys.executable, "manage.py", "collectstatic", "--noinput"], check=True)
@@ -16,6 +28,7 @@ def main():
             "waitress-serve",
             "--listen=0.0.0.0:8000",
             "--threads=4",
+            *proxy_options,
             "config.wsgi:application",
         ]
     elif role == "worker":

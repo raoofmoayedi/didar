@@ -10,6 +10,7 @@
     {% csrf_token %}{% for field in form %}{% include 'registration/field.html' %}{% endfor %}
     <button type="submit" class="button">ساخت حساب</button>
   </form>
+  {% if sms_login_available %}<p class="account-switch"><a href="{% url 'sms_login' %}">ساخت حساب با شمارهٔ موبایل</a></p>{% endif %}
   <p class="account-switch">حساب دارید؟ <a href="{% url 'login' %}">وارد شوید</a></p>
   <a class="back-link" href="{% url 'home' %}">بازگشت به کاتالوگ ←</a>
 </section>

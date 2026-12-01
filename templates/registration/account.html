@@ -3,9 +3,9 @@
 {% block extra_head %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}">{% endblock %}
 {% block content %}
 <div id="account-page" class="account-page">
-  <div class="account-heading"><div><span class="eyebrow red">حساب کاربری</span><h1>حساب من</h1><p class="muted">اطلاعات حساب و پیشنهادهای شما</p></div><a class="button secondary" href="{% url 'password_change' %}">تغییر رمز عبور</a></div>
+  <div class="account-heading"><div><span class="eyebrow red">حساب کاربری</span><h1>حساب من</h1><p class="muted">اطلاعات حساب و پیشنهادهای شما</p></div>{% if user.has_usable_password %}<a class="button secondary" href="{% url 'password_change' %}">تغییر رمز عبور</a>{% endif %}</div>
   <section class="panel account-panel" aria-labelledby="account-info-title"><h2 id="account-info-title">اطلاعات حساب</h2>
-    <dl class="account-info"><div><dt>نام کاربری</dt><dd><bdi>{{ user.username }}</bdi></dd></div><div><dt>ایمیل</dt><dd>{% if user.email %}<bdi>{{ user.email }}</bdi>{% else %}ثبت نشده{% endif %}</dd></div></dl>
+    <dl class="account-info"><div>{% with phone=user.sms_identity.phone %}{% if phone %}<dt>شمارهٔ موبایل</dt><dd><bdi>{{ phone|fa }}</bdi></dd>{% else %}<dt>نام کاربری</dt><dd><bdi>{{ user.username }}</bdi></dd>{% endif %}{% endwith %}</div><div><dt>ایمیل</dt><dd>{% if user.email %}<bdi>{{ user.email }}</bdi>{% else %}ثبت نشده{% endif %}</dd></div></dl>
     {% if user.is_staff %}<a class="button secondary small" href="{% url 'operations' %}">رفتن به پنل مدیریت</a>{% endif %}
   </section>
   <section class="panel account-panel account-suggestions" aria-labelledby="account-suggestions-title">
