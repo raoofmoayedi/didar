@@ -35,6 +35,7 @@ from catalog.services.visibility import (
     scoped_compatible_variants,
     scoped_offer_origins,
 )
+from catalog.source_scope import source_scope_offer_matches
 
 
 def public_observed_offers(
@@ -353,6 +354,8 @@ def observed_price_quotes(
         confirmed = variant.product_id is not None
         product_id = variant.product_id if confirmed else offer._observed_previous_product_id
         product = visible[product_id]
+        if not source_scope_offer_matches(product, offer):
+            continue
         category_slug = category_slugs[product.category_id]
         scope = exact_registration(product)
         if scope and offer.registration != scope:

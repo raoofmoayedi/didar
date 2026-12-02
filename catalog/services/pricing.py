@@ -88,6 +88,7 @@ _membership_cache = LocMemCache(
 def member_evidence(variant):
     return (
         variant.product_id,
+        variant.page_id,
         variant.category_id,
         variant.category.slug,
         variant.brand,
@@ -124,7 +125,7 @@ def _validated_members(products, *, current_only):
     variants = (
         SourceVariant.objects.filter(product_id__in=products)
         .select_related("category")
-        .only("pk", "product_id", "category__slug", "brand", "model", "title", "attributes")
+        .only("pk", "product_id", "page_id", "category__slug", "brand", "model", "title", "attributes")
     )
     if current_only:
         variants = variants.filter(is_current=True)

@@ -123,6 +123,7 @@ _PACKAGE_ALIASES = {
     "کیت": "kit",
 }
 _OFFER_AND_PROVENANCE = {
+    "source_scope",
     "source_identity",
     "unverified_identity_attributes",
     "identity_conflicts",
@@ -515,10 +516,18 @@ def _compatible_member_identity(product, variant, canonical=None):
 
 def compatible_catalog_member(product, variant, *, canonical=None):
     """Price/display membership guard for old exact-v2 and new comparison catalogs."""
+    from catalog.source_scope import compatible_source_member, is_source_scoped
+
+    if is_source_scoped(product):
+        return compatible_source_member(product, variant)
     return _compatible_member_identity(product, variant, canonical) is not None
 
 
 def compatible_member_ids(product, variants):
+    from catalog.source_scope import compatible_source_member, is_source_scoped
+
+    if is_source_scoped(product):
+        return [variant.pk for variant in variants if compatible_source_member(product, variant)]
     canonical = catalog_identity(product)
     accepted = []
     aggregate = dict(canonical.attributes)

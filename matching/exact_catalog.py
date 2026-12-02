@@ -201,7 +201,11 @@ def _catalog_candidates(variant, identity):
         is_demo=False,
     ).select_related("category")
     matches = []
+    from catalog.source_scope import is_source_scoped
+
     for product in products:
+        if is_source_scoped(product):
+            continue
         if exact_identity_for(product).key == identity.key:
             matches.append(product)
             continue
@@ -318,12 +322,21 @@ def match_exact_live(variant, expected, *, use_llm=False, full_llm_analysis=Fals
     # Legacy keyword arguments are accepted for compatibility, but matching
     # never consults a model, including when either argument is true.
     if not identity.eligible:
+        if not identity.errors:
+            from matching.source_groups import match_source_group
+
+            if grouped := match_source_group(variant, expected):
+                return grouped
         suggested = _review_suggestion(variant, identity, evidence)
         return _review(
             variant, "exact_identity_incomplete", evidence, suggested=suggested, expected=expected
         )
     proof = _source_proof(variant)
     if proof is None:
+        from matching.source_groups import match_source_group
+
+        if grouped := match_source_group(variant, expected):
+            return grouped
         suggested = _review_suggestion(variant, identity, evidence)
         return _review(
             variant,

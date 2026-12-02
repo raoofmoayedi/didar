@@ -145,6 +145,17 @@ def _validate_pair(variant, product, *, cluster=True):
     )
     if product.is_demo != source_is_demo:
         raise ValidationError("دادهٔ نمایشی و واقعی را نمی‌توان به یکدیگر مرتبط کرد.")
+    from catalog.source_scope import compatible_source_member, is_source_scoped
+
+    if is_source_scoped(product) or (isinstance(variant, BaseProduct) and is_source_scoped(variant)):
+        if not isinstance(variant, SourceVariant) or not compatible_source_member(product, variant):
+            raise ValidationError("A source-scoped product cannot be merged across selected options.")
+        if cluster and any(
+            not compatible_source_member(product, member)
+            for member in product.variants.filter(is_current=True).exclude(pk=variant.pk).select_related("category")
+        ):
+            raise ValidationError("Marketplace option membership conflicts.")
+        return
     if is_comparison_catalog(product):
         if variant.category_id != product.category_id:
             raise ValidationError("Categories differ.")

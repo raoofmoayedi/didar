@@ -106,6 +106,16 @@ _LABELS = {
         "حافظه داخلی",
         "storage capacity",
     ),
+    "edition": (
+        "نسخه کنسول",
+        "نسخه محصول",
+        "console edition",
+        "نوع درایو بازی",
+        "نوع درایو نوری",
+        "درایو نوری",
+        "optical drive",
+        "disc drive",
+    ),
 }
 _CATEGORY_TYPED = {
     "phone": {"registration", "activation", "sim_configuration", "sim_count", "network"},
@@ -120,8 +130,23 @@ _CATEGORY_TYPED = {
     "laptop": {"disk_type", "ssd_gb", "hdd_gb", "vram_gb", "gpu_memory_type"},
     "watch": {"case_material", "connectivity"},
     "audio": {"anc", "connection"},
-    "console": {"storage_gb"},
+    "console": {"storage_gb", "edition"},
 }
+
+
+def _console_editions(text):
+    """Read explicit edition/drive claims, not a guessed edition from a model."""
+    digital = r"فاقد درایو نوری|بدون درایو نوری|بدون دیسک درایو|without (?:an? )?(?:optical|disc) drive|no (?:optical|disc) drive|disc[ -]?less|digital(?: edition)?|دیجیتال"
+    disc = r"دارای درایو نوری|دارای دیسک درایو|with (?:an? )?(?:optical|disc) drive|disc edition|دیسک\s*خور|بلوری|blu[ -]?ray"
+    values = []
+    if re.search(rf"(?<!\w)(?:{digital})(?!\w)", text):
+        values.append("digital")
+    positive = re.sub(rf"(?<!\w)(?:{digital})(?!\w)", " ", text)
+    if re.search(rf"(?<!\w)(?:{disc})(?!\w)", positive):
+        values.append("disc")
+    return values
+
+
 _REGISTRATION = {
     "registered": "registered",
     "رجیستر شده": "registered",
@@ -502,6 +527,20 @@ def _property_values(category, field, text, raw, label):
         value = _status(text, _ACTIVATION)
     elif field in {"sim_configuration", "sim_count"}:
         return _sim(text)
+    elif field == "edition" and category == "console":
+        editions = _console_editions(text)
+        if not editions:
+            value = {
+                "disc": "disc",
+                "standard": "standard",
+                "standard edition": "standard",
+                "استاندارد": "standard",
+                "نسخه استاندارد": "standard",
+                "oled": "oled",
+                "lite": "lite",
+            }.get(text)
+            editions = [value] if value else []
+        return [(field, edition) for edition in editions]
     elif field == "region":
         value = _region(text)
     elif field == "disk_type":
@@ -632,6 +671,10 @@ def digital_text_claims(category, text, source):
     """Read explicit selected-SKU title phrases, withholding option ranges."""
     raw = _plain(text)
     claims = []
+    if category == "console":
+        claims.extend(
+            _claim("edition", edition, text, source) for edition in _console_editions(raw)
+        )
     # Model/title values describe one generation. Unlike a support-table list,
     # multiple generations in a title can denote different selected options.
     if category in {"phone", "tablet"}:

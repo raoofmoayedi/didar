@@ -13,6 +13,7 @@ from catalog.profiles import (
 )
 from ingestion.identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
+    property_claims,
     source_identity_attributes,
     title_claims,
 )
@@ -93,8 +94,9 @@ def _legacy_color_scope(variant, item, record):
 
 
 def _saved_title_fact(variant, item, record, field, value):
-    """Recover an omitted proof only from a matching, explicitly selected title."""
-    if field not in {"case_mm", "screen_inches", "edition"} or not isinstance(record, dict):
+    """Recover omitted evidence from the exact selected item, not another SKU."""
+    category = variant.category.slug
+    if field not in EXACT_FIELDS[category] or not isinstance(record, dict):
         return False
     entity = item.get("_selected_entity") or {}
     title = item.get("title", record.get("title"))
@@ -107,20 +109,60 @@ def _saved_title_fact(variant, item, record, field, value):
         or normalize_text(title) != normalize_text(variant.title)
     ):
         return False
-    claims = title_claims(variant.category.slug, title, "selected.saved_title")
+    claims = title_claims(category, title, "selected.saved_title")
+    claims.extend(
+        property_claims(
+            item.get("_selected_properties"), "selected.saved_properties", category=category
+        )
+    )
     retailer = record.get("_retailer_evidence") or {}
     proof = (retailer.get("field_evidence") or {}).get(field) or {}
-    if proof.get("status") == "observed" and proof.get("observations"):
-        claims.append({"field": field, "value": proof.get("value")})
-    if proof.get("status") in {"conflict", "ambiguous"}:
+    # Page-wide technical facts are usable only when this exact product is
+    # established as a singleton or the parser verified color-only options.
+    variants = record.get("variants", [record])
+    if not isinstance(variants, list):
         return False
+    option_specific = {
+        "gtin",
+        "part_number",
+        "registration",
+        "activation",
+        "package",
+        "package_signature",
+        "pack_count",
+        "colorway",
+        "size",
+        "size_range",
+        "measurements",
+    }
+    parent_scope = len(variants) == 1 or (
+        record.get("_variants_complete") is True
+        and retailer.get("shared_color_entity") is True
+        and entity.get("scope") == "product_color_options"
+        and field not in option_specific
+    )
+    if parent_scope:
+        if proof.get("status") in {"conflict", "ambiguous"}:
+            return False
+        if proof.get("status") == "observed" and any(
+            isinstance(observation, dict)
+            and observation.get("source")
+            and observation.get("raw") is not None
+            for observation in proof.get("observations", [])
+        ):
+            claims.append({"field": field, "value": proof.get("value")})
+        claims.extend(
+            property_claims(
+                retailer.get("properties"), "retailer.saved_properties", category=category
+            )
+        )
     observed = []
     for claim in claims:
         if claim.get("field") != field:
             continue
         try:
             normalized = normalize_attributes(
-                variant.category.slug,
+                category,
                 {field: claim.get("value"), "identity_contract": EXACT_CONTRACT},
             ).get(field)
         except (TypeError, ValueError):
@@ -245,6 +287,27 @@ def evidence_snapshot_for_variant(variant):
     # that hash alone would present proof for a different current identity.
     if actual_identity != variant.identity_hash:
         return unavailable
+    # The repair command preloads one latest, observation-linked snapshot per
+    # offer. If the newest evidence is not for this revision, use the original
+    # full-history validation rather than selecting an older record by guess.
+    prefetched = getattr(variant, "_repair_offers", None)
+    if prefetched is not None:
+        candidates = [
+            observation
+            for offer in prefetched
+            for observation in getattr(offer, "_repair_latest_evidence", ())
+        ]
+        if not candidates:
+            return {**unavailable, "status": "missing"}
+        newest = max(candidates, key=lambda row: (row.observed_at, row.pk))
+        if item := _snapshot_item(newest.snapshot, variant):
+            return {
+                "snapshot": newest.snapshot,
+                "observation": newest,
+                "item": item,
+                "status": "linked",
+                "skipped_count": 0,
+            }
     observations = (
         PriceObservation.objects.filter(offer__variant_id=variant.pk, snapshot__isnull=False)
         .select_related("snapshot")

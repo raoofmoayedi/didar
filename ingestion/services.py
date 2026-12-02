@@ -31,6 +31,7 @@ from catalog.profiles import (
     normalize_text,
 )
 from catalog.services.visibility import category_price_floors
+from catalog.source_scope import SOURCE_SCOPE, is_source_scoped
 
 from .crawl_window import CrawlWindowClosed, crawl_window_open
 from .crawlers import CrawlerRegistry
@@ -47,6 +48,7 @@ from .leases import CrawlLeaseLost, assert_crawl_lease
 from .macbook_evidence import materialize_macbook_identity
 from .money import RecordError, parse_money, price_terms
 from .product_images import cache_source_images
+from .source_scope import source_scope_for_record
 from .watch_evidence import WATCH_EVIDENCE_ADAPTERS, materialize_watch_identity
 
 logger = logging.getLogger(__name__)
@@ -491,7 +493,18 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
             },
         )
         result = []
+        selected_items = {
+            str(item.get("external_id", "default")).strip(): item
+            for item in raw.get("variants", [raw])
+        }
         for variant_data, offer_data in prepared:
+            variant_data["attributes"].pop(SOURCE_SCOPE, None)
+            certificate = source_scope_for_record(
+                page, variant_data, offer_data, raw,
+                selected_items.get(variant_data["external_id"]),
+            )
+            if certificate:
+                variant_data["attributes"][SOURCE_SCOPE] = certificate
             revisions = SourceVariant.objects.select_for_update().filter(
                 page=page, external_id=variant_data["external_id"]
             )
@@ -503,8 +516,16 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
             new_watch_proof = watch_replay and snapshot_identity_evidence(
                 raw, variant_data["external_id"]
             ) != snapshot_identity_evidence(replay.raw_data, variant_data["external_id"])
+            scope_changed = bool(
+                current and current.product_id and is_source_scoped(current.product)
+                and current.product.attributes.get(SOURCE_SCOPE) != certificate
+            )
+            if scope_changed and observed_at <= (
+                existing_offer.last_seen_at if existing_offer else current.page.last_seen_at
+            ):
+                raise RecordError("A marketplace option change requires a newer observation")
             if current and (
-                current.identity_hash != variant_data["identity_hash"] or new_watch_proof
+                current.identity_hash != variant_data["identity_hash"] or new_watch_proof or scope_changed
             ):
                 if replay is not None:
                     variant_data["attributes"]["replayed_from_variant"] = current.pk
