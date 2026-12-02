@@ -9,8 +9,8 @@ from statistics import median
 
 from django.conf import settings
 from django.core.cache.backends.locmem import LocMemCache
-from django.db.models import Case, CharField, Count, F, Max, Min, Q, Value, When
-from django.db.models.functions import Cast, Concat
+from django.db.models import Case, CharField, Count, F, Max, Min, Q, Value, When, Window
+from django.db.models.functions import Cast, Concat, RowNumber
 from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color, normalize_color
@@ -210,6 +210,43 @@ def eligible_offers(product, *, color="", condition="new", registration=None):
     return offers.order_by("price_toman", "pk")
 
 
+def eligible_observed_quotes(product, quotes, *, color="", condition="new", registration=None):
+    """Select comparable offers from an already validated observation cohort.
+
+    Provisional, stale, unavailable and noncash quotes never enter a comparison.
+    The caller must pass quotes from observed_price_quotes for this product.
+    """
+    filters = _filters(product, color, condition, registration)
+    return [
+        offer
+        for offer in quotes
+        if offer.match_confirmed
+        and offer.observed_product_id == product.pk
+        and offer.is_fresh
+        and offer.availability == "in_stock"
+        and offer.price_kind == "cash"
+        and offer.price_toman > 0
+        and offer.condition == filters["condition"]
+        and (not filters["registration"] or offer.registration == filters["registration"])
+        and (not normalize_text(color) or color_matches(offer.color, color))
+    ]
+
+
+def summarize_offer_rows(offers):
+    """Use one materialized, sorted price cohort instead of repeated SQL aggregates."""
+    offers = sorted(offers, key=lambda offer: (offer.price_toman, offer.pk))
+    first = offers[0] if offers else None
+    return {
+        "min_price": first.price_toman if first else None,
+        "max_price": offers[-1].price_toman if first else None,
+        "store_count": len({(offer.seller_id, offer.display_seller) for offer in offers}),
+        "site_count": len({offer.seller_id for offer in offers}),
+        "offer_count": len(offers),
+        "offer_id": first.pk if first else None,
+        "offers": offers,
+    }
+
+
 def price_summaries(
     products,
     *,
@@ -263,14 +300,15 @@ def price_summaries(
 
 def price_summary(product, **kwargs):
     offers = eligible_offers(product, **kwargs)
-    values = offers.aggregate(min_price=Min("price_toman"), max_price=Max("price_toman"))
+    values = offers.aggregate(
+        min_price=Min("price_toman"),
+        max_price=Max("price_toman"),
+        store_count=Count(merchant_key(), distinct=True),
+        site_count=Count("seller_id", distinct=True),
+        offer_count=Count("pk"),
+    )
     return {
         **values,
-        **offers.aggregate(
-            store_count=Count(merchant_key(), distinct=True),
-            site_count=Count("seller_id", distinct=True),
-        ),
-        "offer_count": offers.count(),
         "offer_id": offers.values_list("pk", flat=True).first(),
         "offers": offers,
     }
@@ -329,14 +367,15 @@ def price_history(product, *, color="", condition="new", registration=None):
         price_toman__gt=0,
         availability="in_stock",
         observed_at__lte=timezone.now() + timedelta(minutes=5),
-    ).order_by("observed_at", "pk")
+    ).order_by()
     if product.attributes.get("identity_contract") == "exact-v2":
         observations = observations.filter(
             offer__variant_id__in=_exact_member_ids({product.pk: product}, current_only=False)
         )
     days = {}
-    for observation in observations:
-        conditions = observation.conditions
+    for observed_at, price, conditions in observations.values_list(
+        "observed_at", "price_toman", "conditions"
+    ).iterator():
         if conditions.get("price_kind") != "cash":
             continue
         if color and not color_matches(conditions.get("color"), color):
@@ -353,8 +392,8 @@ def price_history(product, *, color="", condition="new", registration=None):
             if field != "color"
         ):
             continue
-        day = timezone.localtime(observation.observed_at).date().isoformat()
-        days[day] = min(days.get(day, observation.price_toman), observation.price_toman)
+        day = timezone.localtime(observed_at).date().isoformat()
+        days[day] = min(days.get(day, price), price)
     return [{"day": day, "price": price} for day, price in sorted(days.items())]
 
 
@@ -390,15 +429,11 @@ def _cohort(offer):
     )
 
 
-def price_anomalies(product, *, color="", condition="new", registration=None):
-    offers = list(
-        eligible_offers(
-            product,
-            color=color,
-            condition=condition,
-            registration=registration,
+def price_anomalies(product, *, color="", condition="new", registration=None, offers=None):
+    if offers is None:
+        offers = list(
+            eligible_offers(product, color=color, condition=condition, registration=registration)
         )
-    )
     result = []
     cohorts = {}
     for offer in offers:
@@ -422,12 +457,23 @@ def price_anomalies(product, *, color="", condition="new", registration=None):
                 )
     # Fetch history once; only genuine in-stock observations enter temporal checks.
     recent = {}
-    for observation in PriceObservation.objects.filter(
-        offer_id__in=[offer.pk for offer in offers],
-        availability="in_stock",
-        price_toman__gt=0,
-        observed_at__lte=timezone.now() + timedelta(minutes=5),
-    ).order_by("offer_id", "-observed_at", "-pk"):
+    for observation in (
+        PriceObservation.objects.filter(
+            offer_id__in=[offer.pk for offer in offers],
+            availability="in_stock",
+            price_toman__gt=0,
+            observed_at__lte=timezone.now() + timedelta(minutes=5),
+        )
+        .annotate(
+            recency=Window(
+                expression=RowNumber(),
+                partition_by=[F("offer_id")],
+                order_by=[F("observed_at").desc(), F("pk").desc()],
+            )
+        )
+        .filter(recency__lte=2)
+        .order_by("offer_id", "-observed_at", "-pk")
+    ):
         records = recent.setdefault(observation.offer_id, [])
         if len(records) < 2:
             records.append(observation)

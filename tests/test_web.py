@@ -901,10 +901,10 @@ def test_home_limits_price_verification_to_featured_candidates(client, market, m
     checked = []
     decorated = []
 
-    def track_prices(products):
+    def track_prices(products, **kwargs):
         products = list(products)
         checked.extend(p.pk for p in products)
-        return attach_prices(products)
+        return attach_prices(products, **kwargs)
 
     def track_display(products):
         products = list(products)
@@ -915,10 +915,18 @@ def test_home_limits_price_verification_to_featured_candidates(client, market, m
     monkeypatch.setattr(views, "decorate", track_display)
     response = client.get(reverse("home"))
     assert response.status_code == 200
-    assert len(checked) == 4
+    assert checked == [popular.pk]
     assert decorated == [popular.pk]
     assert [p.pk for p in response.context["products"]] == [popular.pk]
     assert response.context["products"][0].display_price == 25_000_000
+
+
+def test_home_checks_remaining_candidates_when_most_popular_has_no_price(client, market):
+    popular = sibling(market, model="unpriced-popular", price=None)
+    InteractionEvent.objects.create(product=popular, kind="view", session_hash="featured")
+    response = client.get(reverse("home"))
+    assert response.status_code == 200
+    assert [p.pk for p in response.context["products"]] == [market["product"].pk]
 
 
 def test_text_technical_filters_normalize_case_and_whitespace(client, market):

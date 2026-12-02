@@ -23,7 +23,13 @@ from catalog.services.observed_pricing import (
     observed_price_summary,
     public_observed_offers,
 )
-from catalog.services.pricing import catalog_price_summaries, price_summary
+from catalog.services.pricing import (
+    catalog_price_summaries,
+    eligible_observed_quotes,
+    eligible_offers,
+    price_summary,
+    summarize_offer_rows,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -120,6 +126,59 @@ def test_direct_current_quote_preserves_verified_price_policy(observed_market):
     assert item.match_confirmed and not item.is_provisional
     assert item.is_fresh and not item.is_stale and item.comparison_eligible
     assert price_summary(observed_market["product"])["min_price"] == item.price_toman
+
+
+def test_validated_observation_cohort_matches_database_comparison_filters(observed_market):
+    product = observed_market["product"]
+    now = observed_market["now"]
+    replacement(observed_market)  # A prior assignment is visible but never comparable.
+    for index, changes in enumerate(
+        (
+            {"registration": "registered", "color": "black"},
+            {"registration": "unknown", "color": "مشکی"},
+            {"registration": "unregistered", "color": "white"},
+            {"condition": "used", "color": "black"},
+            {"availability": "out_of_stock"},
+            {"last_seen_at": now - timedelta(days=5)},
+            {"price_kind": "installment"},
+        )
+    ):
+        variant = SourceVariant.objects.create(
+            page=observed_market["page"],
+            external_id=f"cohort-{index}",
+            category=product.category,
+            title=product.title,
+            brand=product.brand,
+            model=product.model,
+            attributes=product.attributes,
+            identity_hash=f"cohort-{index}",
+            product=product,
+        )
+        Offer.objects.create(
+            variant=variant,
+            seller=observed_market["store"],
+            price_toman=1000 + index,
+            **{"last_seen_at": now, "registration": "registered", **changes},
+        )
+    observed = quotes(observed_market)
+    assert any(offer.is_provisional for offer in observed)
+    for filters in (
+        {},
+        {"registration": "any"},
+        {"registration": "unknown"},
+        {"registration": "unregistered"},
+        {"condition": "used"},
+        {"color": "مشکی"},
+        {"color": "white", "registration": "any"},
+    ):
+        expected = list(eligible_offers(product, **filters))
+        actual = eligible_observed_quotes(product, observed, **filters)
+        assert [offer.pk for offer in actual] == [offer.pk for offer in expected]
+        summary = summarize_offer_rows(actual)
+        reference = price_summary(product, **filters)
+        assert {key: value for key, value in summary.items() if key != "offers"} == {
+            key: value for key, value in reference.items() if key != "offers"
+        }
 
 
 def test_reusing_live_quotes_preserves_comparison_summary_filters(observed_market):

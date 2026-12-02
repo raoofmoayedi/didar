@@ -96,7 +96,7 @@ def attach_product_color_display(product, quotes, *, requested_color="", priced_
     return product
 
 
-def product_color_options(product, colors, filters, explicit_filters):
+def product_color_options(product, colors, filters, explicit_filters, *, offers=None):
     """Visible color choices have prices calculated from the same offer cohort."""
     from catalog.colors import normalize_color
     from catalog.services.pricing import eligible_offers
@@ -110,7 +110,7 @@ def product_color_options(product, colors, filters, explicit_filters):
     conditions = {key: filters[key] for key in ("condition", "registration") if filters.get(key)}
     prices = {}
     all_prices = []
-    for offer in eligible_offers(product, **conditions):
+    for offer in eligible_offers(product, **conditions) if offers is None else offers:
         all_prices.append(offer.price_toman)
         key = normalize_color(offer.color)
         if key:

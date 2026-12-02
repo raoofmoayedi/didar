@@ -16,7 +16,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST, require_safe
 
-from catalog.colors import normalize_color
+from catalog.colors import color_matches, normalize_color
 from catalog.models import (
     BaseProduct,
     Category,
@@ -57,13 +57,13 @@ from catalog.services.observed_pricing import (
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import (
     catalog_price_summaries,
-    eligible_offers,
+    eligible_observed_quotes,
     exact_registration,
     offer_price_history,
     price_anomalies,
     price_history,
-    price_summary,
     requires_registration,
+    summarize_offer_rows,
 )
 from catalog.services.search import record_interaction, search_products
 from catalog.services.search_aliases import normalize_search_brand
@@ -125,10 +125,28 @@ def decorate(products):
         variant__page__source__store__is_active=True,
         seller__is_active=True,
     )
+    # Any confirmed observation with fresh non-unavailable stock (or an old
+    # observation, which is unknown stock) already disproves an all-stores
+    # unavailable claim. Only the remaining products need a second DB read,
+    # including unpriced offers that are not part of observed_quotes.
+    needs_stock_check = [
+        product.pk
+        for product in products
+        if not any(
+            offer.match_confirmed
+            and not (
+                oldest_observation <= offer.last_seen_at <= latest_observation
+                and offer.availability in {"out_of_stock", "discontinued"}
+            )
+            for offer in getattr(product, "observed_quotes", quotes.get(product.pk, []))
+        )
+    ]
     # Only the stock flag and observation time are needed for this secondary
     # read. Do not load all the variants, pages and source configurations again.
-    for product_id, stock, last_seen_at in current_offers.order_by().values_list(
-        "variant__product_id", "availability", "last_seen_at"
+    for product_id, stock, last_seen_at in (
+        current_offers.filter(variant__product_id__in=needs_stock_check)
+        .order_by()
+        .values_list("variant__product_id", "availability", "last_seen_at")
     ):
         # Old or future-dated observations cannot establish current stock.
         # Keep them unknown so one fresh unavailable seller cannot turn the
@@ -241,17 +259,34 @@ def home(request):
         ids = shortlist.setdefault(category_id, [])
         if len(ids) < 4:
             ids.append(pk)
-    results = attach_browse_prices(
+    candidates = list(
         active_products.filter(pk__in=[pk for ids in shortlist.values() for pk in ids])
         .select_related("category", "family")
         .order_by("pk")
     )
-    featured = {}
-    for product in sorted(
-        results,
-        key=lambda p: (p.is_demo, p.display_price is None, -popularity.get(p.pk, 0), p.pk),
-    ):
-        featured.setdefault(product.category_id, product)
+    ranked = {}
+    for product in sorted(candidates, key=lambda p: (p.is_demo, -popularity.get(p.pk, 0), p.pk)):
+        group = ranked.setdefault(product.category_id, [])
+        # Real products take priority over demo products even without a price.
+        if not group or group[0].is_demo == product.is_demo:
+            group.append(product)
+    now = timezone.now()
+    attach_browse_prices([group[0] for group in ranked.values()], now=now)
+    # A priced top-priority card is already the winner. Only check the other
+    # brief-listed candidates for categories whose top card has no price.
+    fallbacks = [
+        candidate
+        for group in ranked.values()
+        if group[0].display_price is None
+        for candidate in group[1:]
+    ]
+    attach_browse_prices(fallbacks, now=now)
+    featured = {
+        category_id: group[0]
+        if group[0].display_price is not None
+        else next((p for p in group[1:] if p.display_price is not None), group[0])
+        for category_id, group in ranked.items()
+    }
     products = [featured[category.pk] for category in categories if category.pk in featured]
     # Colors, images, source links and empty-stock labels are only rendered for
     # the final featured cards, not for every candidate in the shortlist.
@@ -541,32 +576,33 @@ def product_detail(request, pk):
     valid = form.is_valid()
     filters = form.cleaned_data if valid else {}
     filters = {**filters, "registration": filters.get("registration") or None}
-    summary = (
-        price_summary(product, **filters)
-        if valid
-        else {
-            "min_price": None,
-            "max_price": None,
-            "store_count": 0,
-            "offer_count": 0,
-            "offers": Offer.objects.none(),
-        }
+    # One validated observation cohort supplies prices, store counts, color
+    # options and quality warnings. Keep implicit comparison defaults separate
+    # from the broader observed listing, and apply color to the same records.
+    quote_filters = {
+        key: filters[key] for key in filters if key != "color" and request.GET.get(key)
+    }
+    all_quotes = (
+        observed_price_quotes([product], **quote_filters).get(product.pk, []) if valid else []
+    )
+    selected_color = filters.get("color", "")
+    quotes = [
+        offer
+        for offer in all_quotes
+        if not selected_color or color_matches(offer.color, selected_color)
+    ]
+    eligible_all_colors = (
+        eligible_observed_quotes(product, all_quotes, **{**filters, "color": ""}) if valid else []
+    )
+    summary = summarize_offer_rows(
+        offer
+        for offer in eligible_all_colors
+        if not selected_color or color_matches(offer.color, selected_color)
     )
     offers = summary["offers"]
     display_summary = summary
     registration_required = requires_registration(product)
     registration_unconfirmed = False
-    if (
-        valid
-        and summary["min_price"] is None
-        and registration_required
-        and not exact_registration(product)
-        and not filters.get("registration")
-    ):
-        alternative = price_summary(product, **{**filters, "registration": "any"})
-        if alternative["min_price"] is not None:
-            display_summary = alternative
-            registration_unconfirmed = True
     other_registration_offers = []
     other_registration_stores = []
     if (
@@ -575,19 +611,21 @@ def product_detail(request, pk):
         and not exact_registration(product)
         and not filters.get("registration")
     ):
-        other_registration_offers = eligible_offers(
-            product, **{**filters, "registration": "any"}
-        ).exclude(registration="registered")
-        other_registration_stores = (
-            other_registration_offers.order_by("seller__name").values("seller__name").distinct()
-        )
-    if hasattr(offers, "select_related"):
-        offers = offers.select_related("seller", "variant__page__source")
-    headline_offer = display_summary["offers"].first() if valid else None
-    # Only explicit filters constrain source quotes; implicit comparison
-    # defaults must not hide an unknown condition or registration.
-    quote_filters = {key: filters[key] for key in filters if request.GET.get(key)}
-    quotes = observed_price_quotes([product], **quote_filters).get(product.pk, []) if valid else []
+        other_registration_offers = [
+            offer
+            for offer in eligible_observed_quotes(
+                product, quotes, **{**filters, "registration": "any"}
+            )
+            if offer.registration != "registered"
+        ]
+        other_registration_stores = [
+            {"seller__name": name}
+            for name in sorted({offer.seller.name for offer in other_registration_offers})
+        ]
+        if summary["min_price"] is None and other_registration_offers:
+            display_summary = summarize_offer_rows(other_registration_offers)
+            registration_unconfirmed = True
+    headline_offer = display_summary["offers"][0] if display_summary["offers"] else None
     observed_summary = observed_price_summary(quotes)
     observed_headline = observed_summary.get("preferred_offer") if headline_offer is None else None
     shown_ids = {offer.pk for offer in offers} | {offer.pk for offer in other_registration_offers}
@@ -595,10 +633,10 @@ def product_detail(request, pk):
     visible_offers = [*offers, *other_registration_offers, *observed_offers]
     visible_sellers = {(offer.seller_id, offer.display_seller) for offer in visible_offers}
     headline_offer = headline_offer or observed_headline
+    qualify_offer_images(quotes)
     attach_product_color_display(
         product, quotes, requested_color=filters.get("color", ""), priced_offer=headline_offer
     )
-    qualify_offer_images([*offers, *other_registration_offers, *quotes])
     history = price_history(product, **filters) if valid else []
     if valid:
         record_interaction(request, product, "view")
@@ -628,7 +666,11 @@ def product_detail(request, pk):
             for color in colors
             if color == normalize_color(product.attributes.get("colorway"))
         ]
-    color_options = product_color_options(product, colors, filters, request.GET) if valid else []
+    color_options = (
+        product_color_options(product, colors, filters, request.GET, offers=eligible_all_colors)
+        if valid
+        else []
+    )
     siblings = BaseProduct.objects.filter(
         live_products(), is_active=True, category=product.category
     ).exclude(pk=product.pk)
@@ -660,7 +702,7 @@ def product_detail(request, pk):
             "color_options": color_options,
             "history": history,
             "chart": history_chart(history),
-            "anomalies": price_anomalies(product, **filters) if valid else [],
+            "anomalies": price_anomalies(product, **filters, offers=offers) if valid else [],
             "related": decorate(list(siblings[:4])),
             "family_variants": family_variants(
                 product, filters=filters, explicit_filters=request.GET, valid=valid
@@ -1209,9 +1251,9 @@ def api_product(request, pk):
         )
     filters = form.cleaned_data
     filters["registration"] = filters.get("registration") or None
-    summary = price_summary(product, **filters)
     quote_filters = {key: filters[key] for key in filters if request.GET.get(key)}
     quotes = observed_price_quotes([product], **quote_filters).get(product.pk, [])
+    summary = summarize_offer_rows(eligible_observed_quotes(product, quotes, **filters))
     attach_price_display(product, quotes, summary=summary)
     attach_product_color_display(
         product,
@@ -1240,7 +1282,7 @@ def api_product(request, pk):
             "last_seen_at": offer.last_seen_at.isoformat(),
             "is_demo": offer.seller.is_demo or product.is_demo,
         }
-        for offer in summary["offers"].select_related("seller")
+        for offer in summary["offers"]
     ]
     return JsonResponse(data, json_dumps_params={"ensure_ascii": False})
 
