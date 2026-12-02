@@ -84,7 +84,14 @@ _LABELS = {
         "نوع پردازنده گرافیکی",
         "gpu memory type",
     ),
-    "case_material": ("جنس بدنه", "جنس قاب", "جنس فریم", "case material"),
+    "case_material": (
+        "جنس بدنه",
+        "جنس قاب",
+        "جنس فریم",
+        "ساختار بدنه",
+        "توضیحات جنس بدنه",
+        "case material",
+    ),
     "anc": (
         "نویز کنسلینگ فعال یا anc",
         "حذف نویز فعال",
@@ -319,17 +326,45 @@ def _material(text):
         "آلومینیوم": "aluminum",
         "aluminium": "aluminum",
         "آلومینیومی": "aluminum",
+        "آلومینیوم (aluminium)": "aluminum",
+        "آلومینیوم (aluminum)": "aluminum",
         "فولاد ضدزنگ": "stainless steel",
         "استیل ضد زنگ": "stainless steel",
+        "استیل ضدزنگ": "stainless steel",
         "فولاد ضد زنگ": "stainless steel",
         "تیتانیوم": "titanium",
         "تیتانیوم گرید 5": "titanium grade 5",
         "پلاستیک": "plastic",
+        "پلاستیکی": "plastic",
+        "سرامیک": "ceramic",
+        "سرامیکی": "ceramic",
+        "تیتانیومی": "titanium",
         "آلیاژ روی": "zinc alloy",
         "فلز": "metal",
     }
     value = aliases.get(text, text)
     return value if value in set(aliases.values()) else None
+
+
+def _watch_material(text):
+    direct = _material(text)
+    if direct is not None:
+        return direct
+    # A body/frame observation may be followed by a strap or glass description.
+    # All body/frame observations must agree; never pick one of several materials.
+    if re.search(r"(?:\sیا\s|\sor\s|ورژن|نسخه|بسته به|optional)", text):
+        return None
+    values = set()
+    for part in re.split(r"[,،;/|]|\s+و\s+", text):
+        match = re.fullmatch(
+            r"(?:جنس\s+)?(?:بدنه|قاب|فریم)\s*(?:از جنس\s+|:\s*)?(.+)", part.strip()
+        )
+        if match:
+            value = _material(match[1])
+            if not value:
+                return None
+            values.add(value)
+    return next(iter(values)) if len(values) == 1 else None
 
 
 def network_standard(text):
@@ -400,11 +435,50 @@ def _audio_connection(text, label):
 
 def _connectivity(category, text, label):
     if text in {"wifi", "wi-fi", "wi fi", "wifi only", "وای فای", "وایفای"}:
-        return "wifi"
+        if (
+            category != "watch"
+            or label in {"connectivity", "connectivity type", "نوع اتصال شبکه"}
+            or text == "wifi only"
+        ):
+            return "wifi"
+        return None
     if text in {"gps", "جی پی اس"} and category == "watch":
-        return "gps"
-    if category == "watch" and text in {"bluetooth only", "فقط بلوتوث", "non-cellular", "non cellular", "فاقد اتصال سلولار", "بدون اتصال سلولار"}:
+        return "gps" if label in {"connectivity", "connectivity type", "نوع اتصال شبکه"} else None
+    if category == "watch" and text in {
+        "bluetooth only",
+        "فقط بلوتوث",
+        "non-cellular",
+        "non cellular",
+        "فاقد اتصال سلولار",
+        "بدون اتصال سلولار",
+    }:
         return "non_cellular"
+    if category == "watch":
+        # Only a cellular-network field can prove a negative. The absence of
+        # LTE from a Bluetooth/Wi-Fi capability list is not evidence of no LTE.
+        if label in _LABELS["network"] and text in {
+            "ندارد",
+            "no",
+            "none",
+            "فاقد ارتباطات سلولار",
+            "فاقد اتصال سلولار",
+            "بدون ارتباطات سلولار",
+        }:
+            return "non_cellular"
+        if label in {
+            *_LABELS["network"],
+            "اتصالات",
+            "نوع اتصال شبکه",
+            "connectivity",
+            "connectivity type",
+        }:
+            if not re.search(
+                r"(?:بدون|فاقد|عدم|ندارد|\bno\b|\bwithout\b|\bnot\b|\boptional\b|(?:^|\s)(?:یا|or)(?:\s|$)|مدل های دیگر)",
+                text,
+            ) and re.search(
+                r"(?<![a-z0-9])(?:esim|cellular|lte|[2345]g|gsm|hspa)(?![a-z0-9])|سلولار", text
+            ):
+                return "cellular"
     if text in {"cellular", "سلولار", "esim", "esim (مدل سلولار)"} or network_standard(text):
         return "cellular"
     if label in _LABELS["connectivity"][:4]:
@@ -447,7 +521,7 @@ def _property_values(category, field, text, raw, label):
             "پردازنده گرافیکی مجزا": "dedicated",
         }.get(text)
     elif field == "case_material":
-        value = _material(text)
+        value = _watch_material(text) if category == "watch" else _material(text)
     elif field == "anc":
         if isinstance(raw, bool):
             value = raw
@@ -520,7 +594,7 @@ def digital_property_claims(category, properties, source):
         field = next((key for key in sorted(fields) if label in {key, *_LABELS.get(key, ())}), None)
         if category == "laptop" and label == "هارد":
             field = "storage_gb"
-        if category == "watch" and label in _LABELS["network"]:
+        if category == "watch" and label in {*_LABELS["network"], "اتصالات"}:
             field = "connectivity"
         suffix = re.fullmatch(r"(.+?)\s*\(([^()]+)\)", label)
         if not field and suffix:

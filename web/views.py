@@ -223,16 +223,28 @@ def product_image(request, key, extension):
 @require_GET
 @public_browse_cache
 def home(request):
-    categories = list(
-        Category.objects.filter(catalog_categories())
-        .annotate(
-            product_count=Count(
-                "products", filter=Q(products__is_active=True) & live_data("products__")
-            )
-        )
-        .order_by("order", "pk")
-    )
+    categories = list(Category.objects.filter(catalog_categories()).order_by("order", "pk"))
     active_products = BaseProduct.objects.filter(live_products(), is_active=True)
+    canonical_counts = dict(
+        active_products.order_by()
+        .values("category_id")
+        .annotate(total=Count("pk"))
+        .values_list("category_id", "total")
+    )
+    # Digital browsing shows one card per active BaseProduct and one per
+    # independently visible, unlinked source offer. Counting only base products
+    # would advertise an empty category even when it contains thousands of cards.
+    unlinked_counts = dict(
+        public_observed_offers(unlinked_only=True)
+        .exclude(variant__category__slug="clothing")
+        .order_by()
+        .values("variant__category_id")
+        .annotate(total=Count("pk"))
+        .values_list("variant__category_id", "total")
+    )
+    for category in categories:
+        category.product_count = canonical_counts.get(category.pk, 0)
+        category.display_count = category.product_count + unlinked_counts.get(category.pk, 0)
     popularity = dict(
         InteractionEvent.objects.filter(day__gte=timezone.localdate() - timedelta(days=30))
         .values_list("product_id")
@@ -298,7 +310,7 @@ def home(request):
         {
             "products": products,
             "categories": categories,
-            "product_count": active_products.count(),
+            "product_count": sum(canonical_counts.values()),
             "store_count": Store.objects.filter(live_data(), is_active=True).count(),
         },
     )

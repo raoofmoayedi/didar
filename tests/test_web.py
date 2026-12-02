@@ -939,9 +939,12 @@ def test_text_technical_filters_normalize_case_and_whitespace(client, market):
     assert [item["id"] for item in response.json()["results"]] == [console.pk]
 
 
-def test_home_preserves_configured_order_across_all_categories(client, market):
+def test_home_preserves_configured_order_across_all_categories(client, market, settings):
     from catalog.profiles import PROFILES
 
+    # This fixture creates price-less demonstration products; test ordering
+    # independently of the production watch price floor.
+    settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 0
     expected = list(PROFILES)
     for index, slug in enumerate(expected):
         category, _ = Category.objects.update_or_create(

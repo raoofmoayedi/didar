@@ -279,6 +279,12 @@ def strict_identity(category, brand, model, attrs):
             _laptop_storage(normalized, missing, errors)
         elif category == "audio" and normalized.get("anc") not in {None, True, False}:
             errors.append("invalid_anc")
+        elif category == "watch":
+            size = normalized.get("case_mm")
+            if size is not None and not 20 <= float(size) <= 65:
+                errors.append("invalid_case_size")
+            if normalized.get("case_material") in {"metal", "فلز", "فلزی"}:
+                errors.append("ambiguous_case_material")
         elif category == "clothing":
             _clothing_options(normalized, missing, errors)
     missing = tuple(dict.fromkeys(missing))

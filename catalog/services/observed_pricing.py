@@ -29,6 +29,7 @@ from catalog.services.visibility import (
     compatible_authenticity,
     live_data,
     live_products,
+    public_offer_price_scope,
 )
 
 
@@ -56,6 +57,7 @@ def public_observed_offers(
         Offer.objects.filter(
             live_data("seller__", "variant__page__source__store__"),
             catalog_categories("variant__category__"),
+            public_offer_price_scope(),
             product_visible,
             variant__is_current=True,
             variant__page__source__enabled=True,

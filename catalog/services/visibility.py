@@ -1,7 +1,10 @@
 """Public catalog policy, independent of activity flags and DEBUG."""
 
+from datetime import timedelta
+
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
+from django.utils import timezone
 
 from catalog.profiles import REPLICA_PATTERN
 
@@ -19,8 +22,43 @@ def catalog_categories(prefix=""):
     return ~Q(**{f"{prefix}slug": "clothing"})
 
 
+def public_offer_price_scope(prefix=""):
+    """Keep inexpensive watches out of every public offer route, not just search."""
+    minimum = settings.CATALOG_WATCH_MIN_PRICE_TOMAN
+    if not minimum:
+        return Q()
+    return ~Q(**{f"{prefix}variant__category__slug": "watch"}) | Q(
+        **{f"{prefix}price_toman__gte": minimum}
+    )
+
+
 def live_products(prefix=""):
-    return live_data(prefix) & catalog_categories(f"{prefix}category__")
+    visible = live_data(prefix) & catalog_categories(f"{prefix}category__")
+    minimum = settings.CATALOG_WATCH_MIN_PRICE_TOMAN
+    if not minimum:
+        return visible
+    from catalog.models import Offer
+
+    # A merged watch is not an expensive product merely because we hid its
+    # cheapest merchant. Check its complete current public price cohort first.
+    prices = Offer.objects.filter(
+        live_data("seller__", "variant__page__source__store__"),
+        compatible_authenticity(),
+        variant__product_id=OuterRef(f"{prefix}pk"),
+        variant__is_current=True,
+        variant__page__source__enabled=True,
+        variant__page__source__store__is_active=True,
+        seller__is_active=True,
+        price_toman__gt=0,
+        last_seen_at__lte=timezone.now() + timedelta(minutes=5),
+    )
+    return visible & (
+        ~Q(**{f"{prefix}category__slug": "watch"})
+        | (
+            Q(Exists(prices.filter(price_toman__gte=minimum)))
+            & ~Q(Exists(prices.filter(price_toman__lt=minimum)))
+        )
+    )
 
 
 def live_offers(prefix=""):
@@ -31,6 +69,7 @@ def live_offers(prefix=""):
         )
         & live_products(f"{prefix}variant__product__")
         & catalog_categories(f"{prefix}variant__category__")
+        & public_offer_price_scope(prefix)
     )
 
 

@@ -108,7 +108,7 @@ PROPERTY_LABELS = {
     ),
     "connection": ("نوع اتصال", "connection type"),
     "connectivity": ("نوع اتصال", "نوع ارتباط", "connectivity type"),
-    "case_mm": ("اندازه قاب", "قطر قاب", "سایز ساعت", "case size", "case diameter"),
+    "case_mm": ("اندازه قاب", "قطر قاب", "سایز قاب", "سایز ساعت", "case size", "case diameter"),
     "edition": ("نسخه کنسول", "نسخه محصول", "console edition"),
     "lens": ("لنز همراه", "kit lens", "included lens"),
     "revision": ("نسخه سخت افزار", "بازبینی سخت افزار", "hardware revision"),

@@ -15,6 +15,7 @@ from catalog.models import (
     BaseProduct,
     Category,
     CrawlRun,
+    MatchLabel,
     Offer,
     PageSnapshot,
     PriceObservation,
@@ -43,6 +44,7 @@ from .leases import CrawlLeaseLost, assert_crawl_lease
 from .macbook_evidence import materialize_macbook_identity
 from .money import RecordError, parse_money, price_terms
 from .product_images import cache_source_images
+from .watch_evidence import WATCH_EVIDENCE_ADAPTERS, materialize_watch_identity
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +146,8 @@ def _prepare(source, record):
         brand = normalize_brand(_text(item.get("brand", record.get("brand")), "brand", 100))
         if public_identity:
             materialize_macbook_identity(raw, raw_items[index], category_slug)
+            if category_slug == "watch":
+                materialize_watch_identity(raw, raw_items[index], source)
         model = normalize_text(
             _text(raw_items[index].get("model", record.get("model")), "model", 150)
         )
@@ -289,14 +293,30 @@ def _observation_payload(offer_data):
 
 def _check_observation(current, existing_offer, variant_data, offer_data, observed_at, *, replay):
     if replay is not None:
+        watch_replay = replay.raw_data.get("category") == "watch"
+        invalid_watch = (
+            current is not None
+            and watch_replay
+            and (
+                current.category.slug != "watch"
+                or variant_data["category"].slug != "watch"
+                or current.status == "rejected"
+                or current.brand != variant_data["brand"]
+                or current.model != variant_data["model"]
+                or current.reviews.filter(status="deferred").exists()
+                or MatchLabel.objects.filter(variant=current, is_active=True).exists()
+            )
+        )
         if (
             not current
             or not existing_offer
             or existing_offer.last_seen_at != observed_at
             or current.human_verified
             or current.product_id
-            or current.brand != "apple"
-            or current.category.slug != "laptop"
+            or invalid_watch
+            or (
+                not watch_replay and (current.brand != "apple" or current.category.slug != "laptop")
+            )
             or current.page_id != replay.page_id
             or current.title != variant_data["title"]
             or current.image_url != variant_data["image_url"]
@@ -306,7 +326,11 @@ def _check_observation(current, existing_offer, variant_data, offer_data, observ
             != replay.pk
             or any(getattr(existing_offer, field) != value for field, value in offer_data.items())
         ):
-            raise RecordError("Stored MacBook evidence no longer describes the current offer")
+            raise RecordError(
+                "Stored evidence no longer describes the current offer"
+                if watch_replay
+                else "Stored MacBook evidence no longer describes the current offer"
+            )
         return
     if current is None:
         return
@@ -350,9 +374,12 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
     replay = None
     if replay_snapshot_id is not None:
         replay = PageSnapshot.objects.filter(pk=replay_snapshot_id, page__source=source).first()
+        watch_replay = (
+            record.get("category") == "watch" and source.adapter in WATCH_EVIDENCE_ADAPTERS
+        )
         if (
             not explicit_time
-            or source.adapter != "jsonld"
+            or (source.adapter != "jsonld" and not watch_replay)
             or not replay
             or replay.raw_data != record
         ):
@@ -395,6 +422,11 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
             external_id=page_data["external_id"],
             defaults={**page_data, "last_seen_at": observed_at},
         )
+        watch_replay = replay is not None and record.get("category") == "watch"
+        if watch_replay and set(
+            page.variants.filter(is_current=True).values_list("external_id", flat=True)
+        ) != {v["external_id"] for v, _ in prepared}:
+            raise RecordError("Watch replay must preserve the complete current SKU set")
         if observed_at >= page.last_seen_at:
             page.url = page_data["url"]
             page.title = page_data["title"]
@@ -419,7 +451,12 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
             _check_observation(
                 current, existing_offer, variant_data, offer_data, observed_at, replay=replay
             )
-            if current and current.identity_hash != variant_data["identity_hash"]:
+            new_watch_proof = watch_replay and snapshot_identity_evidence(
+                raw, variant_data["external_id"]
+            ) != snapshot_identity_evidence(replay.raw_data, variant_data["external_id"])
+            if current and (
+                current.identity_hash != variant_data["identity_hash"] or new_watch_proof
+            ):
                 if replay is not None:
                     variant_data["attributes"]["replayed_from_variant"] = current.pk
                 current.is_current = False
