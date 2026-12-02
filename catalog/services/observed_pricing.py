@@ -23,6 +23,7 @@ from catalog.profiles import (
     normalize_brand,
     normalize_text,
 )
+from catalog.registration import public_registration_filter
 from catalog.services.pricing import exact_registration, requires_registration
 from catalog.services.visibility import (
     catalog_categories,
@@ -263,7 +264,11 @@ def observed_price_quotes(
         for field, raw_value in (("condition", condition), ("registration", registration)):
             value = normalize_text(raw_value)
             if value and not (field == "registration" and value == "any"):
-                offers = offers.filter(**{field: value})
+                offers = (
+                    offers.filter(public_registration_filter(value))
+                    if field == "registration"
+                    else offers.filter(**{field: value})
+                )
         return offers.order_by("price_toman", "pk")
 
     queries = [filtered(confirmed_offers)]
@@ -414,7 +419,9 @@ def catalog_summaries_from_quotes(
         ]
         if registration and registration != "any":
             eligible = [
-                offer for offer in eligible if offer.registration == normalize_text(registration)
+                offer
+                for offer in eligible
+                if offer.public_registration == normalize_text(registration)
             ]
         unconfirmed = False
         if not registration and requires_registration(product) and not exact_registration(product):

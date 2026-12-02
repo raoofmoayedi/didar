@@ -17,6 +17,7 @@ from catalog.colors import color_matches, filter_color, normalize_color
 from catalog.comparison_identity import NON_IPHONE_PHONE_COMPARISON_CONTRACT, is_non_iphone_phone
 from catalog.models import Offer, PriceObservation, SourceVariant
 from catalog.profiles import normalize_text
+from catalog.registration import assumes_registration, public_registration_filter
 from catalog.services.visibility import compatible_authenticity, live_offers
 
 
@@ -27,7 +28,11 @@ def requires_registration(product, *, category_slug=None):
     ) == NON_IPHONE_PHONE_COMPARISON_CONTRACT and is_non_iphone_phone(
         category_slug, product.brand, product.model
     )
-    return (category_slug == "phone" and not optional_phone_registration) or (
+    return (
+        category_slug == "phone"
+        and not optional_phone_registration
+        and not assumes_registration(category_slug, product.brand, product.model)
+    ) or (
         category_slug == "tablet"
         and normalize_text(product.attributes.get("connectivity"))
         not in {"wifi", "wi-fi", "wi fi", "wifi only", "وای فای"}
@@ -206,7 +211,7 @@ def eligible_offers(product, *, color="", condition="new", registration=None):
     if color:
         offers = filter_color(offers, color)
     if filters["registration"]:
-        offers = offers.filter(registration=filters["registration"])
+        offers = offers.filter(public_registration_filter(filters["registration"]))
     return offers.order_by("price_toman", "pk")
 
 
@@ -227,7 +232,7 @@ def eligible_observed_quotes(product, quotes, *, color="", condition="new", regi
         and offer.price_kind == "cash"
         and offer.price_toman > 0
         and offer.condition == filters["condition"]
-        and (not filters["registration"] or offer.registration == filters["registration"])
+        and (not filters["registration"] or offer.public_registration == filters["registration"])
         and (not normalize_text(color) or color_matches(offer.color, color))
     ]
 
@@ -275,7 +280,7 @@ def price_summaries(
     if registration == "any":
         pass
     elif normalize_text(registration):
-        offers = offers.filter(registration=normalize_text(registration))
+        offers = offers.filter(public_registration_filter(normalize_text(registration)))
     else:
         required = [p.pk for p in products if requires_registration(p) and p.pk not in scoped]
         offers = offers.filter(~Q(variant__product_id__in=required) | Q(registration="registered"))

@@ -595,6 +595,31 @@ def test_public_catalog_hides_unpriced_products_and_internal_identifiers(client,
     )
 
 
+def test_non_apple_registration_default_preserves_recorded_evidence(client, market, settings):
+    settings.CATALOG_NON_APPLE_REGISTRY_DEFAULT = True
+    offer = market["offer"]
+    variant = offer.variant
+    variant.brand = "samsung"
+    variant.model = "galaxy a56"
+    variant.save(update_fields=["brand", "model"])
+    offer.registration = "unknown"
+    offer.save(update_fields=["registration"])
+    assert offer.public_registration == "registered" and offer.registration_assumed
+    response = client.get(reverse("offer", args=[offer.pk]))
+    assert "رجیسترشده (پیش‌فرض)" in response.content.decode()
+    from catalog.registration import public_registration_filter
+
+    assert Offer.objects.filter(public_registration_filter("registered"), pk=offer.pk).exists()
+    offer.refresh_from_db()
+    assert offer.registration == "unknown"
+    variant.brand = "apple"
+    variant.model = "iphone 17"
+    variant.save(update_fields=["brand", "model"])
+    offer.refresh_from_db()
+    assert offer.public_registration == "unknown" and not offer.registration_assumed
+    assert not Offer.objects.filter(public_registration_filter("registered"), pk=offer.pk).exists()
+
+
 def test_history_handles_single_flat_and_empty_series():
     from web.views import history_chart
 

@@ -361,6 +361,18 @@ class Offer(models.Model):
     def display_seller(self):
         return self.merchant_name or self.seller.name
 
+    @property
+    def registration_assumed(self):
+        from catalog.registration import assumes_registration
+
+        return self.registration not in {"registered", "unregistered"} and assumes_registration(
+            self.variant.category.slug, self.variant.brand, self.variant.model
+        )
+
+    @property
+    def public_registration(self):
+        return "registered" if self.registration_assumed else self.registration
+
     class Meta:
         constraints = [
             models.UniqueConstraint(

@@ -201,11 +201,12 @@ def source_variant_options(offer):
         parts = [_label(row.variant, fields)] if fields else []
         if normalize_color(row.color):
             parts.append(normalize_color(row.color))
-        if row.registration != "not_applicable":
+        if row.public_registration != "not_applicable":
             parts.append(
                 {"registered": "رجیسترشده", "unregistered": "رجیسترنشده"}.get(
-                    row.registration, "رجیستری نامشخص"
+                    row.public_registration, "رجیستری نامشخص"
                 )
+                + (" (پیش‌فرض)" if row.registration_assumed else "")
             )
         if row.condition != "new":
             parts.append(
