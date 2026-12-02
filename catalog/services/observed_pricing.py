@@ -14,6 +14,7 @@ from django.db.models import Exists, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color
+from catalog.condition import public_condition_filter
 from catalog.models import Category, MatchLabel, Offer, SourceVariant
 from catalog.profiles import (
     UNKNOWN,
@@ -267,7 +268,7 @@ def observed_price_quotes(
                 offers = (
                     offers.filter(public_registration_filter(value))
                     if field == "registration"
-                    else offers.filter(**{field: value})
+                    else offers.filter(public_condition_filter(value))
                 )
         return offers.order_by("price_toman", "pk")
 
@@ -349,7 +350,7 @@ def observed_price_quotes(
             and offer.is_fresh
             and offer.availability == "in_stock"
             and offer.price_kind == "cash"
-            and offer.condition == "new"
+            and offer.public_condition == "new"
             and (
                 not requires_registration(product, category_slug=category_slug)
                 or offer.registration == (scope or "registered")
@@ -371,7 +372,7 @@ def observed_price_summary(offers):
             offer.is_fresh
             and offer.availability == "in_stock"
             and offer.price_kind == "cash"
-            and offer.condition == "new"
+            and offer.public_condition == "new"
         )
         return (0 if current_cash else 1 if offer.is_fresh else 2, offer.price_toman, offer.pk)
 
@@ -412,7 +413,7 @@ def catalog_summaries_from_quotes(
             and offer.is_fresh
             and offer.availability == "in_stock"
             and offer.price_kind == "cash"
-            and offer.condition == condition
+            and offer.public_condition == condition
             and (not color or color_matches(offer.color, color))
             and (min_price in (None, "") or offer.price_toman >= min_price)
             and (max_price in (None, "") or offer.price_toman <= max_price)

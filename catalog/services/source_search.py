@@ -8,6 +8,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color, normalize_color
+from catalog.condition import public_condition_filter
 from catalog.profiles import UNKNOWN, normalize_attributes, normalize_text
 from catalog.services.model_search import model_fragment_matches, model_tokens, smartphone_relevance
 from catalog.services.observed_pricing import public_observed_offers
@@ -116,7 +117,12 @@ def search_source_offers(
         offers = offers.filter(price_kind="cash")
     for key in ("condition", "registration"):
         if filters.get(key) and filters[key] != "any":
-            offers = offers.filter(**{key: normalize_text(filters[key])})
+            value = normalize_text(filters[key])
+            offers = (
+                offers.filter(public_condition_filter(value))
+                if key == "condition"
+                else offers.filter(**{key: value})
+            )
     if requested is not None:
         # Exact/partial model matching only needs identity fields. Read a
         # narrow projection first, then construct full Offer objects for

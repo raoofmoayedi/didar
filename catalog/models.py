@@ -362,6 +362,12 @@ class Offer(models.Model):
         return self.merchant_name or self.seller.name
 
     @property
+    def public_condition(self):
+        from catalog.condition import public_condition
+
+        return public_condition(self.condition)
+
+    @property
     def registration_assumed(self):
         from catalog.registration import assumes_registration
 

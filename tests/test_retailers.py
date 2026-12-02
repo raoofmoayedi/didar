@@ -492,7 +492,7 @@ def test_source_registration_default_cannot_certify_selected_phone():
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("adapter", ["technolife", "farnaa"])
-def test_missing_condition_stays_unknown_and_is_not_a_new_offer(adapter):
+def test_missing_condition_stays_unknown_in_evidence_and_defaults_to_new_publicly(adapter):
     Category.objects.create(slug="phone", name="Phone")
     store = Store.objects.create(slug=adapter, name=adapter)
     source = Source.objects.create(
@@ -509,8 +509,11 @@ def test_missing_condition_stays_unknown_and_is_not_a_new_offer(adapter):
     match_variant(variant, use_llm=False)
     variant.refresh_from_db()
     assert variant.product_id is not None
-    assert variant.offers.get().condition == "unknown"
-    assert price_summary(variant.product, registration="any")["min_price"] is None
+    offer = variant.offers.get()
+    assert offer.condition == "unknown"
+    assert offer.public_condition == "new"
+    expected = offer.price_toman if offer.price_kind == "cash" else None
+    assert price_summary(variant.product, registration="any")["min_price"] == expected
 
 
 @pytest.mark.django_db

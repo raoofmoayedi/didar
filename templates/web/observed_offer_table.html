@@ -17,7 +17,7 @@
           </div>
         </div>
       </td>
-      <td>{% include 'web/observed_price_status.html' %}<small class="block">{{ offer.condition|display }}{% if offer.color %} · {{ offer.color }}{% endif %}</small>{% if offer.color and offer.variant.image_url %}<small class="block muted">{% if offer|offer_image_confirmed %}عکس همین رنگ{% else %}تصویر عمومی محصول{% endif %}</small>{% endif %}<small class="block muted">{{ offer.warranty|default:'گارانتی اعلام نشده' }}</small></td>
+      <td>{% include 'web/observed_price_status.html' %}{% if offer.color %}<small class="block">{{ offer.color }}</small>{% endif %}{% if offer.color and offer.variant.image_url %}<small class="block muted">{% if offer|offer_image_confirmed %}عکس همین رنگ{% else %}تصویر عمومی محصول{% endif %}</small>{% endif %}<small class="block muted">{{ offer.warranty|default:'گارانتی اعلام نشده' }}</small></td>
       <td><time datetime="{{ offer.last_seen_at|date:'c' }}">{{ offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time></td>
       <td class="offer-price"><strong>{{ offer.price_toman|money }}</strong><small> تومان</small><p>{% if offer.shipping_toman == None %}ارسال: اعلام نشده{% elif offer.shipping_toman == 0 %}ارسال رایگان{% else %}ارسال: {{ offer.shipping_toman|money }} تومان{% endif %}</p></td>
       <td><a class="button secondary small" href="{% url 'offer' offer.pk %}">جزئیات پیشنهاد ←</a>{% with source_url=offer.variant.page|source_product_url %}{% if source_url and not offer.seller.is_demo and not offer.variant.page.source.store.is_demo and not offer.variant.product.is_demo %}<a class="source-product-link" href="{{ source_url }}" target="_blank" rel="noopener noreferrer">صفحهٔ فروشگاه ↗</a>{% endif %}{% endwith %}</td>

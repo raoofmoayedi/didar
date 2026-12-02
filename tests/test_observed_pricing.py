@@ -307,7 +307,6 @@ def test_rejecting_unrelated_candidate_does_not_hide_current_price(observed_mark
         {"price_kind": "installment"},
         {"price_kind": "unknown"},
         {"condition": "used"},
-        {"condition": "unknown"},
         {"registration": "unknown"},
     ],
 )
@@ -319,6 +318,14 @@ def test_positive_observation_conditions_are_not_approval_or_comparison_gates(
     assert item.price_toman == 20_000_000
     assert not item.comparison_eligible
     assert all(getattr(item, field) == value for field, value in changes.items())
+
+
+def test_observed_unspecified_condition_uses_public_new_default(observed_market):
+    Offer.objects.filter(pk=observed_market["offer"].pk).update(condition="unknown")
+    offer = quotes(observed_market, condition="new")[0]
+    assert offer.condition == "unknown"
+    assert offer.public_condition == "new"
+    assert offer.comparison_eligible
 
 
 @pytest.mark.parametrize(

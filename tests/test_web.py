@@ -110,7 +110,7 @@ def test_unknown_registration_seller_is_visible_without_lowering_comparable_pric
     assert not all_offers.context["other_registration_offers"]
 
 
-def test_product_counts_displayed_sellers_with_unconfirmed_condition(client, market):
+def test_product_displays_unspecified_condition_as_new_without_status_label(client, market):
     other_store = Store.objects.create(name="فروشگاه دوم", slug="second")
     Offer.objects.create(
         variant=market["variant"],
@@ -122,16 +122,17 @@ def test_product_counts_displayed_sellers_with_unconfirmed_condition(client, mar
     path = reverse("product", args=[market["product"].pk])
     response = client.get(path)
     html = BeautifulSoup(response.content, "html.parser")
-    assert response.context["display_summary"]["min_price"] == 20000000
+    assert response.context["display_summary"]["min_price"] == 10000000
     assert "فروشنده" not in html.select_one(".item-overview-price").get_text()
     assert "۲ فروشنده از ۲ سایت" in html.select_one("#offers .item-section-heading").get_text()
     assert len(html.select("#offers .seller-offer-name")) == 2
-    observed_seller = html.select_one("#offers .observed-prices .seller-offer-name")
-    assert observed_seller["href"] == "/store/second/"
+    assert html.select_one('#offers a[href="/store/second/"]')
+    assert "offer-condition" not in response.content.decode()
 
     filtered = client.get(path, {"condition": "new"})
-    assert "۱ فروشنده از ۱ سایت" in filtered.content.decode()
-    assert "/store/second/" not in filtered.content.decode()
+    assert "۲ فروشنده از ۲ سایت" in filtered.content.decode()
+    assert "/store/second/" in filtered.content.decode()
+    assert "وضعیت کالا: نامشخص" not in filtered.content.decode()
 
 
 def test_discovered_store_with_incomplete_products_is_visible_and_explained(client, market):

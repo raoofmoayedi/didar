@@ -137,7 +137,6 @@ def test_bulk_price_summary_preserves_filters_with_one_query(
         {"price_toman": None},
         {"price_toman": 0},
         {"condition": "used"},
-        {"condition": "unknown"},
         {"registration": "unknown"},
         {"registration": "unregistered"},
         {"registration": "not_applicable"},
@@ -171,6 +170,16 @@ def test_explicit_condition_filter_and_empty_registration(phone):
     offer.save()
     assert eligible_offers(product, condition="used", registration="unregistered").count() == 1
     assert not eligible_offers(product).exists()
+
+
+def test_unspecified_condition_defaults_to_new_without_changing_evidence(phone):
+    _, product, offer = phone
+    Offer.objects.filter(pk=offer.pk).update(condition="unknown")
+    offer.refresh_from_db()
+    assert offer.condition == "unknown"
+    assert offer.public_condition == "new"
+    assert price_summary(product)["min_price"] == offer.price_toman
+    assert not eligible_offers(product, condition="used").exists()
 
 
 def test_history_uses_observed_conditions_and_identity_revision(phone):

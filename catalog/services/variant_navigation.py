@@ -207,10 +207,8 @@ def source_variant_options(offer):
                     row.public_registration, "رجیستری نامشخص"
                 )
             )
-        if row.condition != "new":
-            parts.append(
-                {"used": "کارکرده", "refurbished": "بازسازی‌شده"}.get(row.condition, "وضعیت نامشخص")
-            )
+        if row.public_condition in {"used", "refurbished"}:
+            parts.append({"used": "کارکرده", "refurbished": "بازسازی‌شده"}[row.public_condition])
         if row.warranty:
             parts.append(row.warranty)
         stock_label = ""

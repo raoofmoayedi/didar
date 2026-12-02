@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color, normalize_color
 from catalog.comparison_identity import NON_IPHONE_PHONE_COMPARISON_CONTRACT, is_non_iphone_phone
+from catalog.condition import public_condition, public_condition_filter
 from catalog.models import Offer, PriceObservation, SourceVariant
 from catalog.profiles import normalize_text
 from catalog.registration import assumes_registration, public_registration_filter
@@ -190,6 +191,7 @@ def _current_offers(condition):
     return Offer.objects.filter(
         live_offers(),
         compatible_authenticity(),
+        public_condition_filter(condition),
         variant__product__is_active=True,
         variant__is_current=True,
         variant__page__source__enabled=True,
@@ -198,7 +200,6 @@ def _current_offers(condition):
         availability="in_stock",
         price_kind="cash",
         price_toman__gt=0,
-        condition=condition,
         last_seen_at__gte=now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS),
         last_seen_at__lte=now + timedelta(minutes=5),
     ).select_related("seller", "variant__page__source")
@@ -231,7 +232,7 @@ def eligible_observed_quotes(product, quotes, *, color="", condition="new", regi
         and offer.availability == "in_stock"
         and offer.price_kind == "cash"
         and offer.price_toman > 0
-        and offer.condition == filters["condition"]
+        and offer.public_condition == filters["condition"]
         and (not filters["registration"] or offer.public_registration == filters["registration"])
         and (not normalize_text(color) or color_matches(offer.color, color))
     ]
@@ -392,7 +393,13 @@ def price_history(product, *, color="", condition="new", registration=None):
         ):
             continue
         if any(
-            wanted and normalize_text(conditions.get(field)) != wanted
+            wanted
+            and (
+                public_condition(conditions.get(field))
+                if field == "condition"
+                else normalize_text(conditions.get(field))
+            )
+            != wanted
             for field, wanted in filters.items()
             if field != "color"
         ):
@@ -410,7 +417,6 @@ def offer_price_history(offer):
         price_toman__gt=0,
         availability="in_stock",
         conditions__price_kind="cash",
-        conditions__condition=offer.condition,
         conditions__registration=offer.registration,
         observed_at__lte=timezone.now() + timedelta(minutes=5),
     ).values_list("observed_at", "price_toman", "conditions")
@@ -418,6 +424,8 @@ def offer_price_history(offer):
     days = {}
     for observed_at, price, conditions in observations.iterator():
         if normalize_color(conditions.get("color")) != color:
+            continue
+        if public_condition(conditions.get("condition")) != offer.public_condition:
             continue
         day = timezone.localtime(observed_at).date().isoformat()
         days[day] = min(days.get(day, price), price)
@@ -427,7 +435,7 @@ def offer_price_history(offer):
 def _cohort(offer):
     return (
         normalize_color(offer.color),
-        offer.condition,
+        offer.public_condition,
         offer.warranty,
         offer.registration,
         offer.shipping_toman,
