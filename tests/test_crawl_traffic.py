@@ -68,8 +68,9 @@ def test_pause_refuses_network_before_dns(budget, settings, monkeypatch):
     dns.assert_not_called()
 
 
-def test_gzip_counts_wire_body_and_preserves_decoding(budget, monkeypatch):
-    payload = b"<html>" + b"p" * 500 + b"</html>"
+@pytest.mark.parametrize("separate_wire_limit", [False, True])
+def test_gzip_counts_wire_body_and_preserves_decoding(budget, monkeypatch, separate_wire_limit):
+    payload = b"<html>" + b"p" * (4000 if separate_wire_limit else 500) + b"</html>"
     compressed = gzip.compress(payload)
     response = MagicMock(status=200)
     response.headers = Message()
@@ -87,7 +88,10 @@ def test_gzip_counts_wire_body_and_preserves_decoding(budget, monkeypatch):
         "ingestion.http.socket.getaddrinfo",
         lambda *a, **kw: [(None, None, None, None, ("1.1.1.1", 443))],
     )
-    assert SafeHTTPClient(source()).get("https://shop.example/product") == payload.decode()
+    retailer = source()
+    if separate_wire_limit:
+        retailer.config.update(max_response_bytes=8192, max_wire_bytes=1024)
+    assert SafeHTTPClient(retailer).get("https://shop.example/product") == payload.decode()
     assert connection.return_value.request.call_args.kwargs["headers"]["Accept-Encoding"] == "gzip"
     usage = next(item for key, item in traffic.traffic_status().items() if key.startswith("day:"))
     assert usage["charged_bytes"] == len(compressed) + traffic.REQUEST_OVERHEAD

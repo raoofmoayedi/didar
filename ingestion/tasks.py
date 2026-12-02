@@ -12,6 +12,7 @@ from django.utils import timezone
 from catalog.models import CrawlRun, Source, SourceVariant
 from catalog.services.visibility import live_data
 
+from .existing_refresh import refresh_wire_limit
 from .leases import CrawlLeaseLost, assert_crawl_lease
 from .services import crawl_source
 from .traffic import traffic_available
@@ -24,6 +25,12 @@ RETRY_SECONDS = 60
 MAX_RETRY_SECONDS = 900
 MATCH_BATCH_SIZE = 100
 MATCH_RECOVERY_LIMIT = 1000
+
+
+def _refresh_budget_available(config):
+    if not settings.CRAWL_EXISTING_ONLY:
+        return traffic_available()
+    return traffic_available(refresh_wire_limit(config) + 1)
 
 
 @shared_task(soft_time_limit=1200, time_limit=1260)
@@ -251,7 +258,7 @@ def crawl_source_task(self, source_id, lease_token=None):
     if skipped:
         return {"source": source.key if source else source_id, "status": skipped}
     token = source._crawl_lease_token
-    if not traffic_available():
+    if not _refresh_budget_available(source.config):
         _release_lease(source_id, token)
         return {"source": source.key, "status": "traffic_paused"}
     result = None
@@ -267,6 +274,10 @@ def crawl_source_task(self, source_id, lease_token=None):
             )
         )
         if result["failed"]:
+            if settings.CRAWL_EXISTING_ONLY:
+                # The bounded refresh already persisted the regular deadline.
+                # Do not redownload the batch on retailer errors or exhausted quota.
+                return result
             raise RuntimeError(f"Source {source.key} crawl {result['status']}: {result['errors']}")
     except CrawlLeaseLost:
         logger.warning("Stopped stale crawl worker for source %s", source_id)
@@ -337,6 +348,8 @@ def crawl_due_sources(source_ids=None):
     if not traffic_available():
         due = due.none()
     for source_id, config in list(due.order_by("next_crawl_at", "pk").values_list("pk", "config")):
+        if settings.CRAWL_EXISTING_ONLY and not _refresh_budget_available(config):
+            continue
         # Eager workers execute the entire crawl inside delay(). A cycle can
         # outlast a lease: each claim needs its own clock, not the cycle's start.
         # Oldest-due ordering also gives neglected sources a turn before retries.

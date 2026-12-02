@@ -63,12 +63,12 @@ def remaining_bytes():
     return max(0, min(limit - usage.get(key, (0, 0, 0))[0] for key, limit in finite.items()))
 
 
-def traffic_available():
+def traffic_available(required_body=1025):
     try:
         remaining = remaining_bytes()
     except TrafficLimitReached:
         return False
-    return remaining is None or remaining >= REQUEST_OVERHEAD + 1025
+    return remaining is None or remaining >= REQUEST_OVERHEAD + required_body
 
 
 def reserve_request(maximum_body):

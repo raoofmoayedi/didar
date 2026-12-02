@@ -7,6 +7,15 @@ from django.conf import settings
 from catalog.models import CrawlRun
 
 
+def refresh_wire_limit(config):
+    """Bound transferred bytes separately from the decompressed HTML parser limit."""
+    try:
+        maximum = int(config.get("max_response_bytes", 2 * 1024 * 1024))
+    except (TypeError, ValueError):
+        maximum = 10 * 1024 * 1024
+    return max(1024, min(maximum, 1024 * 1024))
+
+
 def existing_refresh_scope(source):
     previous = (
         CrawlRun.objects.filter(source=source, coverage__scope="existing_pages_refresh")
@@ -37,6 +46,7 @@ def existing_refresh_scope(source):
         "cache_images": False,
         "respect_robots": True,
         "retries": 0,
+        "max_wire_bytes": refresh_wire_limit(source.config),
     }
     scoped.config.pop("discovery", None)
     return (

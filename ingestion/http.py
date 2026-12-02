@@ -123,6 +123,7 @@ class SafeHTTPClient:
         try:
             self.timeout = float(config.get("timeout_seconds", 10))
             self.max_bytes = int(config.get("max_response_bytes", 2 * 1024 * 1024))
+            self.max_wire_bytes = int(config.get("max_wire_bytes", self.max_bytes))
             self.retries = int(config.get("retries", 2))
         except (TypeError, ValueError) as exc:
             raise CrawlError("Invalid HTTP policy configuration") from exc
@@ -130,6 +131,8 @@ class SafeHTTPClient:
             raise CrawlError("timeout_seconds must be between 0.1 and 30")
         if not 1024 <= self.max_bytes <= 10 * 1024 * 1024:
             raise CrawlError("max_response_bytes must be between 1024 and 10485760")
+        if not 1024 <= self.max_wire_bytes <= self.max_bytes:
+            raise CrawlError("max_wire_bytes must be within max_response_bytes")
         if not 0 <= self.retries <= 3:
             raise CrawlError("retries must be between 0 and 3")
 
@@ -160,7 +163,7 @@ class SafeHTTPClient:
             if url_guard is not None:
                 url_guard(url)
             try:
-                ticket = reserve_request(self.max_bytes + 1)
+                ticket = reserve_request(self.max_wire_bytes + 1)
             except TrafficLimitReached as exc:
                 raise CrawlError(str(exc)) from None
             parts, addresses = validate_source_url(self.source, url)
@@ -218,7 +221,7 @@ class SafeHTTPClient:
                         raise CrawlError("Invalid response Content-Length") from exc
                     if declared_size < 0:
                         raise CrawlError("Invalid response Content-Length")
-                    if declared_size > self.max_bytes:
+                    if declared_size > self.max_wire_bytes:
                         raise CrawlError("Response exceeds configured size limit")
                 chunks = []
                 received = 0
@@ -228,12 +231,12 @@ class SafeHTTPClient:
                         raise TimeoutError("HTTP response time limit exceeded")
                     if connection.sock is not None:
                         connection.sock.settimeout(remaining)
-                    chunk = response.read1(min(65536, self.max_bytes + 1 - received))
+                    chunk = response.read1(min(65536, self.max_wire_bytes + 1 - received))
                     if not chunk:
                         break
                     chunks.append(chunk)
                     received += len(chunk)
-                    if received > self.max_bytes:
+                    if received > self.max_wire_bytes:
                         raise CrawlError("Response exceeds configured size limit")
                 payload = b"".join(chunks)
                 record_completed_response(ticket, received)

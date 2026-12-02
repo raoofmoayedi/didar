@@ -81,3 +81,27 @@ def test_existing_refresh_rotates_without_discovery_or_new_pages(settings, monke
         "ingestion.merchants.discover_merchants", lambda: pytest.fail("Discovery disabled")
     )
     assert discover_phone_merchants() == {"status": "existing_only"}
+
+
+@pytest.mark.django_db
+def test_existing_refresh_pauses_before_reserving_unaffordable_page(
+    settings, tmp_path, monkeypatch
+):
+    from ingestion.tasks import crawl_due_sources, crawl_source_task
+
+    settings.CRAWL_EXISTING_ONLY = True
+    settings.DATA_DIR = tmp_path
+    settings.CRAWL_TRAFFIC_DAILY_MIB = 1
+    settings.CRAWL_TRAFFIC_MONTHLY_MIB = 2
+    store = Store.objects.create(name="Budget shop", slug="budget-shop")
+    source = Source.objects.create(
+        store=store,
+        key="budget-shop",
+        base_url="https://example.com",
+        config={"max_response_bytes": 2 * 1024 * 1024},
+    )
+    monkeypatch.setattr(
+        "ingestion.tasks.crawl_source", lambda *_: pytest.fail("No budget for page")
+    )
+    assert crawl_due_sources()["scheduled"] == []
+    assert crawl_source_task(source.pk)["status"] == "traffic_paused"
