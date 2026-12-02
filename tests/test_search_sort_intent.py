@@ -276,6 +276,96 @@ def test_unified_intent_rejects_hallucinated_or_ambiguous_attributes():
     assert result["visual_description"] == ""
 
 
+def test_model_storage_bound_is_strict_and_uses_recorded_variants(client, market):
+    low, equal, high = market
+    for product, size in zip(market, (128, 256, 512), strict=True):
+        product.attributes = {"storage_gb": size}
+        product.save(update_fields=["attributes"])
+        product.variants.update(attributes=product.attributes)
+    store = Store.objects.first()
+    source = Source.objects.first()
+    source_offers = []
+    for size in (256, 512):
+        page = ProductPage.objects.create(
+            source=source, external_id=f"range-{size}", url=f"https://shop.example/range-{size}"
+        )
+        variant = SourceVariant.objects.create(
+            page=page,
+            category=high.category,
+            external_id="one",
+            title=f"گوشی Example {size}",
+            model=f"Q{size}",
+            brand="example",
+            attributes={"storage_gb": size},
+            identity_hash=f"range-{size}",
+        )
+        source_offers.append(
+            Offer.objects.create(variant=variant, seller=store, price_toman=50_000_000)
+        )
+    query = "گوشی حافظه بیشتر 256 گیگ"
+    value = {
+        **model_controls(),
+        "filters": [
+            {"field": "category", "value": "phone", "operator": "eq", "phrase": "گوشی"},
+            {
+                "field": "storage_gb",
+                "value": 256,
+                "operator": "gt",
+                "phrase": "حافظه بیشتر 256 گیگ",
+            },
+        ],
+    }
+    with patch(
+        "catalog.services.query_intent._search_inference",
+        side_effect=validated_controls(value),
+    ):
+        result = search_products(query)
+        response = client.get(reverse("search"), {"q": query})
+    assert list(result) == [high]
+    assert [o.pk for o in result.source_offers] == [source_offers[1].pk]
+    assert result.search_filters["storage_gb_gt"] == 256
+    assert "storage_gb" not in result.search_filters
+    assert any(chip["key"] == "storage_gb_gt" for chip in response.context["query_filter_chips"])
+    manual = search_products("گوشی", storage_gb_gte=256)
+    assert set(manual) == {equal, high}
+
+
+def test_qwen_observed_typo_output_preserves_exact_model_and_capacity(market):
+    wanted, other_edition, other_capacity = market
+    for product, model, storage in (
+        (wanted, "iphone 17 pro max", 256),
+        (other_edition, "iphone 17 pro", 256),
+        (other_capacity, "iphone 17 pro max", 512),
+    ):
+        product.title = model
+        product.model = model
+        product.brand = "apple"
+        product.attributes = {"storage_gb": storage}
+        product.save()
+        product.variants.update(
+            title=model, model=model, brand="apple", attributes=product.attributes
+        )
+    # The real Qwen output included a corrected model phrase rather than a
+    # verbatim one. Only the grounded capacity and bounded correction survive.
+    value = {
+        **model_controls(),
+        "filters": [
+            {"field": "brand", "value": "apple", "operator": "eq", "phrase": "ایفن"},
+            {"field": "category", "value": "phone", "operator": "eq", "phrase": ""},
+            {"field": "storage_gb", "value": 256, "operator": "eq", "phrase": "256 گیگ"},
+        ],
+        "product_terms": "ایفن 17 pro max 256 گیگ",
+        "model_phrase": "iphone 17 pro max",
+        "correction": {"original": "ایفن", "replacement": "آیفون"},
+    }
+    with patch(
+        "catalog.services.query_intent._search_inference",
+        side_effect=validated_controls(value),
+    ):
+        result = search_products("ایفن 17 پرو مکس 256 گیگ")
+    assert list(result) == [wanted]
+
+
 def test_rating_requires_login_and_updates_one_vote(client, market, django_user_model):
     url = reverse("rate_product", args=[market[0].pk])
     assert client.post(url, {"score": 5}).status_code == 302

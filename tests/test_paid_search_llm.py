@@ -1,0 +1,91 @@
+import json
+from unittest.mock import Mock
+
+import pytest
+from django.core.cache import cache
+
+from catalog.services import query_intent
+from matching.llm import AdjudicationUnavailable, _configuration, request_structured_json
+
+
+@pytest.fixture
+def paid_settings(settings):
+    settings.LLM_API_KEY = "test-only"
+    settings.LLM_PROVIDER = "auto"
+    settings.LLM_BASE_URL = "https://openrouter.ai/api/v1"
+    settings.LLM_MODEL = "google/gemma:free"
+    settings.LLM_RESPONSE_FORMAT = "json_schema"
+    settings.SEARCH_LLM_ENABLED = True
+    settings.SEARCH_LLM_ALLOW_REMOTE = True
+    settings.SEARCH_LLM_ALLOW_PAID = True
+    settings.SEARCH_LLM_MODEL = "qwen/qwen3.5-flash-02-23"
+    settings.SEARCH_LLM_PAID_DAILY_LIMIT = 100
+    settings.SEARCH_LLM_TIMEOUT = 3
+    return settings
+
+
+def test_paid_model_is_search_only_and_requires_explicit_opt_in(paid_settings):
+    assert _configuration(free_only=True, search=True)[1] == paid_settings.SEARCH_LLM_MODEL
+    assert _configuration(free_only=True)[1].endswith(":free")
+    paid_settings.LLM_MODEL = paid_settings.SEARCH_LLM_MODEL
+    with pytest.raises(AdjudicationUnavailable, match="llm_free_model_required"):
+        _configuration(free_only=True)
+    paid_settings.SEARCH_LLM_ALLOW_PAID = False
+    with pytest.raises(AdjudicationUnavailable, match="llm_free_model_required"):
+        _configuration(free_only=True, search=True)
+
+
+def test_paid_search_has_provider_price_caps_and_nonreasoning(paid_settings, monkeypatch):
+    response = Mock(status_code=200)
+    response.iter_content.return_value = [
+        json.dumps(
+            {"choices": [{"message": {"content": "{}"}}], "usage": {"total_tokens": 1}}
+        ).encode()
+    ]
+    post = Mock(return_value=response)
+    monkeypatch.setattr("matching.llm.requests.post", post)
+    configuration = _configuration(free_only=True, search=True)
+    request_structured_json(
+        configuration,
+        {},
+        "test",
+        lambda value: value,
+        {},
+        schema_name="search_controls",
+        paid_search=True,
+    )
+    body = post.call_args.kwargs["json"]
+    assert body["provider"]["max_price"] == {
+        "prompt": 0.10,
+        "completion": 0.35,
+        "request": 0,
+        "image": 0,
+    }
+    assert body["reasoning"] == {"enabled": False}
+    request_structured_json(
+        configuration,
+        {},
+        "test",
+        lambda value: value,
+        {},
+        schema_name="product_identity",
+        paid_search=True,
+    )
+    assert post.call_args.kwargs["json"]["provider"]["max_price"]["prompt"] == 0
+
+
+def test_paid_search_quota_blocks_new_requests_but_allows_cached_result(paid_settings, monkeypatch):
+    paid_settings.SEARCH_LLM_PAID_DAILY_LIMIT = 1
+    cache.clear()
+    query_intent._paid_usage_cache.clear()
+    result = {"sort": "", "sort_phrase": "", "budget": {}}
+    call = Mock(return_value=(result, 5))
+    monkeypatch.setattr(query_intent, "request_structured_json", call)
+    try:
+        assert query_intent.interpret_search_controls("query one") == result
+        assert query_intent.interpret_search_controls("query one") == result
+        assert query_intent.interpret_search_controls("query two") == {}
+        assert call.call_count == 1
+    finally:
+        cache.clear()
+        query_intent._paid_usage_cache.clear()

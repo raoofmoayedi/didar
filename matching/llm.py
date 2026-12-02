@@ -89,13 +89,15 @@ def _read_response(response, started, timeout):
     return result
 
 
-def _configuration(*, free_only=False):
+def _configuration(*, free_only=False, search=False):
     provider = getattr(settings, "LLM_PROVIDER", "auto")
     if provider not in ("auto", *LOCAL_PROVIDERS):
         raise AdjudicationUnavailable("llm_provider_invalid")
     local = provider in LOCAL_PROVIDERS
     api_key = getattr(settings, "LLM_API_KEY", "")
-    model = getattr(settings, "LLM_MODEL", "")
+    model = (getattr(settings, "SEARCH_LLM_MODEL", "") if search else "") or getattr(
+        settings, "LLM_MODEL", ""
+    )
     if not model or (not local and not api_key):
         raise AdjudicationUnavailable("llm_credentials_missing")
     if not isinstance(model, str) or not model.strip() or len(model) > 100:
@@ -143,7 +145,13 @@ def _configuration(*, free_only=False):
     if openrouter:
         if parsed.scheme != "https" or parsed.path != "/api/v1" or port not in (None, 443):
             raise AdjudicationUnavailable("llm_endpoint_invalid")
-        if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+:free", model):
+        paid_search = (
+            search
+            and settings.SEARCH_LLM_ALLOW_PAID
+            and model == settings.SEARCH_LLM_MODEL
+            and re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", model)
+        )
+        if not paid_search and not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+:free", model):
             raise AdjudicationUnavailable("llm_free_model_required")
     response_format = getattr(settings, "LLM_RESPONSE_FORMAT", "json_object")
     if response_format not in ("json_object", "json_schema"):
@@ -224,6 +232,7 @@ def request_structured_json(
     context_size=8192,
     schema_name="product_identity",
     connect_timeout=5,
+    paid_search=False,
 ):
     """Call a configured provider without persisting the input or output."""
     api_key, model, base_url, provider, response_format, timeout = configuration
@@ -261,13 +270,27 @@ def request_structured_json(
             "messages": messages,
         }
     if provider == "openrouter":
+        paid = (
+            paid_search
+            and settings.SEARCH_LLM_ALLOW_PAID
+            and model == settings.SEARCH_LLM_MODEL
+            and schema_name.startswith("search_")
+            and not model.endswith(":free")
+        )
         # Explicit free variants and provider price caps prevent a retry from
         # consuming paid credits. An unsupported output format fails closed.
         request["provider"] = {
             "require_parameters": True,
             "allow_fallbacks": False,
-            "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
+            "max_price": {
+                "prompt": 0.10 if paid else 0,
+                "completion": 0.35 if paid else 0,
+                "request": 0,
+                "image": 0,
+            },
         }
+        if paid:
+            request["reasoning"] = {"enabled": False}
         request["max_tokens"] = max_tokens
     response = session = None
     try:

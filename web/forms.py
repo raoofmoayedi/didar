@@ -2,6 +2,7 @@ from django import forms
 
 from catalog.models import BaseProduct, Category, Source, Store
 from catalog.profiles import CLOTHING_ATTRIBUTES, normalize_text
+from catalog.services.numeric_ranges import RANGE_FIELDS
 from catalog.services.sort_intent import SORT_CHOICES
 from catalog.services.visibility import catalog_categories, live_data, live_products
 
@@ -18,6 +19,7 @@ QUERY_FILTER_FIELDS = (
     "edition",
     "color",
     "sort",
+    *RANGE_FIELDS,
     *CLOTHING_ATTRIBUTES,
 )
 
@@ -68,6 +70,21 @@ class SearchForm(forms.Form):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        field_labels = {
+            "storage_gb": "حافظه (گیگابایت)",
+            "ram_gb": "رم (گیگابایت)",
+            "screen_inches": "نمایشگر (اینچ)",
+        }
+        operator_labels = {"gt": "بیشتر از", "gte": "حداقل", "lt": "کمتر از", "lte": "حداکثر"}
+        for name, (field, op) in RANGE_FIELDS.items():
+            field_class = forms.FloatField if field == "screen_inches" else forms.IntegerField
+            maximum = {"storage_gb": 1_000_000, "ram_gb": 2048, "screen_inches": 300}[field]
+            self.fields[name] = field_class(
+                required=False,
+                min_value=1,
+                max_value=maximum,
+                label=f"{field_labels[field]} {operator_labels[op]}",
+            )
         self.fields["category"].choices = [
             ("", "همه دسته‌ها"),
             *Category.objects.filter(catalog_categories()).values_list("slug", "name"),

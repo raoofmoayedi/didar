@@ -12,6 +12,13 @@ from catalog.profiles import (
     normalize_text,
 )
 from catalog.services.model_search import model_query, query_storage
+from catalog.services.numeric_ranges import (
+    NUMERIC_FIELDS,
+    OPERATORS,
+    RANGE_FIELDS,
+    explicit_operator,
+    trailing_operator,
+)
 from catalog.services.search_aliases import (
     BRAND_GROUPS,
     CATEGORY_TERMS,
@@ -55,8 +62,9 @@ def schema_fields():
                         ]
                     },
                     "phrase": {"type": "string"},
+                    "operator": {"type": "string", "enum": ["eq", *OPERATORS]},
                 },
-                "required": ["field", "value", "phrase"],
+                "required": ["field", "value", "phrase", "operator"],
                 "additionalProperties": False,
             },
         },
@@ -110,6 +118,11 @@ def _value(field, raw, phrase):
             literal = re.fullmatch(r"(?:رم|ram)\s+(\d+)|(\d+)\s+(?:رم|ram)", phrase)
             if literal:
                 amount = int(literal.group(1) or literal.group(2))
+        if amount is None and explicit_operator(phrase):
+            marker = r"(?:رم|ram)" if field == "ram_gb" else r"(?:حافظه|ظرفیت|storage)"
+            numbers = re.findall(r"(?<!\w)\d+(?!\w)", phrase)
+            if re.search(marker, phrase) and len(numbers) == 1:
+                amount = int(numbers[0])
         return int(raw) if 0 < raw <= maximum and amount == raw else None
     if not isinstance(raw, str) or len(raw) > 100 or normalize_text(raw) in UNKNOWN:
         return None
@@ -170,15 +183,24 @@ def validate_fields(query, value, *, category=""):
     claims, phrases = {}, {}
     seen = set()
     for claim in value.get("filters", []) if isinstance(value.get("filters"), list) else []:
-        if not isinstance(claim, dict) or set(claim) != {"field", "value", "phrase"}:
+        if not isinstance(claim, dict) or set(claim) not in (
+            {"field", "value", "phrase"},
+            {"field", "value", "phrase", "operator"},
+        ):
             continue
         field, phrase = claim["field"], claim["phrase"]
         if not isinstance(field, str):
             continue
+        op = claim.get("operator", "eq")
+        if not isinstance(op, str) or (
+            op != "eq" and (field not in NUMERIC_FIELDS or op not in OPERATORS)
+        ):
+            continue
+        key = field if op == "eq" else f"{field}_{op}"
         match = literal_match(query, phrase)
         if (
             field not in FIELDS
-            or field in seen
+            or key in seen
             or not match
             or re.search(r"^\s*(?:یا\b|نباش)", query[match.end() :])
             or re.search(r"(?<!\w)یا\s*$", query[: match.start()])
@@ -188,14 +210,26 @@ def validate_fields(query, value, *, category=""):
                 and re.match(r"\s*\d", query[match.end() :])
             )
         ):
-            if field in seen:
-                claims.pop(field, None)
-                phrases.pop(field, None)
+            if key in seen:
+                claims.pop(key, None)
+                phrases.pop(key, None)
             continue
-        seen.add(field)
+        seen.add(key)
+        if field in NUMERIC_FIELDS:
+            # The LLM chooses the operator. A literal comparator must support it.
+            actual_op = explicit_operator(phrase)
+            if op != "eq" and actual_op != op:
+                continue
+            if op == "eq" and (actual_op or trailing_operator(query[: match.start()])):
+                continue
         normalized = _value(field, claim["value"], phrase)
         if normalized is not None:
-            claims[field], phrases[field] = normalized, phrase
+            claims[key], phrases[key] = normalized, phrase
+    for key in list(claims):
+        if key in RANGE_FIELDS:
+            field, _ = RANGE_FIELDS[key]
+            claims.pop(field, None)
+            phrases.pop(field, None)
     output = {"filters": claims, "filter_phrases": phrases}
     for name in _LITERAL_FIELDS:
         phrase = value.get(name, "")

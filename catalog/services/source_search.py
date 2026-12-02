@@ -11,6 +11,7 @@ from catalog.colors import color_matches, filter_color, normalize_color
 from catalog.condition import public_condition_filter
 from catalog.profiles import UNKNOWN, normalize_attributes, normalize_text
 from catalog.services.model_search import model_fragment_matches, model_tokens, smartphone_relevance
+from catalog.services.numeric_ranges import matches_numeric_ranges
 from catalog.services.observed_pricing import public_observed_offers
 from catalog.services.search_aliases import (
     clothing_search_text,
@@ -81,6 +82,7 @@ def search_source_offers(
     category="",
     brand="",
     attributes=None,
+    numeric_ranges=None,
     min_price=None,
     max_price=None,
     sort="relevance",
@@ -171,6 +173,8 @@ def search_source_offers(
                 actual.get(k) != v for k, v in wanted.items()
             ):
                 continue
+        if not matches_numeric_ranges(variant.category.slug, variant.attributes, numeric_ranges):
+            continue
         known_color = normalize_color(offer.color) if tokens or preferred_color else ""
         color_hit = bool(preferred_color) and color_matches(known_color, preferred_color)
         if preferred_color and known_color and not color_hit:

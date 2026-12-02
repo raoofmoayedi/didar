@@ -29,6 +29,11 @@ from catalog.services.model_search import (
     smartphone_relevance,
     without_storage,
 )
+from catalog.services.numeric_ranges import (
+    RANGE_FIELDS,
+    has_capacity_comparison,
+    matches_numeric_ranges,
+)
 from catalog.services.observed_pricing import catalog_summaries_from_quotes, observed_price_quotes
 from catalog.services.price_display import attach_price_display
 from catalog.services.query_intent import (
@@ -394,6 +399,12 @@ def search_products(
     )
     model_filters = controls.get("filters", {})
     model_phrases = controls.get("filter_phrases", {})
+    model_range_bases = {RANGE_FIELDS[key][0] for key in model_filters if key in RANGE_FIELDS}
+    ranges = {
+        key: filters.get(key) if filters.get(key) not in (None, "") else model_filters[key]
+        for key in RANGE_FIELDS
+        if filters.get(key) not in (None, "") or (key not in overrides and key in model_filters)
+    }
     normalized_query, inferred_sort = extract_sort(normalized_query, controls)
     sort = sort or (inferred_sort if "sort" not in overrides else "") or "relevance"
     corrected, _ = repair_spelling(
@@ -429,6 +440,8 @@ def search_products(
         **_parse_query(normalized_query, category=category, include_budget=price_intent is None),
         **model_filters,
     }
+    for field in model_range_bases | {RANGE_FIELDS[key][0] for key in ranges}:
+        inferred.pop(field, None)
     inferred_category = inferred.get("category", "")
     category = category or (inferred_category if "category" not in overrides else "")
     if not brand and "brand" not in overrides:
@@ -529,13 +542,26 @@ def search_products(
                 )
             ):
                 continue
-        elif field not in requested and field != "in_stock" and field not in overrides:
+        elif (
+            field not in requested
+            and field not in ranges
+            and field != "in_stock"
+            and field not in overrides
+        ):
             continue
         match = literal_match(term_text, phrase)
         if match:
             term_text = term_text[: match.start()] + " " + term_text[match.end() :]
     terms = _query_terms(term_text, remove_screen=remove_screen)
-    storage = query_storage(terms) if category != "clothing" else None
+    storage = (
+        query_storage(terms)
+        if (
+            category != "clothing"
+            and "storage_gb" not in model_range_bases
+            and not has_capacity_comparison(term_text)
+        )
+        else None
+    )
     if "storage_gb" not in requested and "storage_gb" not in overrides and storage is not None:
         requested["storage_gb"] = storage
     if storage is not None:
@@ -547,15 +573,17 @@ def search_products(
     )
     if "size" not in requested and "size" not in overrides and clothing_size:
         requested["size"] = clothing_size
-    if requested:
+    if requested or ranges:
         matching = []
         for product in products:
             try:
                 wanted = normalize_attributes(product.category.slug, requested)
             except ValueError:
                 continue
-            if wanted.keys() == requested.keys() and all(
-                product.attributes.get(key) == value for key, value in wanted.items()
+            if (
+                wanted.keys() == requested.keys()
+                and all(product.attributes.get(key) == value for key, value in wanted.items())
+                and matches_numeric_ranges(product.category.slug, product.attributes, ranges)
             ):
                 matching.append(product)
         products = matching
@@ -673,6 +701,7 @@ def search_products(
                 category=category,
                 brand=brand,
                 attributes=requested,
+                numeric_ranges=ranges,
                 min_price=min_price,
                 max_price=max_price,
                 in_stock=in_stock,
@@ -934,6 +963,7 @@ def search_products(
                 category=category,
                 brand=brand,
                 attributes=requested,
+                numeric_ranges=ranges,
                 min_price=min_price,
                 max_price=max_price,
                 in_stock=in_stock,
@@ -961,6 +991,7 @@ def search_products(
             "max_price": max_price,
             "in_stock": in_stock,
             **requested,
+            **ranges,
             "color": selected_color or preferred_color,
             "sort": sort if sort != "relevance" else "",
         }.items()
