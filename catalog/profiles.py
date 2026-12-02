@@ -5,6 +5,7 @@ import json
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation, localcontext
+from functools import lru_cache
 
 NORMALIZATION_VERSION = 2
 DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك", "01234567890123456789یک")
@@ -240,9 +241,21 @@ UNKNOWN = {"", "unknown", "نامشخص", "نامعلوم", "null", "none", "n/a
 def normalize_text(value):
     if value is None:
         return ""
-    text = unicodedata.normalize("NFKC", str(value)).translate(DIGITS).lower()
+    text = str(value)
+    # Identity checks repeatedly normalize the same keys, units, and models.
+    # Cache only small immutable strings, not arbitrary catalog dictionaries.
+    return _cached_normalize_text(text) if len(text) <= 256 else _normalize_text(text)
+
+
+def _normalize_text(text):
+    text = unicodedata.normalize("NFKC", text).translate(DIGITS).lower()
     text = text.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
     return re.sub(r"\s+", " ", text).strip()
+
+
+@lru_cache(maxsize=8192)
+def _cached_normalize_text(text):
+    return _normalize_text(text)
 
 
 def normalize_brand(value):
@@ -331,6 +344,19 @@ def _normalize_measurements(value):
 
 
 def _numeric_attribute(key, text):
+    return (
+        _cached_numeric_attribute(key, text)
+        if len(text) <= 128
+        else _parse_numeric_attribute(key, text)
+    )
+
+
+@lru_cache(maxsize=4096)
+def _cached_numeric_attribute(key, text):
+    return _parse_numeric_attribute(key, text)
+
+
+def _parse_numeric_attribute(key, text):
     """Parse only units belonging to this dimension, without lossy float arithmetic."""
     text = text.replace("٫", ".").replace("٬", ",")
     match = re.fullmatch(r"((?:\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.\d+)?)\s*([^\d]*)", text)
@@ -347,8 +373,8 @@ def _numeric_attribute(key, text):
             "tb": 1024,
             "tib": 1024,
             "ترابایت": 1024,
-            "mb": Decimal(1) / 1024,
-            "mib": Decimal(1) / 1024,
+            "mb": Decimal("0.0009765625"),
+            "mib": Decimal("0.0009765625"),
         },
         "ram_gb": {
             "": 1,
@@ -359,8 +385,8 @@ def _numeric_attribute(key, text):
             "tb": 1024,
             "tib": 1024,
             "ترابایت": 1024,
-            "mb": Decimal(1) / 1024,
-            "mib": Decimal(1) / 1024,
+            "mb": Decimal("0.0009765625"),
+            "mib": Decimal("0.0009765625"),
         },
         "screen_inches": {"": 1, "inch": 1, "inches": 1, "in": 1, '"': 1, "اینچ": 1},
         "refresh_hz": {"": 1, "hz": 1, "هرتز": 1, "khz": 1000, "کیلوهرتز": 1000},

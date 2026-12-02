@@ -115,7 +115,11 @@ def _validated_members(products, *, current_only):
 
     if not products:
         return {}
-    variants = SourceVariant.objects.filter(product_id__in=products).select_related("category")
+    variants = (
+        SourceVariant.objects.filter(product_id__in=products)
+        .select_related("category")
+        .only("pk", "product_id", "category__slug", "brand", "model", "title", "attributes")
+    )
     if current_only:
         variants = variants.filter(is_current=True)
     members = defaultdict(list)

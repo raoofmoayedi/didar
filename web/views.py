@@ -113,31 +113,25 @@ def decorate(products):
     now = timezone.now()
     oldest_observation = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
     latest_observation = now + timedelta(minutes=5)
-    offers_by_id = {}
-    for offer in (
-        Offer.objects.filter(
-            live_offers(),
-            compatible_authenticity(),
-            variant__product_id__in=[p.pk for p in products],
-            variant__is_current=True,
-            variant__page__source__enabled=True,
-            variant__page__source__store__is_active=True,
-            seller__is_active=True,
-        )
-        .select_related("seller", "variant__page__source")
-        .order_by("pk")
+    current_offers = Offer.objects.filter(
+        live_offers(),
+        compatible_authenticity(),
+        variant__product_id__in=[p.pk for p in products],
+        variant__is_current=True,
+        variant__page__source__enabled=True,
+        variant__page__source__store__is_active=True,
+        seller__is_active=True,
+    )
+    # Only the stock flag and observation time are needed for this secondary
+    # read. Do not load all the variants, pages and source configurations again.
+    for product_id, stock, last_seen_at in current_offers.order_by().values_list(
+        "variant__product_id", "availability", "last_seen_at"
     ):
-        product_id = offer.variant.product_id
         # Old or future-dated observations cannot establish current stock.
         # Keep them unknown so one fresh unavailable seller cannot turn the
         # unverified state of another seller into an all-shops stock claim.
-        stock = (
-            offer.availability
-            if oldest_observation <= offer.last_seen_at <= latest_observation
-            else "unknown"
-        )
+        stock = stock if oldest_observation <= last_seen_at <= latest_observation else "unknown"
         availability.setdefault(product_id, set()).add(stock)
-        offers_by_id[offer.pk] = offer
     for product in products:
         summary = None
         if not hasattr(product, "min_price"):
@@ -147,6 +141,20 @@ def decorate(products):
             getattr(product, "observed_quotes", quotes.get(product.pk, [])),
             summary=summary,
         )
+    # Normally the displayed offer is already present in observed_quotes.
+    # Fetch full related records only for the uncommon legacy fallback.
+    fallback_ids = {
+        product.price_offer_id
+        for product in products
+        if not product.display_offer and getattr(product, "price_offer_id", None)
+    }
+    offers_by_id = {
+        offer.pk: offer
+        for offer in current_offers.filter(pk__in=fallback_ids)
+        .select_related("seller", "variant__page__source")
+        .defer("variant__page__source__config")
+    }
+    for product in products:
         offer = product.display_offer or offers_by_id.get(getattr(product, "price_offer_id", None))
         attach_product_color_display(
             product,

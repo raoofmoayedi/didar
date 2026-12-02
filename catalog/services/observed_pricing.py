@@ -52,22 +52,28 @@ def public_observed_offers(
             & compatible_authenticity()
         )
         product_visible = linked if linked_only else product_visible | linked
-    offers = Offer.objects.filter(
-        live_data("seller__", "variant__page__source__store__"),
-        catalog_categories("variant__category__"),
-        product_visible,
-        variant__is_current=True,
-        variant__page__source__enabled=True,
-        variant__page__source__store__is_active=True,
-        seller__is_active=True,
-        last_seen_at__lte=now + timedelta(minutes=5),
-    ).select_related(
-        "seller",
-        "variant__category",
-        "variant__page__source__store",
+    offers = (
+        Offer.objects.filter(
+            live_data("seller__", "variant__page__source__store__"),
+            catalog_categories("variant__category__"),
+            product_visible,
+            variant__is_current=True,
+            variant__page__source__enabled=True,
+            variant__page__source__store__is_active=True,
+            seller__is_active=True,
+            last_seen_at__lte=now + timedelta(minutes=5),
+        )
+        .select_related(
+            "seller",
+            "variant__category",
+            "variant__page__source__store",
+        )
+        .defer("variant__page__source__config")
     )
     if not unlinked_only:
-        offers = offers.select_related("variant__product__category")
+        offers = offers.select_related("variant__product__category").defer(
+            "variant__product__description"
+        )
     return offers if include_unpriced else offers.filter(price_toman__gt=0)
 
 
@@ -201,6 +207,15 @@ def observed_price_quotes(
 
     queries = [filtered(confirmed_offers)]
     if include_provisional:
+        # An unlinked current SKU can only have a prior assignment on a page
+        # with an earlier linked revision. Prefilter those pages before the
+        # correlated latest-assignment lookup; never filter the lookup itself
+        # by product, which would incorrectly fall back to an older assignment.
+        prior_pages = (
+            SourceVariant.objects.filter(is_current=False, product_id__in=visible)
+            .order_by()
+            .values("page_id")
+        )
         prior_assignment = SourceVariant.objects.filter(
             page_id=OuterRef("variant__page_id"),
             external_id=OuterRef("variant__external_id"),
@@ -210,6 +225,7 @@ def observed_price_quotes(
         ).order_by("-revision", "-pk")
         provisional = (
             public_observed_offers(now=now, unlinked_only=True)
+            .filter(variant__page_id__in=prior_pages)
             .annotate(
                 _observed_previous_product_id=Subquery(prior_assignment.values("product_id")[:1])
             )
