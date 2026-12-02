@@ -35,6 +35,7 @@ from catalog.services.query_intent import (
     choose_model_expansion,
     interpret_budget,
     interpret_query,
+    interpret_search_controls,
 )
 from catalog.services.search_aliases import (
     BRAND_GROUPS,
@@ -205,13 +206,14 @@ def _price_boundary(amount, *, lower, inclusive):
     return int(amount.to_integral_value(rounding=ROUND_CEILING)) - 1
 
 
-def _price_intent(text):
+def _price_intent(text, intent=None):
     """The LLM chooses bounds; the backend verifies literal amounts and monetary units."""
     if not settings.SEARCH_LLM_ENABLED or not any(
         _monetary_unit(match["unit"], _MONEY_UNITS) for match in _MONEY_AMOUNT.finditer(text)
     ):
         return None
-    intent = interpret_budget(text)
+    if intent is None:
+        intent = interpret_budget(text)
     if not intent:
         return None
     literal_limit = _simple_budget_match(text)
@@ -387,9 +389,8 @@ def search_products(
 ):
     overrides = frozenset(query_overrides)
     normalized_query = normalize_display_query(query, category=category)
-    normalized_query, inferred_sort = extract_sort(
-        normalized_query, use_llm=mode == "hybrid" and not sort and "sort" not in overrides
-    )
+    controls = interpret_search_controls(normalized_query) if mode == "hybrid" else {}
+    normalized_query, inferred_sort = extract_sort(normalized_query, controls)
     sort = sort or (inferred_sort if "sort" not in overrides else "") or "relevance"
     corrected, checked_spelling = repair_spelling(
         normalized_query, category=category, use_llm=mode == "hybrid"
@@ -397,7 +398,7 @@ def search_products(
     if corrected != normalized_query:
         normalized_query = normalize_display_query(corrected, category=category)
     price_intent = (
-        _price_intent(normalized_query)
+        _price_intent(normalized_query, controls.get("budget", {}))
         if mode == "hybrid"
         and (
             min_price in (None, "")

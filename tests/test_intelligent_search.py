@@ -89,7 +89,7 @@ def test_llm_budget_understands_informal_and_misspelled_limits(client, settings,
 
     def request(configuration, payload, system, validate, schema, **options):
         calls.append(payload)
-        assert options["schema_name"] == "search_budget"
+        assert options["schema_name"] == "search_controls"
         phrase = payload["query"].split("گیگ ", 1)[1]
         number = "1000" if "1000" in phrase else "صد" if "صد" in phrase else "100"
         upper = {
@@ -101,7 +101,13 @@ def test_llm_budget_understands_informal_and_misspelled_limits(client, settings,
         lower = None
         if phrase.startswith("بین"):
             lower = {**upper, "number": "99", "inclusive": True}
-        return validate({"lower": lower, "upper": upper, "phrase": phrase}), 20
+        return validate(
+            {
+                "sort": "",
+                "sort_phrase": "",
+                "budget": {"lower": lower, "upper": upper, "phrase": phrase},
+            }
+        ), 20
 
     monkeypatch.setattr(query_intent, "request_structured_json", request)
     for query, expected in (
@@ -447,6 +453,14 @@ def test_partial_model_search_expands_only_observed_names_and_preserves_editions
     calls = []
 
     def request(configuration, payload, system, validate, schema, **options):
+        if options["schema_name"] == "search_controls":
+            return validate(
+                {
+                    "sort": "",
+                    "sort_phrase": "",
+                    "budget": {"phrase": "", "lower": None, "upper": None},
+                }
+            ), 10
         assert options["schema_name"] == "search_model_expansion"
         calls.append(payload)
         if payload["query"].endswith("؟"):
@@ -641,16 +655,28 @@ def test_search_preferences_rank_catalog_evidence_within_the_same_offer_scope(
 
     def request(configuration, payload, system, validate, schema, **options):
         calls.append(payload)
-        if options["schema_name"] == "search_budget":
+        if options["schema_name"] == "search_controls":
+            if "زیر دو میلیون تومان" not in payload["query"]:
+                return validate(
+                    {
+                        "sort": "",
+                        "sort_phrase": "",
+                        "budget": {"phrase": "", "lower": None, "upper": None},
+                    }
+                ), 30
             return validate(
                 {
-                    "phrase": "زیر دو میلیون تومان",
-                    "lower": None,
-                    "upper": {
-                        "number": "دو",
-                        "scale": 1_000_000,
-                        "currency": "toman",
-                        "inclusive": False,
+                    "sort": "",
+                    "sort_phrase": "",
+                    "budget": {
+                        "phrase": "زیر دو میلیون تومان",
+                        "lower": None,
+                        "upper": {
+                            "number": "دو",
+                            "scale": 1_000_000,
+                            "currency": "toman",
+                            "inclusive": False,
+                        },
                     },
                 }
             ), 30
@@ -664,7 +690,7 @@ def test_search_preferences_rank_catalog_evidence_within_the_same_offer_scope(
     assert calls[1]["criteria"]["5"] == "active noise cancellation (ANC)"
     assert len(calls) == 2
     client.get(url, {"q": "آیفون 17 پرو 256 گیگ برای عکس"})
-    assert len(calls) == 2
+    assert len(calls) == 3  # Controls, but no preference inference for an exact model.
 
 
 def test_search_preferences_unavailable_and_invalid_responses_keep_existing_search(
@@ -677,6 +703,14 @@ def test_search_preferences_unavailable_and_invalid_responses_keep_existing_sear
     calls = []
 
     def request(configuration, payload, system, validate, schema, **options):
+        if options["schema_name"] == "search_controls":
+            return validate(
+                {
+                    "sort": "",
+                    "sort_phrase": "",
+                    "budget": {"phrase": "", "lower": None, "upper": None},
+                }
+            ), 20
         calls.append(payload)
         try:
             if "دویدن" in payload["query"]:

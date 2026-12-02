@@ -16,57 +16,83 @@ from catalog.models import (
     Store,
 )
 from catalog.profiles import normalize_text
+from catalog.services.query_intent import interpret_search_controls
 from catalog.services.search import search_products
 from catalog.services.sort_intent import extract_sort
 
 
+def model_controls(sort="", phrase="", budget=None):
+    return {
+        "sort": sort,
+        "sort_phrase": phrase,
+        "budget": budget or {"phrase": "", "lower": None, "upper": None},
+    }
+
+
+def validated_controls(value):
+    def inference(payload, prompt, validate, schema, **kwargs):
+        return validate(value)
+
+    return inference
+
+
 @pytest.mark.parametrize(
-    ("query", "expected"),
+    ("query", "sort", "phrase", "expected"),
     [
-        ("گوشی ارزان", ("گوشی", "price_asc")),
-        ("گوشی گرون‌ترین", ("گوشی", "price_desc")),
-        ("گوشی باکیفیت", ("گوشی", "rating")),
-        ("لپ تاپ های ارزان", ("لپ تاپ", "price_asc")),
-        ("air m5 با کیفیت", ("air m5", "rating")),
-        ("گوشی گران‌تر از ۲۰ میلیون", ("گوشی گران تر از 20 میلیون", "")),
-        ("گوشی ارزان نباشه", ("گوشی ارزان نباشه", "")),
-        ("تلویزیون با کیفیت تصویر خوب", ("تلویزیون با کیفیت تصویر خوب", "")),
-        ("رادیو ارزان", ("رادیو", "price_asc")),
+        ("گوشی ارزان", "price_asc", "ارزان", ("گوشی", "price_asc")),
+        ("گوشی گرون‌ترین", "price_desc", "گرون ترین", ("گوشی", "price_desc")),
+        ("گوشی باکیفیت", "rating", "باکیفیت", ("گوشی", "rating")),
+        ("لپ تاپ های ارزان", "price_asc", "های ارزان", ("لپ تاپ", "price_asc")),
+        ("air m5 با کیفیت", "rating", "با کیفیت", ("air m5", "rating")),
+        ("گوشی گران‌تر از ۲۰ میلیون", "price_desc", "گران تر", ("گوشی گران تر از 20 میلیون", "")),
+        ("گوشی ارزان نباشه", "price_asc", "ارزان", ("گوشی ارزان نباشه", "")),
+        ("تلویزیون با کیفیت تصویر خوب", "", "", ("تلویزیون با کیفیت تصویر خوب", "")),
+        ("رادیو ارزان", "price_asc", "ارزان", ("رادیو", "price_asc")),
     ],
 )
-def test_sort_phrase_preserves_product_identifiers(query, expected):
-    with patch("catalog.services.query_intent.interpret_sort") as interpret:
-        assert extract_sort(normalize_text(query)) == expected
-        interpret.assert_not_called()
+def test_sort_phrase_preserves_product_identifiers(query, sort, phrase, expected):
+    text = normalize_text(query)
+    with patch(
+        "catalog.services.query_intent._search_inference",
+        side_effect=validated_controls(model_controls(sort, phrase)),
+    ) as model:
+        assert extract_sort(text, interpret_search_controls(text)) == expected
+        model.assert_called_once()
 
 
-def test_optional_llm_sort_parses_literal_order_without_removing_product():
+def test_llm_sort_parses_literal_order_without_removing_product():
     query = "گوشی بر اساس نظر خریداران مرتب کن"
 
-    def infer(value):
-        def inference(payload, prompt, validate, schema, **kwargs):
-            try:
-                return validate(value)
-            except ValueError:
-                return {}
-
-        return inference
-
     with patch(
         "catalog.services.query_intent._search_inference",
-        side_effect=infer({"sort": "rating", "phrase": "بر اساس نظر خریداران مرتب کن"}),
+        side_effect=validated_controls(model_controls("rating", "بر اساس نظر خریداران مرتب کن")),
     ):
-        assert extract_sort(query, use_llm=True) == ("گوشی", "rating")
+        assert extract_sort(query, interpret_search_controls(query)) == ("گوشی", "rating")
     with patch(
         "catalog.services.query_intent._search_inference",
-        side_effect=infer({"sort": "rating", "phrase": query}),
+        side_effect=validated_controls(model_controls("rating", query)),
     ):
-        assert extract_sort(query, use_llm=True) == (query, "")
+        assert extract_sort(query, interpret_search_controls(query)) == (query, "")
+
+
+def test_no_hardcoded_sort_when_model_unavailable():
+    text = "گوشی ارزان"
+    assert extract_sort(text, {}) == (text, "")
 
 
 @pytest.fixture
-def market(db, settings):
-    settings.SEARCH_LLM_ENABLED = False
+def market(db, settings, monkeypatch):
+    settings.SEARCH_LLM_ENABLED = True
+    responses = {
+        "گوشی ارزون": model_controls("price_asc", "ارزون"),
+        "گوشی گران": model_controls("price_desc", "گران"),
+        "گوشی با کیفیت": model_controls("rating", "با کیفیت"),
+    }
+
+    def inference(payload, prompt, validate, schema, **kwargs):
+        return validate(responses.get(payload["query"], model_controls()))
+
+    monkeypatch.setattr("catalog.services.query_intent._search_inference", inference)
     settings.CATALOG_DEMO_ENABLED = False
     category = Category.objects.create(slug="phone", name="گوشی")
     store = Store.objects.create(slug="rating-shop", name="Shop")
@@ -143,6 +169,29 @@ def test_rating_order_uses_real_user_votes_not_views(client, market, django_user
     assert payload["results"][0]["average_rating"] == 4.5
     assert payload["results"][0]["rating_count"] == 2
     assert payload["results"][2]["average_rating"] is None
+
+
+def test_sort_and_budget_are_extracted_from_one_model_response(market):
+    _, middle, cheap = market
+    query = "گوشی جیب پسند تا 25 میلیون"
+    value = model_controls(
+        "price_asc",
+        "جیب پسند",
+        {
+            "phrase": "تا 25 میلیون",
+            "lower": None,
+            "upper": {"number": "25", "scale": 1_000_000, "currency": "toman", "inclusive": True},
+        },
+    )
+    with patch(
+        "catalog.services.query_intent._search_inference",
+        side_effect=validated_controls(value),
+    ) as model:
+        result = search_products(query)
+    model.assert_called_once()
+    assert result.effective_sort == "price_asc"
+    assert result.search_filters["max_price"] == 25_000_000
+    assert list(result) == [cheap, middle]
 
 
 def test_rating_requires_login_and_updates_one_vote(client, market, django_user_model):
