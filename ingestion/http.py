@@ -13,6 +13,7 @@ import time
 import zlib
 from urllib.parse import quote, urljoin, urlsplit
 
+from .crawl_window import require_crawl_window
 from .traffic import TrafficLimitReached, record_completed_response, reserve_request
 
 
@@ -139,6 +140,7 @@ class SafeHTTPClient:
     def get(self, url, *, content_types=None, url_guard=None, binary=False):
         self.last_url = None
         for attempt in range(self.retries + 1):
+            require_crawl_window(self.timeout)
             try:
                 if binary:
                     return self._get(
@@ -159,9 +161,11 @@ class SafeHTTPClient:
         accepted_types = content_types or ("text/html", "application/xhtml+xml")
         deadline = time.monotonic() + self.timeout
         for _ in range(4):
+            require_crawl_window(self.timeout)
             validate_source_url(self.source, url, resolve=False)
             if url_guard is not None:
                 url_guard(url)
+            require_crawl_window(self.timeout)
             try:
                 ticket = reserve_request(self.max_wire_bytes + 1)
             except TrafficLimitReached as exc:
@@ -172,6 +176,9 @@ class SafeHTTPClient:
                 _PinnedHTTPSConnection if parts.scheme == "https" else _PinnedHTTPConnection
             )
             remaining = deadline - time.monotonic()
+            window_remaining = require_crawl_window()
+            if window_remaining is not None:
+                remaining = min(remaining, window_remaining)
             if remaining <= 0:
                 raise TimeoutError("HTTP request time limit exceeded")
             connection = connection_type(parts.hostname, port, addresses[0], remaining)
@@ -226,6 +233,7 @@ class SafeHTTPClient:
                 chunks = []
                 received = 0
                 while True:
+                    require_crawl_window()
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError("HTTP response time limit exceeded")

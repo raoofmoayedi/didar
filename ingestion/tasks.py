@@ -13,6 +13,7 @@ from catalog.models import CrawlRun, Source, SourceVariant
 from catalog.services.search_registry import refresh_search_registry
 from catalog.services.visibility import live_data
 
+from .crawl_window import crawl_window_open
 from .existing_refresh import refresh_wire_limit
 from .leases import CrawlLeaseLost, assert_crawl_lease
 from .services import crawl_source
@@ -49,6 +50,8 @@ def discover_phone_merchants():
 
     if settings.CRAWL_EXISTING_ONLY:
         return {"status": "existing_only"}
+    if not crawl_window_open():
+        return {"status": "outside_window"}
     if not traffic_available():
         return {"status": "traffic_paused"}
     return discover_merchants()
@@ -98,7 +101,7 @@ def _source_retry_at(source_id, retries=0):
         .order_by("-pk")
         .values_list("status", flat=True)[:5]
     ):
-        if status == "success":
+        if status in {"success", "paused"}:
             break
         failures += 1
     return _retry_at(max(retries, failures - 1))
@@ -253,6 +256,10 @@ def crawl_source_task(self, source_id, lease_token=None):
     Ingestion also fences every write, so an expired/old worker cannot persist
     after takeover even in eager or solo workers without process time limits.
     """
+    if not crawl_window_open():
+        if lease_token:
+            _release_lease(source_id, lease_token)
+        return {"source": source_id, "status": "outside_window"}
     try:
         task_limits = self.request.timelimit or (None, None)
         source, skipped = _claim_worker_lease(
@@ -294,7 +301,7 @@ def crawl_source_task(self, source_id, lease_token=None):
                 logger.warning(
                     "Could not refresh the searchable specification index", exc_info=True
                 )
-        if result["failed"]:
+        if result["failed"] and result.get("status") != "paused":
             if settings.CRAWL_EXISTING_ONLY:
                 # The bounded refresh already persisted the regular deadline.
                 # Do not redownload the batch on retailer errors or exhausted quota.
@@ -366,9 +373,11 @@ def crawl_due_sources(source_ids=None):
     due = Source.objects.filter(
         live_data("store__"), scope, enabled=True, store__is_active=True, next_crawl_at__lte=now
     ).filter(_available_lease(now))
-    if not traffic_available():
+    if not crawl_window_open(now) or not traffic_available():
         due = due.none()
     for source_id, config in list(due.order_by("next_crawl_at", "pk").values_list("pk", "config")):
+        if not crawl_window_open():
+            break
         if (
             not settings.CATALOG_CAMERA_ENABLED
             and config.get("defaults", {}).get("category") == "camera"

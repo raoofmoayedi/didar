@@ -32,6 +32,7 @@ from catalog.profiles import (
 )
 from catalog.services.visibility import category_price_floors
 
+from .crawl_window import CrawlWindowClosed, crawl_window_open
 from .crawlers import CrawlerRegistry
 from .deterministic_claims import materialize_selected_claims
 from .existing_refresh import existing_refresh_scope
@@ -693,7 +694,12 @@ def crawl_source(source, *, dry_run=False):
     ):
         raise CrawlError("Camera category is retired")
     started = timezone.now()
-    run = None if dry_run else CrawlRun.objects.create(source=source, started_at=started)
+    window_open = crawl_window_open(started)
+    run = (
+        None
+        if dry_run or not window_open
+        else CrawlRun.objects.create(source=source, started_at=started)
+    )
     summary = {
         "source": source.key,
         "run_id": run.pk if run else None,
@@ -712,8 +718,12 @@ def crawl_source(source, *, dry_run=False):
             "entire_store_catalog_verified": False,
         },
     }
+    if not window_open:
+        summary["status"] = "outside_window"
+        return summary
     crawler = None
     refresh_coverage = None
+    paused = False
     try:
         scoped_source = source
         existing_ids = None
@@ -726,6 +736,9 @@ def crawl_source(source, *, dry_run=False):
         else:
             summary["coverage"]["complete_within_configured_scope"] = True
         for record in records:
+            if not crawl_window_open():
+                paused = True
+                break
             summary["discovered"] += 1
             try:
                 if existing_ids is not None and str(record.get("external_id")) not in existing_ids:
@@ -750,6 +763,8 @@ def crawl_source(source, *, dry_run=False):
                         "error": f"{type(exc).__name__}: {exc}",
                     }
                 )
+    except CrawlWindowClosed:
+        paused = True
     except Exception as exc:
         logger.exception("Crawl failed for %s", source.key)
         summary["failed"] += 1
@@ -761,7 +776,9 @@ def crawl_source(source, *, dry_run=False):
     if refresh_coverage is not None:
         summary["coverage"].update(refresh_coverage)
     if (
-        not dry_run
+        not paused
+        and crawl_window_open()
+        and not dry_run
         and not settings.CRAWL_EXISTING_ONLY
         and isinstance(source.config, dict)
         and source.config.get("cache_images") is True
@@ -769,10 +786,26 @@ def crawl_source(source, *, dry_run=False):
     ):
         try:
             summary["coverage"]["image_cache"] = cache_source_images(source)
+        except CrawlWindowClosed:
+            paused = True
         except Exception as error:
             logger.exception("Product image caching failed for %s", source.key)
             summary["coverage"]["image_cache"] = {"error": type(error).__name__}
     coverage = summary["coverage"]
+    if paused:
+        coverage["complete_within_configured_scope"] = False
+        coverage["crawl_window_closed"] = True
+        if refresh_coverage is not None:
+            # Do not skip the unfetched tail of a round-robin batch tomorrow.
+            previous = (
+                CrawlRun.objects.filter(source=source, coverage__scope="existing_pages_refresh")
+                .exclude(status="running")
+                .order_by("-pk")
+                .first()
+            )
+            coverage["refresh_cursor"] = (
+                previous.coverage.get("refresh_cursor", 0) if previous else 0
+            )
     expected_limits = set(coverage.get("scope_limits", []))
     completed_bounded_refresh = (
         coverage.get("bounded_refresh") is True
@@ -791,7 +824,8 @@ def crawl_source(source, *, dry_run=False):
         and coverage.get("fetched_product_pages") == coverage.get("product_urls")
     )
     if (
-        not coverage["complete_within_configured_scope"]
+        not paused
+        and not coverage["complete_within_configured_scope"]
         and not summary["failed"]
         and not completed_bounded_refresh
     ):
@@ -807,7 +841,8 @@ def crawl_source(source, *, dry_run=False):
     # perform legacy parser retirement beyond the records actually fetched.
     if coverage.get("bounded_refresh"):
         coverage["scheduled_refresh_complete"] = bool(
-            not summary["failed"]
+            not paused
+            and not summary["failed"]
             and (coverage["complete_within_configured_scope"] or completed_bounded_refresh)
         )
     if (
@@ -825,11 +860,15 @@ def crawl_source(source, *, dry_run=False):
             summary["coverage"]["complete_within_configured_scope"] = False
             summary["errors"].append({"stage": "parser_migration", "error": str(exc)})
     summary["status"] = (
-        "partial"
-        if summary["failed"] and summary["processed"]
-        else "failed"
-        if summary["failed"]
-        else "success"
+        "paused"
+        if paused
+        else (
+            "partial"
+            if summary["failed"] and summary["processed"]
+            else "failed"
+            if summary["failed"]
+            else "success"
+        )
     )
     summary["variant_ids"] = list(dict.fromkeys(summary["variant_ids"]))
     summary["new_variant_ids"] = list(dict.fromkeys(summary["new_variant_ids"]))
@@ -844,7 +883,9 @@ def crawl_source(source, *, dry_run=False):
         )
         schedule = {
             "last_crawled_at": finished,
-            "next_crawl_at": finished + timedelta(minutes=max(source.interval_minutes, 1)),
+            "next_crawl_at": finished
+            if paused
+            else finished + timedelta(minutes=max(source.interval_minutes, 1)),
         }
         lease_token = getattr(source, "_crawl_lease_token", None)
         if lease_token:
