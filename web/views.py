@@ -53,6 +53,7 @@ from catalog.services.observed_pricing import (
     observed_price_summary,
     public_observed_offer,
     public_observed_offers,
+    replacement_source_offer,
 )
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import (
@@ -585,6 +586,12 @@ def product_detail(request, pk):
     all_quotes = (
         observed_price_quotes([product], **quote_filters).get(product.pk, []) if valid else []
     )
+    if valid and not request.GET and not all_quotes:
+        # A newer source revision may have lost a required identity field. Do
+        # not publish an empty comparison page or falsely reattach its price.
+        replacement = replacement_source_offer(product)
+        if replacement is not None:
+            return redirect("offer", pk=replacement.pk)
     selected_color = filters.get("color", "")
     quotes = [
         offer

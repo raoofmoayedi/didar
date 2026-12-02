@@ -147,6 +147,65 @@ def _compatible_lineage(variant, product, category_slug):
     return True
 
 
+def replacement_source_offer(product):
+    """Find one independently visible successor for a retired product membership.
+
+    This is navigation to a source offer, not a quote for the canonical product.
+    Incomplete identity must never become verified membership or a comparison
+    price simply because a retailer refreshed the same SKU.
+    """
+    if product.variants.filter(is_current=True).exists():
+        return None
+    prior_pages = product.variants.filter(is_current=False).order_by().values("page_id")
+    prior_assignment = SourceVariant.objects.filter(
+        page_id=OuterRef("variant__page_id"),
+        external_id=OuterRef("variant__external_id"),
+        revision__lt=OuterRef("variant__revision"),
+        is_current=False,
+        product__isnull=False,
+    ).order_by("-revision", "-pk")
+    candidates = (
+        public_observed_offers(unlinked_only=True)
+        .filter(variant__page_id__in=prior_pages, variant__category_id=product.category_id)
+        .exclude(variant__status="rejected")
+        .annotate(
+            _prior_product_id=Subquery(prior_assignment.values("product_id")[:1]),
+            _prior_variant_id=Subquery(prior_assignment.values("pk")[:1]),
+        )
+        .alias(
+            _pair_rejected=Exists(
+                MatchLabel.objects.filter(
+                    variant_id=OuterRef("variant_id"),
+                    product=product,
+                    label="different",
+                    is_active=True,
+                )
+            ),
+        )
+        .filter(_prior_product_id=product.pk, _pair_rejected=False)
+        .order_by("pk")
+    )
+    found = None
+    for offer in candidates:
+        variant = offer.variant
+        brand, model = normalize_brand(variant.brand), normalize_text(variant.model)
+        if (
+            brand in UNKNOWN
+            or model in UNKNOWN
+            or brand != normalize_brand(product.brand)
+            or model != normalize_text(product.model)
+            or not _compatible_lineage(variant, product, product.category.slug)
+            or not Offer.objects.filter(
+                variant_id=offer._prior_variant_id, seller_id=offer.seller_id
+            ).exists()
+        ):
+            continue
+        if found is not None:
+            return None  # Do not pick an arbitrary store or SKU from several successors.
+        found = offer
+    return found
+
+
 def observed_price_quotes(
     products,
     *,
