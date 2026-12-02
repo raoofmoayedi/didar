@@ -33,6 +33,7 @@ from catalog.models import (
     Store,
 )
 from catalog.profiles import CLOTHING_ATTRIBUTES, PROFILES, UNKNOWN
+from catalog.services.browse import attach_browse_prices, browse_product_page, browse_source_pages
 from catalog.services.clothing_groups import (
     ClothingGroup,
     build_clothing_group,
@@ -45,6 +46,7 @@ from catalog.services.color_display import (
     product_color_options,
     qualify_offer_images,
 )
+from catalog.services.model_search import SearchResults
 from catalog.services.observed_pricing import (
     catalog_summaries_from_quotes,
     observed_price_quotes,
@@ -239,7 +241,7 @@ def home(request):
         ids = shortlist.setdefault(category_id, [])
         if len(ids) < 4:
             ids.append(pk)
-    results = decorate(
+    results = attach_browse_prices(
         active_products.filter(pk__in=[pk for ids in shortlist.values() for pk in ids])
         .select_related("category", "family")
         .order_by("pk")
@@ -251,6 +253,9 @@ def home(request):
     ):
         featured.setdefault(product.category_id, product)
     products = [featured[category.pk] for category in categories if category.pk in featured]
+    # Colors, images, source links and empty-stock labels are only rendered for
+    # the final featured cards, not for every candidate in the shortlist.
+    decorate(products)
     return render(
         request,
         "web/home.html",
@@ -263,7 +268,47 @@ def home(request):
     )
 
 
-def search_data(request, category_slug=None):
+def _plain_digital_browse(query, data):
+    category = data.get("category", "")
+    if (
+        query
+        or data["sort"] != "relevance"
+        or category == "clothing"
+        or (not category and settings.CATALOG_CLOTHING_ENABLED)
+    ):
+        return False
+    return not any(
+        value is not None and value is not False and value != "" and value != []
+        for name, value in data.items()
+        if name not in {"category", "mode", "sort"}
+    )
+
+
+def _digital_browse_data(request, form, data):
+    now = timezone.now()
+    category = data.get("category", "")
+    page = browse_product_page(category, request.GET.get("page"), now=now)
+    raw, display = browse_source_pages(
+        category, request.GET.get("offer_page"), request.GET.get("source_group_page"), now=now
+    )
+    products = SearchResults(page.object_list, source_offers=raw.object_list)
+    products.source_offer_page = raw
+    products.source_display_page = display
+    products.display_product_page = page
+    products.search_filters = {"category": category} if category else {}
+    products.selected_color = ""
+    products.requires_current_price = False
+    products.color_is_preference = False
+    products.model_label = ""
+    products.query_without_budget = None
+    qualify_offer_images(raw)
+    if display is not raw:
+        qualify_offer_images(display)
+    decorate(page.object_list)
+    return form, products, page
+
+
+def search_data(request, category_slug=None, *, page_first=False):
     params = request.GET.copy()
     if category_slug is not None:
         params["category"] = get_object_or_404(
@@ -274,6 +319,8 @@ def search_data(request, category_slug=None):
         return form, [], None
     data = form.cleaned_data.copy()
     query = data.pop("q", "")
+    if page_first and _plain_digital_browse(query, data):
+        return _digital_browse_data(request, form, data)
     products = search_products(query, **data)
     selected_color = getattr(products, "selected_color", "") or normalize_color(data.get("color"))
     page = Paginator(products, 12).get_page(request.GET.get("page"))
@@ -386,7 +433,7 @@ def search_filter_chips(form, products):
 @require_GET
 @public_browse_cache
 def search(request, category_slug=None):
-    form, products, page = search_data(request, category_slug)
+    form, products, page = search_data(request, category_slug, page_first=True)
     current_category = Category.objects.filter(
         catalog_categories(), slug=category_slug or request.GET.get("category", "")
     ).first()
@@ -429,19 +476,21 @@ def search(request, category_slug=None):
             catalog_categories()
         )
     category_stores = Store.objects.filter(live_data(), **store_filters)
+    result_count = products.display_product_page.paginator.count if page is not None else 0
+    source_count = products.source_offer_page.paginator.count if page is not None else 0
+    source_display_count = products.source_display_page.paginator.count if page is not None else 0
     return render(
         request,
         "web/search.html",
         {
             "form": form,
             "page_obj": getattr(products, "display_product_page", page),
-            "result_count": len(getattr(products, "display_products", products)),
-            "total_result_count": len(products) + len(getattr(products, "source_offers", [])),
+            "result_count": result_count,
+            "total_result_count": (page.paginator.count if page is not None else 0) + source_count,
             "source_offer_page": getattr(products, "source_offer_page", None),
             "source_display_page": getattr(products, "source_display_page", None),
-            "source_display_count": len(getattr(products, "source_display_groups", [])),
-            "display_total_result_count": len(getattr(products, "display_products", products))
-            + len(getattr(products, "source_display_groups", [])),
+            "source_display_count": source_display_count,
+            "display_total_result_count": result_count + source_display_count,
             "model_query": getattr(products, "model_query", False),
             "alternatives": getattr(products, "alternatives", []),
             "current_category": current_category,

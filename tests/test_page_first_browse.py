@@ -1,0 +1,141 @@
+from datetime import timedelta
+
+import pytest
+from django.utils import timezone
+
+from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.services import browse
+from catalog.services.search import search_products
+from catalog.services.source_search import search_source_offers
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def browse_market(settings, monkeypatch):
+    settings.CATALOG_CLOTHING_ENABLED = False
+    settings.CATALOG_DEMO_ENABLED = True
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 0
+    now = timezone.now()
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    category = Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(name="Browse shop", slug="browse-shop")
+    source = Source.objects.create(store=store, key="browse-shop", base_url="https://shop.example")
+
+    def add_offer(index, product=None, **fields):
+        page = ProductPage.objects.create(
+            source=source, external_id=str(index), url=f"https://shop.example/{index}"
+        )
+        variant = SourceVariant.objects.create(
+            page=page,
+            external_id=str(index),
+            category=category,
+            title=product.title if product else f"Listing {index:02}",
+            brand="example",
+            model=f"model {index}",
+            attributes={"storage_gb": 128},
+            identity_hash=f"variant-{index}",
+            product=product,
+        )
+        return Offer.objects.create(
+            variant=variant,
+            seller=store,
+            registration="registered",
+            **fields,
+        )
+
+    for index in range(39):
+        product = BaseProduct.objects.create(
+            category=category,
+            title=f"Product {38 - index:02}",
+            brand="example",
+            model=f"model {index}",
+            attributes={"storage_gb": 128},
+            identity_key=f"product-{index}",
+            is_demo=index % 13 == 0,
+            is_active=index != 38,
+        )
+        if index % 5:
+            add_offer(
+                index,
+                product,
+                price_toman=1000 + index,
+                availability="out_of_stock" if index % 7 == 0 else "in_stock",
+                last_seen_at=now - timedelta(days=5 if index % 3 == 0 else 0),
+            )
+    for index in range(100, 129):
+        add_offer(
+            index,
+            price_toman=1000 + index % 7,
+            availability="out_of_stock" if index % 2 else "in_stock",
+            last_seen_at=now - timedelta(days=5 if index % 3 == 0 else 0),
+        )
+    return now
+
+
+def test_browse_product_pages_match_full_search_including_unpriced_tail(browse_market):
+    reference = search_products("", category="phone")
+    assert len(reference) == 38
+    for number in range(1, 5):
+        page = browse.browse_product_page("phone", number, now=browse_market)
+        expected = reference[(number - 1) * 12 : number * 12]
+        assert page.paginator.count == len(reference)
+        assert [(p.pk, p.display_price) for p in page] == [
+            (p.pk, p.display_price) for p in expected
+        ]
+    assert browse.browse_product_page("phone", 999).number == 4
+
+
+def test_first_browse_page_does_not_validate_entire_category(browse_market, monkeypatch):
+    original = browse.attach_browse_prices
+    checked = []
+
+    def track(products, **kwargs):
+        checked.extend(product.pk for product in products)
+        return original(products, **kwargs)
+
+    monkeypatch.setattr(browse, "attach_browse_prices", track)
+    page = browse.browse_product_page("phone", 1, now=browse_market)
+    assert len(page) == 12
+    assert len(checked) == browse.BROWSE_BATCH_SIZE < page.paginator.count
+
+
+def test_sql_source_pages_match_full_sort_order_and_independent_page_numbers(browse_market):
+    reference = search_source_offers(category="phone")
+    raw, display = browse.browse_source_pages("phone", 2, 3, now=browse_market)
+    assert raw.paginator.count == display.paginator.count == len(reference) == 29
+    assert [offer.pk for offer in raw] == [offer.pk for offer in reference[12:24]]
+    assert [offer.pk for offer in display] == [offer.pk for offer in reference[24:36]]
+    assert all(not offer.match_confirmed for offer in display)
+
+
+def test_html_browse_counts_and_page_items_match_existing_search_api(client, browse_market):
+    page = client.get("/category/phone/", {"page": 2, "offer_page": 2})
+    assert page.status_code == 200
+    expected = search_products("", category="phone")
+    assert page.context["result_count"] == len(expected)
+    assert page.context["total_result_count"] == len(expected) + len(expected.source_offers)
+    assert page.context["source_display_count"] == len(expected.source_offers)
+    assert [p.pk for p in page.context["page_obj"]] == [p.pk for p in expected[12:24]]
+    assert [o.pk for o in page.context["source_display_page"]] == [
+        o.pk for o in expected.source_offers[12:24]
+    ]
+
+
+def test_text_search_skips_price_validation_for_rejected_products(browse_market, monkeypatch):
+    from catalog.services import search
+
+    target = BaseProduct.objects.filter(is_active=True, is_demo=False).first()
+    BaseProduct.objects.filter(pk=target.pk).update(title="Searchmarker special")
+    original = search.observed_price_quotes
+    checked = []
+
+    def track(products, **kwargs):
+        checked.extend(product.pk for product in products)
+        return original(products, **kwargs)
+
+    monkeypatch.setattr(search, "observed_price_quotes", track)
+    result = search.search_products(
+        "searchmarker", category="phone", mode="lexical", include_source_offers=False
+    )
+    assert [product.pk for product in result] == checked == [target.pk]

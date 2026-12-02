@@ -645,6 +645,55 @@ def search_products(
         )
         vectorizer, matrix = _corpus_index(corpus)
         vector_scores = cosine_similarity(vectorizer.transform([terms]), matrix).ravel()
+    # Lexical/model relevance does not depend on the offers. Reject products
+    # that cannot match the text before validating their full price cohorts.
+    # Visual queries retain candidates whose images could rescue a text miss.
+    ranked_text = []
+    tokens = terms.split()
+    for i, product in enumerate(products):
+        form_factor = smartphone_relevance(product) if smartphone else 0
+        if form_factor is None:
+            continue
+        haystack = (
+            normalize_search_text(
+                f"{product.title} {product.brand} {product.model} {product.category.name}"
+                + (
+                    " " + clothing_search_text(product.attributes)
+                    if product.category.slug == "clothing"
+                    else " " + supplementary_search_text(product.category.slug, product.attributes)
+                )
+            )
+            if tokens or product_phrase or (criteria and preference_family)
+            else ""
+        )
+        if criteria and (
+            (brand and normalize_search_brand(product.brand) != normalize_search_brand(brand))
+            or (preference_family and not preference_family.search(haystack))
+        ):
+            continue
+        preference = preference_score(product, criteria)
+        lexical = sum(token in haystack for token in tokens) / max(len(tokens), 1)
+        phrase_hit = product_phrase and product_phrase.search(haystack)
+        if phrase_hit:
+            lexical = min(1, lexical + 0.15)
+        score = (
+            lexical
+            if mode == "lexical"
+            else float(vector_scores[i])
+            if mode == "vector"
+            else lexical * 0.6 + float(vector_scores[i]) * 0.4
+        )
+        exact_model = product.pk in exact_model_ids
+        priority_match = criteria and preference >= 2 ** (len(criteria) - 1)
+        if not visual and (
+            (not category and product_phrase and not phrase_hit)
+            or (terms and score < 0.09 and not exact_model and not priority_match)
+        ):
+            continue
+        ranked_text.append(
+            (product, form_factor, preference, phrase_hit, score, exact_model, priority_match)
+        )
+    products = [row[0] for row in ranked_text]
     result = []
     offer_filters = {
         key: filters[key] for key in ("color", "condition", "registration") if filters.get(key)
@@ -714,43 +763,17 @@ def search_products(
         else {}
     )
     eligible_ids = {product.pk for product in eligible_products}
-    tokens = terms.split()
-    for i, product in enumerate(products):
+    for (
+        product,
+        form_factor,
+        preference,
+        phrase_hit,
+        score,
+        exact_model,
+        priority_match,
+    ) in ranked_text:
         if product.pk not in eligible_ids:
             continue
-        form_factor = smartphone_relevance(product) if smartphone else 0
-        if form_factor is None:
-            continue
-        haystack = (
-            normalize_search_text(
-                f"{product.title} {product.brand} {product.model} {product.category.name}"
-                + (
-                    " " + clothing_search_text(product.attributes)
-                    if product.category.slug == "clothing"
-                    else " " + supplementary_search_text(product.category.slug, product.attributes)
-                )
-            )
-            if tokens or product_phrase or (criteria and preference_family)
-            else ""
-        )
-        if criteria and (
-            (brand and normalize_search_brand(product.brand) != normalize_search_brand(brand))
-            or (preference_family and not preference_family.search(haystack))
-        ):
-            continue
-        preference = preference_score(product, criteria)
-        lexical = sum(token in haystack for token in tokens) / max(len(tokens), 1)
-        phrase_hit = product_phrase and product_phrase.search(haystack)
-        if phrase_hit:
-            lexical = min(1, lexical + 0.15)
-        score = (
-            lexical
-            if mode == "lexical"
-            else float(vector_scores[i])
-            if mode == "vector"
-            else lexical * 0.6 + float(vector_scores[i]) * 0.4
-        )
-        exact_model = product.pk in exact_model_ids
         similarity = max(
             (
                 visual_scores.get(url, 0) * weight
@@ -766,7 +789,6 @@ def search_products(
             continue
         if not category and product_phrase and not (phrase_hit or similarity):
             continue
-        priority_match = criteria and preference >= 2 ** (len(criteria) - 1)
         if terms and score < 0.09 and not exact_model and not similarity and not priority_match:
             continue
         summary = summaries.get(product.pk, empty_summary)

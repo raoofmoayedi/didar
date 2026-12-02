@@ -897,17 +897,26 @@ def test_home_limits_price_verification_to_featured_candidates(client, market, m
         popular = sibling(market, model=f"featured-{index}")
     InteractionEvent.objects.create(product=popular, kind="view", session_hash="featured")
     decorate = views.decorate
+    attach_prices = views.attach_browse_prices
     checked = []
+    decorated = []
 
-    def track(products):
+    def track_prices(products):
         products = list(products)
         checked.extend(p.pk for p in products)
+        return attach_prices(products)
+
+    def track_display(products):
+        products = list(products)
+        decorated.extend(p.pk for p in products)
         return decorate(products)
 
-    monkeypatch.setattr(views, "decorate", track)
+    monkeypatch.setattr(views, "attach_browse_prices", track_prices)
+    monkeypatch.setattr(views, "decorate", track_display)
     response = client.get(reverse("home"))
     assert response.status_code == 200
     assert len(checked) == 4
+    assert decorated == [popular.pk]
     assert [p.pk for p in response.context["products"]] == [popular.pk]
     assert response.context["products"][0].display_price == 25_000_000
 
