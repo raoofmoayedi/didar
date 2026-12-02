@@ -130,7 +130,8 @@ def test_demo_cannot_supply_live_price_history_or_offer(client, mixed_catalog, d
     assert client.post(reverse("visit_offer", args=[fake.pk])).status_code == 404
 
 
-def test_live_activation_is_repeatable_and_preserves_real_data_and_history(mixed_catalog):
+def test_live_activation_is_repeatable_and_preserves_real_data_and_history(mixed_catalog, settings):
+    settings.CATALOG_NETWORK_ENABLED = True
     (real, store, source, _), (demo, demo_store, demo_source, _) = mixed_catalog
     history_ids = list(PriceObservation.objects.values_list("pk", flat=True))
     for _ in range(2):

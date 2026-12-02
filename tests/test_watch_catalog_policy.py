@@ -90,6 +90,44 @@ def test_home_watch_count_matches_public_catalog_and_hides_low_prices(client, wa
     assert Offer.objects.filter(pk=low.pk).exists()
 
 
+def test_hidden_network_and_console_minimum_cover_public_routes(client, watch_market, settings):
+    settings.CATALOG_NETWORK_ENABLED = False
+    settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN = 20_000_000
+    _, store, source = watch_market
+    console = Category.objects.create(slug="console", name="Console")
+    network = Category.objects.create(slug="network", name="Router")
+    console_market = console, store, source
+    low = add_offer(console_market, "cheap-console", 19_999_999)
+    equal = add_offer(console_market, "boundary-console", 20_000_000)
+    missing = add_offer(console_market, "unpriced-console", None)
+    product = BaseProduct.objects.create(
+        category=console, title="Linked console", identity_key="linked-console"
+    )
+    linked = add_offer(console_market, "linked-console", 25_000_000, product=product)
+    router = BaseProduct.objects.create(
+        category=network, title="Router", identity_key="hidden-router"
+    )
+    router_offer = add_offer((network, store, source), "router", 30_000_000, product=router)
+    home = client.get(reverse("home"))
+    assert "network" not in {c.slug for c in home.context["categories"]}
+    assert client.get(reverse("category", args=["network"])).status_code == 404
+    assert client.get(reverse("product", args=[router.pk])).status_code == 404
+    for offer in (low, missing, router_offer):
+        assert client.get(reverse("offer", args=[offer.pk])).status_code == 404
+    assert client.get(reverse("offer", args=[equal.pk])).status_code == 200
+    assert {o.pk for o in public_observed_offers()} == {equal.pk, linked.pk}
+    assert (
+        client.get(reverse("category", args=["console"])).context["display_total_result_count"] == 2
+    )
+    add_offer(console_market, "linked-console-cheap", 19_000_000, product=product)
+    assert client.get(reverse("product", args=[product.pk])).status_code == 404
+    assert client.get(reverse("offer", args=[linked.pk])).status_code == 404
+    assert client.get(reverse("api_product", args=[product.pk])).status_code == 404
+    assert {o.pk for o in public_observed_offers()} == {equal.pk}
+    assert client.get(reverse("store", args=[store.slug])).context["pending_count"] == 1
+    assert Offer.objects.filter(pk__in=[low.pk, router_offer.pk]).count() == 2
+
+
 def test_watch_replay_restores_actual_case_evidence_and_automatically_matches(watch_market):
     category, store, source = watch_market
     model = "watch series 11 44mm gps"

@@ -4,7 +4,8 @@ from copy import copy
 
 from django.conf import settings
 
-from catalog.models import CrawlRun
+from catalog.models import Category, CrawlRun
+from catalog.services.visibility import catalog_categories
 
 
 def refresh_wire_limit(config):
@@ -26,9 +27,10 @@ def existing_refresh_scope(source):
     cursor = (previous.coverage.get("refresh_cursor") or 0) if previous else 0
     if not isinstance(cursor, int):
         cursor = 0
-    pages = source.pages.filter(variants__is_current=True)
-    if not settings.CATALOG_CLOTHING_ENABLED:
-        pages = pages.exclude(variants__category__slug="clothing")
+    pages = source.pages.filter(
+        variants__is_current=True,
+        variants__category__in=Category.objects.filter(catalog_categories()),
+    )
     pages = pages.order_by("pk").values_list("pk", "external_id", "url").distinct()
     limit = settings.CRAWL_EXISTING_BATCH_SIZE
     selected = list(pages.filter(pk__gt=cursor)[:limit])

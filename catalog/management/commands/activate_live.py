@@ -15,6 +15,8 @@ class Command(BaseCommand):
         for order, (slug, profile) in enumerate(PROFILES.items()):
             if slug == "clothing" and not settings.CATALOG_CLOTHING_ENABLED:
                 continue
+            if slug == "network" and not settings.CATALOG_NETWORK_ENABLED:
+                continue
             Category.objects.get_or_create(
                 slug=slug,
                 defaults={
@@ -33,6 +35,10 @@ class Command(BaseCommand):
                 f"{sources} demo sources. Historical evidence retained."
             )
         )
+        if not settings.CATALOG_NETWORK_ENABLED:
+            Source.objects.filter(config__defaults__category="network", enabled=True).update(
+                enabled=False, crawl_lease_token="", crawl_lease_expires_at=None
+            )
         if not settings.CATALOG_CLOTHING_ENABLED:
             clothing_sources = Source.objects.filter(adapter__in=("clothing", "modiseh"))
             sources = clothing_sources.filter(

@@ -144,6 +144,8 @@ def test_explicit_color_filter_works_for_every_category_without_rewriting_raw_la
     make_offer, category, settings
 ):
     settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 0  # Exercise color matching with synthetic prices.
+    settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN = 0
+    settings.CATALOG_NETWORK_ENABLED = True
     first = make_offer(category, "first", "ابی", 100)
     second = make_offer(category, "second", "Blue", 120)
     make_offer(category, "shade", "آبی یخی", 90)

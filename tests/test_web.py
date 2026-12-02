@@ -1003,6 +1003,8 @@ def test_home_preserves_configured_order_across_all_categories(client, market, s
     # This fixture creates price-less demonstration products; test ordering
     # independently of the production watch price floor.
     settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 0
+    settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN = 0
+    settings.CATALOG_NETWORK_ENABLED = True
     expected = list(PROFILES)
     for index, slug in enumerate(expected):
         category, _ = Category.objects.update_or_create(

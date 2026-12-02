@@ -17,34 +17,48 @@ def live_data(*prefixes):
 
 
 def catalog_categories(prefix=""):
-    if settings.CATALOG_CLOTHING_ENABLED:
-        return Q()
-    return ~Q(**{f"{prefix}slug": "clothing"})
+    hidden = []
+    if not settings.CATALOG_CLOTHING_ENABLED:
+        hidden.append("clothing")
+    if not settings.CATALOG_NETWORK_ENABLED:
+        hidden.append("network")
+    return ~Q(**{f"{prefix}slug__in": hidden}) if hidden else Q()
+
+
+def category_price_floors():
+    return {
+        slug: minimum
+        for slug, minimum in {
+            "watch": settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
+            "console": settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN,
+        }.items()
+        if minimum
+    }
 
 
 def public_offer_price_scope(prefix=""):
-    """Keep inexpensive watches out of every public offer route, not just search."""
-    minimum = settings.CATALOG_WATCH_MIN_PRICE_TOMAN
-    if not minimum:
-        return Q()
-    return ~Q(**{f"{prefix}variant__category__slug": "watch"}) | Q(
-        **{f"{prefix}price_toman__gte": minimum}
-    )
+    """Apply the same category price floors to every public offer route."""
+    scope = Q()
+    for slug, minimum in category_price_floors().items():
+        scope &= ~Q(**{f"{prefix}variant__category__slug": slug}) | Q(
+            **{f"{prefix}price_toman__gte": minimum}
+        )
+    return scope
 
 
 def live_products(prefix="", *, apply_price_floor=True):
     visible = live_data(prefix) & catalog_categories(f"{prefix}category__")
-    minimum = settings.CATALOG_WATCH_MIN_PRICE_TOMAN
-    if not minimum or not apply_price_floor:
+    floors = category_price_floors()
+    if not floors or not apply_price_floor:
         return visible
     from catalog.models import Offer
 
-    # A merged watch is not an expensive product merely because we hid its
+    # A merged item is not an expensive product merely because we hid its
     # cheapest merchant. Check its complete current public price cohort first.
     prices = Offer.objects.filter(
         live_data("seller__", "variant__page__source__store__"),
         compatible_authenticity(),
-        variant__product__category__slug="watch",
+        variant__product__category__slug__in=floors,
         variant__product__isnull=False,
         variant__is_current=True,
         variant__page__source__enabled=True,
@@ -53,17 +67,21 @@ def live_products(prefix="", *, apply_price_floor=True):
         price_toman__gt=0,
         last_seen_at__lte=timezone.now() + timedelta(minutes=5),
     )
-    # Aggregate the watch cohort once rather than scanning price rows twice for
+    # Aggregate all restricted categories once rather than scanning price rows for
     # every product/offer in the outer catalog query.
+    qualifies = Q()
+    for slug, minimum in floors.items():
+        qualifies |= Q(variant__product__category__slug=slug, lowest__gte=minimum)
     qualifying = (
         prices.order_by()
-        .values("variant__product_id")
+        .values("variant__product_id", "variant__product__category__slug")
         .annotate(lowest=Min("price_toman"))
-        .filter(lowest__gte=minimum)
+        .filter(qualifies)
         .values("variant__product_id")
     )
     return visible & (
-        ~Q(**{f"{prefix}category__slug": "watch"}) | Q(**{f"{prefix}pk__in": Subquery(qualifying)})
+        ~Q(**{f"{prefix}category__slug__in": floors})
+        | Q(**{f"{prefix}pk__in": Subquery(qualifying)})
     )
 
 

@@ -256,6 +256,8 @@ def test_complete_seed_is_repeatable_and_web_api_has_configured_categories(setti
     settings.DATA_DIR = tmp_path
     settings.DEBUG = True
     settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 0  # Synthetic demo prices, not merchandising policy.
+    settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN = 0
+    settings.CATALOG_NETWORK_ENABLED = True
     output = StringIO()
     call_command("seed_demo", demo_user=True, stdout=output)
     assert Category.objects.count() == len(PROFILES) == 11

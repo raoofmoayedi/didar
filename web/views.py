@@ -530,7 +530,9 @@ def _search_facets(current_category):
             current_category.pk if current_category else None,
             settings.CATALOG_DEMO_ENABLED,
             settings.CATALOG_CLOTHING_ENABLED,
+            settings.CATALOG_NETWORK_ENABLED,
             settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
+            settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN,
             settings.CATALOG_HIDE_UNPRICED,
         )
     )
@@ -556,7 +558,7 @@ def _search_facets(current_category):
     )
     if current_category:
         variants = variants.filter(category=current_category)
-    elif not settings.CATALOG_CLOTHING_ENABLED:
+    else:
         variants = variants.filter(catalog_categories("category__"))
     stores = list(
         Store.objects.filter(live_data(), is_active=True).filter(Exists(variants)).order_by("name")
@@ -885,14 +887,12 @@ def store_detail(request, slug):
     page = Paginator(products, 12).get_page(request.GET.get("page"))
     decorate(page.object_list)
     pending_count = (
-        SourceVariant.objects.filter(
-            page__source__store=store,
-            page__source__enabled=True,
-            is_current=True,
-            product__isnull=True,
-            status__in=["review", "unmatched"],
+        public_observed_offers(unlinked_only=True, include_unpriced=True)
+        .filter(
+            variant__page__source__store=store,
+            variant__status__in=["review", "unmatched"],
         )
-        .values("page_id")
+        .values("variant__page_id")
         .order_by()
         .distinct()
         .count()

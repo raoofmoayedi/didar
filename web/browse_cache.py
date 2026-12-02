@@ -38,7 +38,9 @@ def public_browse_cache(view=None, *, include_queries=False):
                     request.META.get("QUERY_STRING", "") if include_queries else "",
                     settings.CATALOG_DEMO_ENABLED,
                     settings.CATALOG_CLOTHING_ENABLED,
+                    settings.CATALOG_NETWORK_ENABLED,
                     settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
+                    settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN,
                     settings.CATALOG_HIDE_UNPRICED,
                     settings.CATALOG_NON_APPLE_REGISTRY_DEFAULT,
                 )
