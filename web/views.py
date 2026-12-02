@@ -75,6 +75,7 @@ from catalog.services.visibility import (
 )
 from ingestion.monitoring import crawl_health
 from ingestion.product_images import CONTENT_TYPES, image_file
+from web.browse_cache import public_browse_cache
 from web.forms import QUERY_FILTER_FIELDS, OfferFilterForm, ReportForm, ReviewQueueForm, SearchForm
 from web.url_safety import display_image_url, safe_http_url, source_product_url
 
@@ -199,6 +200,7 @@ def product_image(request, key, extension):
 
 
 @require_GET
+@public_browse_cache
 def home(request):
     categories = list(
         Category.objects.filter(catalog_categories())
@@ -382,6 +384,7 @@ def search_filter_chips(form, products):
 
 
 @require_GET
+@public_browse_cache
 def search(request, category_slug=None):
     form, products, page = search_data(request, category_slug)
     current_category = Category.objects.filter(

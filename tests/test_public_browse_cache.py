@@ -1,0 +1,86 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from django.contrib.auth.models import AnonymousUser
+from django.http import HttpResponse
+
+from web.browse_cache import _browse_cache, public_browse_cache
+
+
+@pytest.fixture
+def cached_view(settings):
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
+    _browse_cache.clear()
+    render = Mock(side_effect=lambda request: HttpResponse(f"render {render.call_count}"))
+    yield public_browse_cache(render), render
+    _browse_cache.clear()
+
+
+def anonymous_request(rf, path="/", *, cookies=None, authenticated=False, session_key=None):
+    request = rf.get(path)
+    request.user = SimpleNamespace(is_authenticated=True) if authenticated else AnonymousUser()
+    request.session = SimpleNamespace(session_key=session_key, modified=False)
+    request.COOKIES = cookies or {}
+    return request
+
+
+def test_reuses_only_same_public_unfiltered_page(rf, cached_view, settings):
+    view, render = cached_view
+    first = view(anonymous_request(rf))
+    second = view(anonymous_request(rf, cookies={settings.CSRF_COOKIE_NAME: "empty"}))
+    assert first.content == second.content and render.call_count == 1
+    assert view(anonymous_request(rf, "/category/phone/")).content != first.content
+    for _ in range(2):
+        view(anonymous_request(rf, "/category/phone/?brand=Apple"))
+    assert render.call_count == 4
+
+
+@pytest.mark.parametrize(
+    "private_state",
+    [{"authenticated": True}, {"session_key": "example"}, {"cookies": {"messages": "x"}}],
+)
+def test_never_uses_or_populates_cache_for_private_state(rf, cached_view, private_state):
+    view, render = cached_view
+    public = view(anonymous_request(rf))
+    for _ in range(2):
+        response = view(anonymous_request(rf, **private_state))
+        assert response.content != public.content
+    assert render.call_count == 3
+    assert view(anonymous_request(rf)).content == public.content
+
+
+def test_does_not_cache_tokens_cookies_errors_or_private_headers(rf, cached_view):
+    view, render = cached_view
+    responses = [
+        HttpResponse('<input name="csrfmiddlewaretoken">'),
+        HttpResponse("missing", status=404),
+        HttpResponse("private", headers={"Cache-Control": "no-store"}),
+        HttpResponse("cookie"),
+    ]
+    responses[-1].set_cookie("test", "secret")
+    render.side_effect = responses
+    for response in responses:
+        assert view(anonymous_request(rf)) is response
+    assert render.call_count == 4
+
+
+@pytest.mark.django_db
+def test_home_cache_does_not_leak_anonymous_markup_to_signed_in_user(
+    client, settings, django_user_model
+):
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
+    _browse_cache.clear()
+    try:
+        first = client.get("/")
+        cached = client.get("/")
+        assert first.status_code == cached.status_code == 200
+        assert first.content == cached.content and cached.context is None
+        user = django_user_model.objects.create_user(username="cache-user")
+        client.force_login(user)
+        signed_in = client.get("/")
+        assert signed_in.status_code == 200
+        assert b"csrfmiddlewaretoken" in signed_in.content
+        assert signed_in.content != cached.content
+    finally:
+        _browse_cache.clear()

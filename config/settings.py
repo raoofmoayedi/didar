@@ -5,6 +5,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
 DEBUG = os.getenv("DJANGO_DEBUG", "1") == "1"
+CATALOG_PUBLIC_CACHE_SECONDS = min(
+    60, max(0, int(os.getenv("CATALOG_PUBLIC_CACHE_SECONDS", "0" if DEBUG else "30")))
+)
 CATALOG_DEMO_ENABLED = DEBUG and os.getenv("CATALOG_DEMO_ENABLED", "0") == "1"
 CATALOG_CLOTHING_ENABLED = DEBUG
 CRAWL_TRAFFIC_DAILY_MIB = int(os.getenv("CRAWL_TRAFFIC_DAILY_MIB", "-1" if DEBUG else "0"))
