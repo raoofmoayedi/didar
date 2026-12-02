@@ -89,7 +89,6 @@ def public_catalog_products():
     priced = (
         Offer.objects.filter(
             live_data("seller__", "variant__page__source__store__"),
-            compatible_authenticity(),
             variant__product__isnull=False,
             variant__is_current=True,
             variant__page__source__enabled=True,
@@ -100,6 +99,7 @@ def public_catalog_products():
         )
         .order_by()
         .values("variant__product_id")
+        .distinct()
     )
     return visible & Q(pk__in=Subquery(priced))
 
