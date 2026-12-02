@@ -33,6 +33,7 @@ from catalog.profiles import (
 
 from .crawlers import CrawlerRegistry
 from .deterministic_claims import materialize_selected_claims
+from .existing_refresh import existing_refresh_scope
 from .http import validate_source_url
 from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
@@ -660,11 +661,23 @@ def crawl_source(source, *, dry_run=False):
         },
     }
     crawler = None
+    refresh_coverage = None
     try:
-        crawler = CrawlerRegistry.get(source.adapter)(source)
-        for record in crawler.records():
+        scoped_source = source
+        existing_ids = None
+        if settings.CRAWL_EXISTING_ONLY:
+            scoped_source, existing_ids, refresh_coverage = existing_refresh_scope(source)
+        records = ()
+        if existing_ids is None or existing_ids:
+            crawler = CrawlerRegistry.get(source.adapter)(scoped_source)
+            records = crawler.records()
+        else:
+            summary["coverage"]["complete_within_configured_scope"] = True
+        for record in records:
             summary["discovered"] += 1
             try:
+                if existing_ids is not None and str(record.get("external_id")) not in existing_ids:
+                    raise RecordError("Existing-only refresh cannot create a new product page")
                 variants = ingest_record(source, record, dry_run=dry_run)
                 summary["processed"] += 1
                 summary["variants"] += len(variants)
@@ -693,8 +706,11 @@ def crawl_source(source, *, dry_run=False):
         summary["failed"] += len(crawler.errors)
         summary["errors"].extend(crawler.errors)
         summary["coverage"].update(crawler.coverage)
+    if refresh_coverage is not None:
+        summary["coverage"].update(refresh_coverage)
     if (
         not dry_run
+        and not settings.CRAWL_EXISTING_ONLY
         and isinstance(source.config, dict)
         and source.config.get("cache_images") is True
         and not source.store.is_demo

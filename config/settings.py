@@ -17,6 +17,8 @@ CATALOG_NON_APPLE_REGISTRY_DEFAULT = (
 )
 CRAWL_TRAFFIC_DAILY_MIB = int(os.getenv("CRAWL_TRAFFIC_DAILY_MIB", "-1" if DEBUG else "0"))
 CRAWL_TRAFFIC_MONTHLY_MIB = int(os.getenv("CRAWL_TRAFFIC_MONTHLY_MIB", "-1" if DEBUG else "5120"))
+CRAWL_EXISTING_ONLY = os.getenv("CRAWL_EXISTING_ONLY", "0") == "1"
+CRAWL_EXISTING_BATCH_SIZE = min(500, max(1, int(os.getenv("CRAWL_EXISTING_BATCH_SIZE", "50"))))
 CRAWL_IMAGE_REFRESH_DAYS = int(os.getenv("CRAWL_IMAGE_REFRESH_DAYS", "1" if DEBUG else "0"))
 CRAWL_IMAGE_DOWNLOAD_ENABLED = (
     os.getenv("CRAWL_IMAGE_DOWNLOAD_ENABLED", "1" if DEBUG else "0") == "1"
@@ -133,6 +135,8 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 21600.0,
     },
 }
+if CRAWL_EXISTING_ONLY:
+    CELERY_BEAT_SCHEDULE.pop("discover-phone-merchants", None)
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "auto")
 LLM_BASE_URL = os.getenv(

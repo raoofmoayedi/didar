@@ -1,0 +1,51 @@
+"""Bounded round-robin refresh of already recorded retailer product pages."""
+
+from copy import copy
+
+from django.conf import settings
+
+from catalog.models import CrawlRun
+
+
+def existing_refresh_scope(source):
+    previous = (
+        CrawlRun.objects.filter(source=source, coverage__scope="existing_pages_refresh")
+        .exclude(status="running")
+        .order_by("-pk")
+        .first()
+    )
+    cursor = (previous.coverage.get("refresh_cursor") or 0) if previous else 0
+    if not isinstance(cursor, int):
+        cursor = 0
+    pages = source.pages.filter(variants__is_current=True)
+    if not settings.CATALOG_CLOTHING_ENABLED:
+        pages = pages.exclude(variants__category__slug="clothing")
+    pages = pages.order_by("pk").values_list("pk", "external_id", "url").distinct()
+    limit = settings.CRAWL_EXISTING_BATCH_SIZE
+    selected = list(pages.filter(pk__gt=cursor)[:limit])
+    if len(selected) < limit:
+        selected += list(pages.filter(pk__lte=cursor)[: limit - len(selected)])
+    configured = {
+        entry["url"]: entry
+        for entry in source.config.get("urls", [])
+        if isinstance(entry, dict) and "url" in entry
+    }
+    scoped = copy(source)
+    scoped.config = {
+        **source.config,
+        "urls": [configured.get(url, url) for _, _, url in selected],
+        "cache_images": False,
+        "respect_robots": True,
+        "retries": 0,
+    }
+    scoped.config.pop("discovery", None)
+    return (
+        scoped,
+        {external_id for _, external_id, _ in selected},
+        {
+            "scope": "existing_pages_refresh",
+            "refresh_cursor": selected[-1][0] if selected else cursor,
+            "selected_existing_pages": len(selected),
+            "bounded_refresh": True,
+        },
+    )

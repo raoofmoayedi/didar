@@ -30,6 +30,8 @@ MATCH_RECOVERY_LIMIT = 1000
 def discover_phone_merchants():
     from .merchants import discover_merchants
 
+    if settings.CRAWL_EXISTING_ONLY:
+        return {"status": "existing_only"}
     if not traffic_available():
         return {"status": "traffic_paused"}
     return discover_merchants()

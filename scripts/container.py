@@ -38,7 +38,8 @@ def main():
             "config.celery:app",
             "worker",
             "--loglevel=INFO",
-            "--concurrency=2",
+            f"--concurrency={min(4, max(1, int(os.getenv('CELERY_WORKER_CONCURRENCY', '2'))))}",
+            "--prefetch-multiplier=1",
         ]
     elif role == "beat":
         command = [
