@@ -1,6 +1,6 @@
 {% extends 'web/base.html' %}{% load static %}
 {% block title %}ثبت‌نام در دیدار{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}?v=2">{% endblock %}
 {% block content %}
 <section class="panel form-page account-form-page">
   <span class="eyebrow red">حساب کاربری</span><h1>ثبت‌نام در دیدار</h1>
@@ -11,7 +11,7 @@
     <button type="submit" class="button">ساخت حساب</button>
   </form>
   {% if sms_login_available %}<p class="account-switch"><a href="{% url 'sms_login' %}">ساخت حساب با شمارهٔ موبایل</a></p>{% endif %}
-  <p class="account-switch">حساب دارید؟ <a href="{% url 'login' %}">وارد شوید</a></p>
+  <p class="account-switch">حساب دارید؟ <a class="button secondary small" href="{% url 'login' %}">وارد شوید</a></p>
   <a class="back-link" href="{% url 'home' %}">بازگشت به کاتالوگ ←</a>
 </section>
 {% endblock %}

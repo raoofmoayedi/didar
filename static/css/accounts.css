@@ -12,6 +12,7 @@
 .account-errors .errorlist{list-style:none;margin:0;padding:0}
 .account-switch{text-align:center;margin:24px 0 0;line-height:2}
 .account-switch a{color:var(--red-dark);font-weight:650;text-decoration:underline;text-underline-offset:4px}
+.account-switch .button{display:inline-flex;min-height:40px;margin-inline-start:6px;text-decoration:none;color:var(--ink);align-items:center;justify-content:center}
 .account-actions{display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:24px}
 .account-page{max-width:1000px;margin:24px auto}
 .account-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:24px}

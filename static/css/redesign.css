@@ -53,7 +53,13 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;font-size:14px;line-height:1.85}h1,
 .header-logout{display:flex;margin:0}
 .header-logout .header-link{background:#fff;font-family:inherit;cursor:pointer}
 .login-page .errorlist{list-style:none;margin:0;padding:0}
-.footer-site-links{display:flex;flex-direction:column;gap:10px}
+.footer-site-links{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
+.footer-site-links .button{min-height:40px;padding:7px 13px;white-space:normal;text-align:center}
+.back-link{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:7px 15px;margin-block-start:18px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink);font-weight:650;text-decoration:none;max-width:100%;text-align:center}
+.back-link:hover{background:var(--bg);border-color:var(--muted);color:var(--ink)}
+.header-actions .header-account-button{display:inline-flex;justify-content:center;align-items:center;min-height:42px;padding:8px 15px;border:1px solid #29495f;border-radius:9px;background:#29495f;color:#fff;font-weight:650;white-space:nowrap}
+.header-actions .header-account-button:hover{background:#1d3548;color:#fff;border-color:#1d3548}
+@media(max-width:760px){.footer-site-links{justify-content:center}.header-actions .header-account-button{min-height:36px;padding:5px 10px}}
 @media(max-width:760px){.header-actions.has-staff-links{flex-basis:100%;margin-right:0;justify-content:flex-start;flex-wrap:wrap;gap:12px}}
 .observed-price-status{display:flex;flex-direction:column;gap:3px;margin-top:8px;font-size:12px;line-height:1.8;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
 .detail-price .observed-price-status{font-size:13px}
