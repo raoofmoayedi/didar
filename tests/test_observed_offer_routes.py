@@ -98,8 +98,18 @@ def test_unmatched_offer_price_is_visible_without_changing_review_or_match(
     assert not MatchDecision.objects.exists()
 
 
-def test_pending_offer_is_visible_on_home_and_category_pages(client, pending_offer):
-    for url in (reverse("home"), reverse("search"), reverse("category", args=["phone"])):
+def test_home_only_displays_catalog_and_keeps_pending_offers_searchable(client, pending_offer):
+    response = client.get(reverse("home"))
+    assert response.status_code == 200
+    html = response.content.decode()
+    assert pending_offer.variant.title not in html
+    assert "آخرین قیمت‌های فروشگاه‌ها" not in html
+    assert "تطبیق مشخصات بررسی نشده" not in html
+    assert "۲۰,۰۰۰,۰۰۰" not in html
+    assert response.context["product_count"] == 0
+    assert response.context["categories"][0].product_count == 0
+    assert "observed_offers" not in response.context
+    for url in (reverse("search"), reverse("category", args=["phone"])):
         response = client.get(url)
         assert response.status_code == 200
         html = response.content.decode()

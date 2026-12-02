@@ -1,4 +1,3 @@
-from collections import Counter
 from datetime import timedelta
 from functools import wraps
 from urllib.parse import urlencode
@@ -242,54 +241,11 @@ def home(request):
     ):
         featured.setdefault(product.category_id, product)
     products = [featured[category.pk] for category in categories if category.pk in featured]
-    now = timezone.now()
-    stale_before = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
-    observed = public_observed_offers(now=now, unlinked_only=True)
-    rows = list(
-        observed.order_by().values_list(
-            "variant__page_id",
-            "variant__category_id",
-            "last_seen_at",
-            "availability",
-            "price_toman",
-            "pk",
-        )
-    )
-    counts = Counter(row[1] for row in rows)
-    for category in categories:
-        category.observed_offer_count = counts[category.pk]
-
-    # Select the home cards using scalar rows. Full product and source records
-    # are needed only for the selected pages and their clothing options.
-    pages = {}
-    for page_id, _, seen, stock, price, pk in sorted(
-        rows, key=lambda row: (row[2] < stale_before, row[3] != "in_stock", row[4], row[5])
-    ):
-        pages.setdefault(page_id, (seen < stale_before, stock != "in_stock", -seen.timestamp()))
-    selected_ids = sorted(pages, key=pages.get)[:12]
-    selected_offers = list(observed.filter(variant__page_id__in=selected_ids).order_by("pk"))
-    for offer in selected_offers:
-        offer.is_stale = offer.last_seen_at < stale_before
-    selected_offers.sort(
-        key=lambda o: (o.is_stale, o.availability != "in_stock", o.price_toman, o.pk)
-    )
-    observed_by_page = {}
-    for item in group_source_offers(selected_offers):
-        offer = item.representative if isinstance(item, ClothingGroup) else item
-        observed_by_page.setdefault(offer.variant.page_id, item)
-    featured_display = [observed_by_page[pk] for pk in selected_ids if pk in observed_by_page]
-    featured_offers = [
-        item.representative if isinstance(item, ClothingGroup) else item
-        for item in featured_display
-    ]
     return render(
         request,
         "web/home.html",
         {
             "products": products,
-            "observed_offers": featured_offers[:12],
-            "observed_display": featured_display,
-            "observed_offer_count": len(rows),
             "categories": categories,
             "product_count": active_products.count(),
             "store_count": Store.objects.filter(live_data(), is_active=True).count(),
