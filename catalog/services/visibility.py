@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Min, Q, Subquery
 from django.utils import timezone
 
 from catalog.profiles import REPLICA_PATTERN
@@ -44,7 +44,8 @@ def live_products(prefix="", *, apply_price_floor=True):
     prices = Offer.objects.filter(
         live_data("seller__", "variant__page__source__store__"),
         compatible_authenticity(),
-        variant__product_id=OuterRef(f"{prefix}pk"),
+        variant__product__category__slug="watch",
+        variant__product__isnull=False,
         variant__is_current=True,
         variant__page__source__enabled=True,
         variant__page__source__store__is_active=True,
@@ -52,12 +53,17 @@ def live_products(prefix="", *, apply_price_floor=True):
         price_toman__gt=0,
         last_seen_at__lte=timezone.now() + timedelta(minutes=5),
     )
+    # Aggregate the watch cohort once rather than scanning price rows twice for
+    # every product/offer in the outer catalog query.
+    qualifying = (
+        prices.order_by()
+        .values("variant__product_id")
+        .annotate(lowest=Min("price_toman"))
+        .filter(lowest__gte=minimum)
+        .values("variant__product_id")
+    )
     return visible & (
-        ~Q(**{f"{prefix}category__slug": "watch"})
-        | (
-            Q(Exists(prices.filter(price_toman__gte=minimum)))
-            & ~Q(Exists(prices.filter(price_toman__lt=minimum)))
-        )
+        ~Q(**{f"{prefix}category__slug": "watch"}) | Q(**{f"{prefix}pk__in": Subquery(qualifying)})
     )
 
 
