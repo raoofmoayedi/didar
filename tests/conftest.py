@@ -9,6 +9,7 @@ def catalog_fixture_policy(settings):
     # Older fixtures exercise history and matching with arbitrary small prices.
     # Retention policy tests explicitly enable real price floors and pruning.
     settings.CATALOG_PHONE_MIN_PRICE_TOMAN = 0
+    settings.CATALOG_AUDIO_MIN_PRICE_TOMAN = 0
     settings.CATALOG_PRUNE_HIDDEN_ENABLED = False
     settings.CRAWL_NIGHT_ONLY = False
 

@@ -554,6 +554,7 @@ def _search_facets(current_category):
             settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
             settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN,
             settings.CATALOG_PHONE_MIN_PRICE_TOMAN,
+            settings.CATALOG_AUDIO_MIN_PRICE_TOMAN,
             settings.CATALOG_HIDE_UNPRICED,
         )
     )

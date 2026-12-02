@@ -143,6 +143,7 @@ def category_price_floors():
         slug: minimum
         for slug, minimum in {
             "phone": settings.CATALOG_PHONE_MIN_PRICE_TOMAN,
+            "audio": settings.CATALOG_AUDIO_MIN_PRICE_TOMAN,
             "watch": settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
             "console": settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN,
         }.items()

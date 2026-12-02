@@ -54,6 +54,7 @@ def public_browse_cache(view=None, *, include_queries=False):
                     settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
                     settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN,
                     settings.CATALOG_PHONE_MIN_PRICE_TOMAN,
+                    settings.CATALOG_AUDIO_MIN_PRICE_TOMAN,
                     settings.CATALOG_HIDE_UNPRICED,
                     settings.CATALOG_NON_APPLE_REGISTRY_DEFAULT,
                 )

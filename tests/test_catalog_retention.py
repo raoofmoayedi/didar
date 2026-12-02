@@ -32,6 +32,7 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def market(settings):
     settings.CATALOG_PHONE_MIN_PRICE_TOMAN = 10_000_000
+    settings.CATALOG_AUDIO_MIN_PRICE_TOMAN = 1_000_000
     settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 10_000_000
     settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN = 20_000_000
     settings.CATALOG_PRUNE_HIDDEN_ENABLED = True
@@ -185,3 +186,25 @@ def test_background_prune_skips_active_crawl(market):
     )
     assert prune_hidden_catalog_task()["status"] == "busy"
     assert Offer.objects.filter(pk=hidden.pk).exists()
+
+
+def test_audio_price_floor_removes_only_ineligible_headphone_listings(market):
+    low = listing(market, "audio", "cheap-headset", 999_999)
+    boundary = listing(market, "audio", "boundary-headset", 1_000_000)
+    other = listing(market, "monitor", "other-product", 500_000)
+    assert set(public_observed_offers().values_list("pk", flat=True)) == {boundary.pk, other.pk}
+    assert prune_hidden_catalog(apply=True)["removed"]["offers"] == 1
+    assert not SourceVariant.objects.filter(pk=low.variant_id).exists()
+    assert set(Offer.objects.values_list("pk", flat=True)) == {boundary.pk, other.pk}
+    record = {
+        "external_id": "new-cheap-headset",
+        "url": "https://shop.example/new-cheap-headset",
+        "title": "Budget headset",
+        "category": "audio",
+        "brand": "test",
+        "model": "headset",
+        "price": 999_999,
+        "currency": "IRT",
+    }
+    assert ingest_record(market, record) == []
+    assert not ProductPage.objects.filter(external_id="new-cheap-headset").exists()
