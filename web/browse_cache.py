@@ -35,6 +35,7 @@ def public_browse_cache(view):
                     settings.CATALOG_DEMO_ENABLED,
                     settings.CATALOG_CLOTHING_ENABLED,
                     settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
+                    settings.CATALOG_HIDE_UNPRICED,
                 )
             ).encode()
         ).hexdigest()

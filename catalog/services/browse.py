@@ -19,7 +19,7 @@ from catalog.services.observed_pricing import (
     public_observed_offers,
 )
 from catalog.services.price_display import attach_price_display
-from catalog.services.visibility import live_products
+from catalog.services.visibility import public_catalog_products
 
 PAGE_SIZE = 12
 BROWSE_BATCH_SIZE = 24
@@ -39,7 +39,7 @@ def attach_browse_prices(products, *, now=None):
 
 
 def browse_product_page(category, page_number, *, now=None):
-    products = BaseProduct.objects.filter(live_products(), is_active=True).select_related(
+    products = BaseProduct.objects.filter(public_catalog_products(), is_active=True).select_related(
         "category", "family"
     )
     if category:
@@ -66,7 +66,11 @@ def browse_product_page(category, page_number, *, now=None):
         # tiny batch. Grow progressively while the requested page is unresolved.
         offset += batch_size
         batch_size *= 2
-    return Page((priced + unpriced)[start:end], window.number, paginator)
+    return Page(
+        (priced if settings.CATALOG_HIDE_UNPRICED else priced + unpriced)[start:end],
+        window.number,
+        paginator,
+    )
 
 
 def browse_source_pages(category, offer_page, group_page=None, *, now=None):

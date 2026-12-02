@@ -568,6 +568,33 @@ def test_inactive_product_is_hidden_from_public_and_api(client, market):
     assert client.get(reverse("api_search")).json()["count"] == 0
 
 
+def test_public_catalog_hides_unpriced_products_and_internal_identifiers(client, market, settings):
+    settings.CATALOG_HIDE_UNPRICED = True
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 0
+    product = market["product"]
+    product.attributes = {**product.attributes, "part_number": "INTERNAL-123", "gtin": "12345678"}
+    product.save(update_fields=["attributes"])
+    empty = BaseProduct.objects.create(
+        category=product.category,
+        title="Unpriced test item",
+        brand="test",
+        model="unpriced",
+        identity_key="unpriced-test",
+    )
+    response = client.get(reverse("product", args=[product.pk]))
+    assert response.status_code == 200
+    assert "INTERNAL-123" not in response.content.decode()
+    assert "شماره قطعه سازنده" not in response.content.decode()
+    assert client.get(reverse("product", args=[empty.pk])).status_code == 404
+    assert client.get(reverse("api_product", args=[empty.pk])).status_code == 404
+    category = client.get(reverse("category", args=[product.category.slug]))
+    assert category.context["result_count"] == 1
+    assert "Unpriced test item" not in category.content.decode()
+    assert (
+        client.get(reverse("api_search"), {"category": product.category.slug}).json()["count"] == 1
+    )
+
+
 def test_history_handles_single_flat_and_empty_series():
     from web.views import history_chart
 
@@ -751,7 +778,9 @@ def test_source_link_belongs_to_the_displayed_price_and_registration(
     assert detail.context["display_summary"]["min_price"] == amount
 
 
-def test_unavailable_product_shows_observed_price_and_source_without_comparison_claim(client, market):
+def test_unavailable_product_shows_observed_price_and_source_without_comparison_claim(
+    client, market
+):
     market["product"].is_demo = market["store"].is_demo = False
     market["product"].save()
     market["store"].save()

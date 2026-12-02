@@ -147,6 +147,8 @@ def family_variants(product, *, filters=None, explicit_filters=None, valid=True)
     options = []
     for sibling in siblings:
         price = summaries.get(sibling.pk, {}).get("min_price")
+        if settings.CATALOG_HIDE_UNPRICED and price is None:
+            continue
         url = reverse("product", args=[sibling.pk])
         sibling_query = query
         if valid and exact_clothing:
@@ -231,4 +233,6 @@ def source_variant_options(offer):
                 "stock_label": stock_label,
             }
         )
+    if settings.CATALOG_HIDE_UNPRICED:
+        options = [option for option in options if option["price"] is not None]
     return options if len({option["label"] for option in options}) > 1 else []

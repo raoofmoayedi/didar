@@ -51,7 +51,7 @@ from catalog.services.search_aliases import (
 from catalog.services.search_preferences import PREFERENCES, preference_score
 from catalog.services.search_spelling import _one_edit, repair_spelling
 from catalog.services.source_search import observed_model_names, search_source_offers
-from catalog.services.visibility import live_products
+from catalog.services.visibility import public_catalog_products
 from catalog.services.visual_search import visual_rank, visual_search
 
 _NUMBER_WORDS = dict(
@@ -451,7 +451,7 @@ def search_products(
     max_price = None if max_price in (None, "") else int(max_price)
     budgeted = min_price is not None or max_price is not None
     in_stock = in_stock or ("in_stock" not in overrides and inferred.get("in_stock", False))
-    qs = BaseProduct.objects.filter(live_products(), is_active=True).select_related(
+    qs = BaseProduct.objects.filter(public_catalog_products(), is_active=True).select_related(
         "category", "family"
     )
     if category:
@@ -797,6 +797,8 @@ def search_products(
         ):
             summary = empty_summary
         attach_price_display(product, rows, summary=summary)
+        if settings.CATALOG_HIDE_UNPRICED and product.display_price is None:
+            continue
         if filters.get("color") and product.display_price is None:
             continue
         product.matched_search_color = preferred_color if confirmed_color else ""

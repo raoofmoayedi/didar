@@ -32,7 +32,7 @@ from catalog.models import (
     SourceVariant,
     Store,
 )
-from catalog.profiles import CLOTHING_ATTRIBUTES, PROFILES, UNKNOWN
+from catalog.profiles import CLOTHING_ATTRIBUTES, LABELS, PROFILES, UNKNOWN, normalize_text
 from catalog.services.browse import attach_browse_prices, browse_product_page, browse_source_pages
 from catalog.services.clothing_groups import (
     ClothingGroup,
@@ -75,6 +75,7 @@ from catalog.services.visibility import (
     live_data,
     live_offers,
     live_products,
+    public_catalog_products,
 )
 from ingestion.monitoring import crawl_health
 from ingestion.product_images import CONTENT_TYPES, image_file
@@ -95,13 +96,53 @@ def staff_required(view):
     return wrapped
 
 
+INTERNAL_SPEC_FIELDS = {
+    "part_number",
+    "gtin",
+    "article_number",
+    "style_code",
+    "package_signature",
+    "revision",
+}
+INTERNAL_SPEC_LABELS = {normalize_text(LABELS[key]) for key in INTERNAL_SPEC_FIELDS} | {
+    "mpn",
+    "sku",
+    "ean",
+    "upc",
+    "gtin",
+    "part number",
+    "manufacturer part number",
+    "پارت نامبر",
+    "شماره قطعه",
+    "شناسه کالا",
+    "کد کالا",
+    "شناسه محصول",
+    "بارکد",
+    "کد محصول",
+}
+
+
+def useful_spec(label, value):
+    return (
+        normalize_text(label) not in INTERNAL_SPEC_LABELS
+        and value is not None
+        and (not isinstance(value, str) or normalize_text(value) not in UNKNOWN | {"-", "—"})
+    )
+
+
 def product_rows(product):
     labels = PROFILES.get(product.category.slug, {}).get("labels", {})
-    return [(labels[key], value) for key, value in product.attributes.items() if key in labels]
+    return [
+        (labels[key], value)
+        for key, value in product.attributes.items()
+        if key in labels and key not in INTERNAL_SPEC_FIELDS and useful_spec(labels[key], value)
+    ]
 
 
 def decorate(products):
     products = list(products)
+    for product in products:
+        product.hide_unpriced = settings.CATALOG_HIDE_UNPRICED
     quotes = observed_price_quotes([p for p in products if not hasattr(p, "observed_quotes")])
     summary_products = [p for p in products if not hasattr(p, "min_price")]
     summaries = catalog_summaries_from_quotes(
@@ -224,7 +265,7 @@ def product_image(request, key, extension):
 @public_browse_cache
 def home(request):
     categories = list(Category.objects.filter(catalog_categories()).order_by("order", "pk"))
-    active_products = BaseProduct.objects.filter(live_products(), is_active=True)
+    active_products = BaseProduct.objects.filter(public_catalog_products(), is_active=True)
     canonical_counts = dict(
         active_products.order_by()
         .values("category_id")
@@ -301,6 +342,8 @@ def home(request):
         for category_id, group in ranked.items()
     }
     products = [featured[category.pk] for category in categories if category.pk in featured]
+    if settings.CATALOG_HIDE_UNPRICED:
+        products = [p for p in products if p.display_price is not None]
     # Colors, images, source links and empty-stock labels are only rendered for
     # the final featured cards, not for every candidate in the shortlist.
     decorate(products)
@@ -485,7 +528,7 @@ def search(request, category_slug=None):
     current_category = Category.objects.filter(
         catalog_categories(), slug=category_slug or request.GET.get("category", "")
     ).first()
-    brands = BaseProduct.objects.filter(live_products(), is_active=True)
+    brands = BaseProduct.objects.filter(public_catalog_products(), is_active=True)
     source_brands = public_observed_offers(unlinked_only=True)
     if current_category:
         brands = brands.filter(category=current_category)
@@ -604,6 +647,8 @@ def product_detail(request, pk):
         replacement = replacement_source_offer(product)
         if replacement is not None:
             return redirect("offer", pk=replacement.pk)
+        if settings.CATALOG_HIDE_UNPRICED:
+            return render(request, "404.html", status=404)
     selected_color = filters.get("color", "")
     quotes = [
         offer
@@ -690,8 +735,10 @@ def product_detail(request, pk):
         if valid
         else []
     )
+    if settings.CATALOG_HIDE_UNPRICED:
+        color_options = [option for option in color_options if option.get("price") is not None]
     siblings = BaseProduct.objects.filter(
-        live_products(), is_active=True, category=product.category
+        public_catalog_products(), is_active=True, category=product.category
     ).exclude(pk=product.pk)
     if product.family_id:
         siblings = siblings.filter(family=product.family)
@@ -722,7 +769,11 @@ def product_detail(request, pk):
             "history": history,
             "chart": history_chart(history),
             "anomalies": price_anomalies(product, **filters, offers=offers) if valid else [],
-            "related": decorate(list(siblings[:4])),
+            "related": [
+                p
+                for p in decorate(list(siblings[:4]))
+                if not settings.CATALOG_HIDE_UNPRICED or p.display_price is not None
+            ],
             "family_variants": family_variants(
                 product, filters=filters, explicit_filters=request.GET, valid=valid
             ),
@@ -749,7 +800,7 @@ def compare(request):
                 error = "برای مقایسه دست‌کم دو محصول انتخاب کنید."
             else:
                 found = BaseProduct.objects.filter(
-                    live_products(), pk__in=ids, is_active=True
+                    public_catalog_products(), pk__in=ids, is_active=True
                 ).select_related("category")
                 by_id = {product.pk: product for product in found}
                 if len(by_id) != len(ids):
@@ -768,7 +819,10 @@ def compare(request):
         labels = PROFILES.get(products[0].category.slug, {}).get("labels", {})
         keys = list(
             dict.fromkeys(
-                key for product in products for key in product.attributes if key in labels
+                key
+                for product in products
+                for key in product.attributes
+                if key in labels and key not in INTERNAL_SPEC_FIELDS
             )
         )
         rows = [
@@ -795,7 +849,7 @@ def store_detail(request, slug):
     store = get_object_or_404(Store.objects.filter(live_data()), slug=slug, is_active=True)
     products = (
         BaseProduct.objects.filter(
-            live_products(),
+            public_catalog_products(),
             variants__category__in=Category.objects.filter(catalog_categories()),
             is_active=True,
             variants__is_current=True,
@@ -961,7 +1015,11 @@ def offer_detail(request, pk):
     ]
     # Extraction provenance and conflict structures belong to the review desk,
     # not the shopper's technical specification table.
-    specs.extend((labels[key], value) for key, value in attributes.items() if key in labels)
+    specs.extend(
+        (labels[key], value)
+        for key, value in attributes.items()
+        if key in labels and key not in INTERNAL_SPEC_FIELDS and useful_spec(labels[key], value)
+    )
     observation = (
         offer.observations.filter(snapshot__isnull=False)
         .select_related("snapshot")
@@ -982,6 +1040,7 @@ def offer_detail(request, pk):
                 and row["label"].strip()
                 and isinstance(row.get("value"), (str, int, float, bool))
                 and str(row["value"]).strip()
+                and useful_spec(row["label"], row["value"])
             )
         )
     offer.is_stale = offer.last_seen_at < timezone.now() - timedelta(
@@ -1272,6 +1331,8 @@ def api_product(request, pk):
     filters["registration"] = filters.get("registration") or None
     quote_filters = {key: filters[key] for key in filters if request.GET.get(key)}
     quotes = observed_price_quotes([product], **quote_filters).get(product.pk, [])
+    if settings.CATALOG_HIDE_UNPRICED and not request.GET and not quotes:
+        return JsonResponse({"error": "product_not_found"}, status=404)
     summary = summarize_offer_rows(eligible_observed_quotes(product, quotes, **filters))
     attach_price_display(product, quotes, summary=summary)
     attach_product_color_display(

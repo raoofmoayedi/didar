@@ -79,6 +79,31 @@ def live_offers(prefix="", *, apply_price_floor=True):
     )
 
 
+def public_catalog_products():
+    """Price-bearing candidates only; retain historical identities internally."""
+    visible = live_products()
+    if not settings.CATALOG_HIDE_UNPRICED:
+        return visible
+    from catalog.models import Offer
+
+    priced = (
+        Offer.objects.filter(
+            live_data("seller__", "variant__page__source__store__"),
+            compatible_authenticity(),
+            variant__product__isnull=False,
+            variant__is_current=True,
+            variant__page__source__enabled=True,
+            variant__page__source__store__is_active=True,
+            seller__is_active=True,
+            price_toman__gt=0,
+            last_seen_at__lte=timezone.now() + timedelta(minutes=5),
+        )
+        .order_by()
+        .values("variant__product_id")
+    )
+    return visible & Q(pk__in=Subquery(priced))
+
+
 def replica_entity(prefix):
     explicit = Q(**{f"{prefix}attributes__has_key": "authenticity"}) & Q(
         **{f"{prefix}attributes__authenticity": "replica"}
