@@ -70,6 +70,7 @@ from catalog.services.pricing import (
 )
 from catalog.services.search import record_interaction, search_products
 from catalog.services.search_aliases import normalize_search_brand
+from catalog.services.search_registry import BOOLEAN_FIELDS, search_registry
 from catalog.services.variant_navigation import family_variants, source_variant_options
 from catalog.services.visibility import (
     catalog_categories,
@@ -371,7 +372,10 @@ def _plain_digital_browse(query, data):
     ):
         return False
     return not any(
-        value is not None and value is not False and value != "" and value != []
+        value is not None
+        and (value is not False or name in BOOLEAN_FIELDS)
+        and value != ""
+        and value != []
         for name, value in data.items()
         if name not in {"category", "mode", "sort"}
     )
@@ -511,6 +515,8 @@ def search_filter_chips(form, products):
             label, value = "موجودی", "فقط موجود"
         elif name == "sort":
             value = dict(editor.fields["sort"].choices).get(value, value)
+        elif name in BOOLEAN_FIELDS:
+            value = "دارد" if value else "ندارد"
         elif name == "color" and products.color_is_preference:
             label = "رنگ دلخواه"
         add_chip(label, value, (name,))
@@ -591,7 +597,7 @@ def search(request, category_slug=None):
         brand_options = [selected_brand, *brands]
     technical_names = {"ram_gb", "storage_gb", "screen_inches", "connectivity", "edition"}
     if current_category:
-        technical_names &= set(PROFILES.get(current_category.slug, {}).get("identity", []))
+        technical_names = set(search_registry().get(current_category.slug, ()))
         technical_names.add("color")
         if current_category.slug == "clothing":
             technical_names.update(CLOTHING_ATTRIBUTES)

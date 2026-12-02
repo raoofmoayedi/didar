@@ -17,7 +17,6 @@ from catalog.models import BaseProduct, InteractionEvent, ProductRating
 from catalog.profiles import (
     BRAND_ALIASES,
     CLOTHING_ATTRIBUTES,
-    normalize_attributes,
     normalize_text,
 )
 from catalog.services.llm_search_fields import literal_match
@@ -32,7 +31,6 @@ from catalog.services.model_search import (
 from catalog.services.numeric_ranges import (
     RANGE_FIELDS,
     has_capacity_comparison,
-    matches_numeric_ranges,
 )
 from catalog.services.observed_pricing import catalog_summaries_from_quotes, observed_price_quotes
 from catalog.services.price_display import attach_price_display
@@ -55,9 +53,11 @@ from catalog.services.search_aliases import (
     supplementary_search_text,
 )
 from catalog.services.search_preferences import PREFERENCES, preference_score
+from catalog.services.search_registry import BOOLEAN_FIELDS, SPEC_FIELDS, search_registry
 from catalog.services.search_spelling import _one_edit, repair_spelling
 from catalog.services.sort_intent import extract_sort
 from catalog.services.source_search import observed_model_names, search_source_offers
+from catalog.services.spec_matching import compile_spec_filters, has_gpu_code
 from catalog.services.visibility import public_catalog_products
 from catalog.services.visual_search import visual_rank, visual_search
 
@@ -393,6 +393,7 @@ def search_products(
     **filters,
 ):
     overrides = frozenset(query_overrides)
+    registry = search_registry()
     normalized_query = normalize_display_query(query, category=category)
     controls = (
         interpret_search_controls(normalized_query, category=category) if mode == "hybrid" else {}
@@ -440,6 +441,12 @@ def search_products(
         **_parse_query(normalized_query, category=category, include_budget=price_intent is None),
         **model_filters,
     }
+    if not inferred.get("category") and controls.get("product_terms"):
+        product_scope = _parse_query(controls["product_terms"], include_budget=False).get(
+            "category"
+        )
+        if product_scope:
+            inferred["category"] = product_scope
     for field in model_range_bases | {RANGE_FIELDS[key][0] for key in ranges}:
         inferred.pop(field, None)
     inferred_category = inferred.get("category", "")
@@ -500,14 +507,7 @@ def search_products(
         ]
     requested = {
         key: filters.get(key) if filters.get(key) not in (None, "") else inferred[key]
-        for key in (
-            "ram_gb",
-            "storage_gb",
-            "screen_inches",
-            "connectivity",
-            "edition",
-            *CLOTHING_ATTRIBUTES,
-        )
+        for key in SPEC_FIELDS
         if filters.get(key) not in (None, "")
         or (key not in overrides and inferred.get(key) not in (None, ""))
     }
@@ -529,7 +529,9 @@ def search_products(
     # Preserve model-family evidence and every explicit model identifier.
     for field, phrase in model_phrases.items():
         if field == "color" or (
-            controls.get("model_phrase") and phrase in controls["model_phrase"]
+            field not in {"cpu", "gpu"}
+            and controls.get("model_phrase")
+            and phrase in controls["model_phrase"]
         ):
             continue
         if field in {"category", "brand"}:
@@ -574,19 +576,10 @@ def search_products(
     if "size" not in requested and "size" not in overrides and clothing_size:
         requested["size"] = clothing_size
     if requested or ranges:
-        matching = []
-        for product in products:
-            try:
-                wanted = normalize_attributes(product.category.slug, requested)
-            except ValueError:
-                continue
-            if (
-                wanted.keys() == requested.keys()
-                and all(product.attributes.get(key) == value for key, value in wanted.items())
-                and matches_numeric_ranges(product.category.slug, product.attributes, ranges)
-            ):
-                matching.append(product)
-        products = matching
+        matches = compile_spec_filters(requested, ranges, registry)
+        products = [
+            product for product in products if matches(product.category.slug, product.attributes)
+        ]
     if clothing_size:
         terms = _CLOTHING_SIZE.sub(" ", terms).strip()
     requested_model = (
@@ -596,6 +589,10 @@ def search_products(
         if category != "clothing"
         else None
     )
+    # Component identifiers left over after an unavailable/invalid LLM
+    # response must not masquerade as the model of a whole device.
+    if category in {"laptop", "phone", "tablet"} and has_gpu_code(terms):
+        requested_model = None
     if requested_model is None and controls.get("model_phrase"):
         match = literal_match(term_text, controls["model_phrase"])
         residual = (
@@ -603,6 +600,7 @@ def search_products(
         )
         if (
             match
+            and not has_gpu_code(controls["model_phrase"])
             and not re.search(r"\d", residual)
             and not re.match(
                 r"\s*(?:pro|max|plus|ultra|mini|lite|پرو|مکس|پلاس|اولترا)(?!\w)",
@@ -702,6 +700,7 @@ def search_products(
                 brand=brand,
                 attributes=requested,
                 numeric_ranges=ranges,
+                registry=registry,
                 min_price=min_price,
                 max_price=max_price,
                 in_stock=in_stock,
@@ -964,6 +963,7 @@ def search_products(
                 brand=brand,
                 attributes=requested,
                 numeric_ranges=ranges,
+                registry=registry,
                 min_price=min_price,
                 max_price=max_price,
                 in_stock=in_stock,
@@ -995,7 +995,7 @@ def search_products(
             "color": selected_color or preferred_color,
             "sort": sort if sort != "relevance" else "",
         }.items()
-        if value is not None and value != "" and value is not False
+        if value is not None and value != "" and (value is not False or key in BOOLEAN_FIELDS)
     }
     output.color_is_preference = bool(preferred_color)
     output.model_label = " ".join(requested_model.tokens) if requested_model else ""

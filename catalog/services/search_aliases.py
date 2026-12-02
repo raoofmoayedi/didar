@@ -377,12 +377,22 @@ _PATTERN = re.compile(
     + "|".join(re.escape(key) for key in sorted(_ALIASES, key=len, reverse=True))
     + r")(?![^\W\d_])"
 )
+_TECHNICAL_UNITS = re.compile(r"(?<!\w)(?:مگا\s*پیکسل|میلی\s*آمپر\s*ساعت|وات\s*ساعت)(?!\w)")
 
 
 def normalize_search_text(text):
-    return normalize_text(
-        _PATTERN.sub(lambda match: " " + _ALIASES[match[0]] + " ", normalize_text(text))
-    )
+    text = normalize_text(text)
+    units = tuple(match.span() for match in _TECHNICAL_UNITS.finditer(text))
+    if not units:
+        return normalize_text(_PATTERN.sub(lambda match: " " + _ALIASES[match[0]] + " ", text))
+
+    def replace(match):
+        # "Pixel" and "watch" aliases are not product names inside technical units.
+        if any(start <= match.start() < end for start, end in units):
+            return match[0]
+        return " " + _ALIASES[match[0]] + " "
+
+    return normalize_text(_PATTERN.sub(replace, text))
 
 
 _DISPLAY_NAMES = ("تلویزیون", "مانیتور")

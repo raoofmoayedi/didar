@@ -5,6 +5,7 @@ from django.db.models import Q
 
 from catalog.models import BaseProduct, Category, Offer, Source, SourceVariant, Store
 from catalog.profiles import PROFILES
+from catalog.services.search_registry import refresh_search_registry
 
 
 class Command(BaseCommand):
@@ -66,3 +67,10 @@ class Command(BaseCommand):
                     f"{sources} sources, {stores} stores. Historical evidence retained."
                 )
             )
+        if not settings.DEBUG:
+            try:
+                refresh_search_registry()
+            except OSError:
+                self.stderr.write(
+                    "Search specification index could not be written; using declared fields."
+                )

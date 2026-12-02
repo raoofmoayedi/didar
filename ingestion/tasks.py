@@ -10,6 +10,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from catalog.models import CrawlRun, Source, SourceVariant
+from catalog.services.search_registry import refresh_search_registry
 from catalog.services.visibility import live_data
 
 from .existing_refresh import refresh_wire_limit
@@ -273,6 +274,13 @@ def crawl_source_task(self, source_id, lease_token=None):
                 source_id, run_id=result["run_id"], lease_token=token
             )
         )
+        if not self.request.is_eager and not self.request.called_directly:
+            try:
+                refresh_search_registry()
+            except Exception:
+                logger.warning(
+                    "Could not refresh the searchable specification index", exc_info=True
+                )
         if result["failed"]:
             if settings.CRAWL_EXISTING_ONLY:
                 # The bounded refresh already persisted the regular deadline.

@@ -65,6 +65,9 @@ LABELS = {
     "drive_type": "نوع درایو",
     "copy_playable": "قابلیت اجرای بازی کپی",
     "modification": "تغییرات دستگاه",
+    "main_camera_mp": "دوربین اصلی (مگاپیکسل)",
+    "front_camera_mp": "دوربین سلفی (مگاپیکسل)",
+    "battery_mah": "ظرفیت باتری (میلی‌آمپرساعت)",
 }
 
 # Explicit copy claims only. Absence of a claim never certifies authenticity.
@@ -213,6 +216,9 @@ _EXACT_NUMERIC = {
     "hdd_gb",
     "vram_gb",
     "sim_count",
+    "main_camera_mp",
+    "front_camera_mp",
+    "battery_mah",
 }
 NUMERIC = _LEGACY_NUMERIC | _EXACT_NUMERIC
 _STORAGE_FIELDS = {"ssd_gb", "hdd_gb", "vram_gb"}
@@ -393,6 +399,9 @@ def _parse_numeric_attribute(key, text):
         "case_mm": {"": 1, "mm": 1, "میلیمتر": 1, "cm": 10, "سانتیمتر": 10},
         "pack_count": {"": 1, "pcs": 1, "count": 1, "عدد": 1, "تایی": 1},
         "sim_count": {"": 1, "count": 1, "عدد": 1},
+        "main_camera_mp": {"": 1, "mp": 1, "megapixel": 1, "megapixels": 1, "مگاپیکسل": 1},
+        "front_camera_mp": {"": 1, "mp": 1, "megapixel": 1, "megapixels": 1, "مگاپیکسل": 1},
+        "battery_mah": {"": 1, "mah": 1, "میلیآمپرساعت": 1, "میلیامپرساعت": 1},
     }
     dimension = "storage_gb" if key in _STORAGE_FIELDS else key
     if unit not in units[dimension]:

@@ -1,26 +1,32 @@
 from django import forms
 
 from catalog.models import BaseProduct, Category, Source, Store
-from catalog.profiles import CLOTHING_ATTRIBUTES, normalize_text
+from catalog.profiles import CLOTHING_ATTRIBUTES, LABELS, normalize_text
 from catalog.services.numeric_ranges import RANGE_FIELDS
+from catalog.services.search_registry import BOOLEAN_FIELDS, NUMERIC_SPEC_FIELDS, SPEC_FIELDS
 from catalog.services.sort_intent import SORT_CHOICES
 from catalog.services.visibility import catalog_categories, live_data, live_products
 
-QUERY_FILTER_FIELDS = (
-    "category",
-    "brand",
-    "min_price",
-    "max_price",
-    "in_stock",
-    "ram_gb",
-    "storage_gb",
-    "screen_inches",
-    "connectivity",
-    "edition",
-    "color",
-    "sort",
-    *RANGE_FIELDS,
-    *CLOTHING_ATTRIBUTES,
+QUERY_FILTER_FIELDS = tuple(
+    dict.fromkeys(
+        (
+            "category",
+            "brand",
+            "min_price",
+            "max_price",
+            "in_stock",
+            "ram_gb",
+            "storage_gb",
+            "screen_inches",
+            "connectivity",
+            "edition",
+            "color",
+            "sort",
+            *RANGE_FIELDS,
+            *CLOTHING_ATTRIBUTES,
+            *SPEC_FIELDS,
+        )
+    )
 )
 
 
@@ -70,20 +76,40 @@ class SearchForm(forms.Form):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        field_labels = {
-            "storage_gb": "حافظه (گیگابایت)",
-            "ram_gb": "رم (گیگابایت)",
-            "screen_inches": "نمایشگر (اینچ)",
-        }
+        for field in SPEC_FIELDS:
+            if field in self.fields:
+                continue
+            if field in BOOLEAN_FIELDS:
+                self.fields[field] = forms.TypedChoiceField(
+                    required=False,
+                    label=LABELS[field],
+                    choices=[("", "همه"), ("True", "دارد"), ("False", "ندارد")],
+                    coerce=lambda value: value == "True",
+                    empty_value=None,
+                )
+            elif field in NUMERIC_SPEC_FIELDS:
+                self.fields[field] = forms.FloatField(
+                    required=False, min_value=0, max_value=10_000_000, label=LABELS[field]
+                )
+            else:
+                self.fields[field] = forms.CharField(
+                    required=False, max_length=100, label=LABELS[field]
+                )
         operator_labels = {"gt": "بیشتر از", "gte": "حداقل", "lt": "کمتر از", "lte": "حداکثر"}
         for name, (field, op) in RANGE_FIELDS.items():
-            field_class = forms.FloatField if field == "screen_inches" else forms.IntegerField
-            maximum = {"storage_gb": 1_000_000, "ram_gb": 2048, "screen_inches": 300}[field]
+            field_class = (
+                forms.IntegerField
+                if field in {"storage_gb", "ram_gb", "sim_count"}
+                else forms.FloatField
+            )
+            maximum = {"storage_gb": 1_000_000, "ram_gb": 2048, "screen_inches": 300}.get(
+                field, 10_000_000
+            )
             self.fields[name] = field_class(
                 required=False,
                 min_value=1,
                 max_value=maximum,
-                label=f"{field_labels[field]} {operator_labels[op]}",
+                label=f"{LABELS[field]} {operator_labels[op]}",
             )
         self.fields["category"].choices = [
             ("", "همه دسته‌ها"),

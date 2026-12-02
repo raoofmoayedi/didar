@@ -5,8 +5,9 @@ import operator
 import re
 
 from catalog.profiles import normalize_attributes
+from catalog.services.search_registry import NUMERIC_SPEC_FIELDS
 
-NUMERIC_FIELDS = ("ram_gb", "storage_gb", "screen_inches")
+NUMERIC_FIELDS = NUMERIC_SPEC_FIELDS
 OPERATORS = {"gt": operator.gt, "gte": operator.ge, "lt": operator.lt, "lte": operator.le}
 RANGE_FIELDS = {f"{field}_{op}": (field, op) for field in NUMERIC_FIELDS for op in OPERATORS}
 _COMPARATORS = {

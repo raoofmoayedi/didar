@@ -11,9 +11,15 @@ from django.core.cache import cache
 from django.core.cache.backends.locmem import LocMemCache
 from django.utils import timezone
 
-from catalog.services.llm_search_fields import FIELDS, schema_fields, validate_fields
+from catalog.services.llm_search_fields import schema_fields, validate_fields
 from catalog.services.search_aliases import normalize_search_text
 from catalog.services.search_preferences import PREFERENCES
+from catalog.services.search_registry import (
+    COMMON_FIELDS,
+    allowed_fields,
+    compact_schema,
+    search_registry,
+)
 from matching.llm import AdjudicationUnavailable, _configuration, request_structured_json
 
 APPEARANCE = re.compile(
@@ -85,9 +91,14 @@ _CONTROLS_PROMPT = (
     "For example حافظه بیشتر از 256 گیگ means storage_gb value 256 operator gt, "
     "not storage exactly 256 and not an invented next capacity. Include the comparator "
     "and unit/field marker in the literal phrase. "
+    "spec_fields gives each field as label|type|unit (n=numeric, s=text, b=boolean); "
+    "category_fields lists which specs are allowed for each category. "
     "Use supported fields only. Never infer unmentioned specs or choose from "
     "ambiguous alternatives. For model_phrase copy the complete explicit model, including "
-    "every suffix and number. product_terms is the literal product/type/model phrase. "
+    "every suffix and number. IMPORTANT: cpu and gpu identify components, not the product model. "
+    "For لپ تاپ با رم 8 و گرافیم RTX 4090, extract ram_gb=8 and gpu=rtx 4090 "
+    "with literal phrases; model_phrase is empty. Never place component codes in model_phrase. "
+    "product_terms is the literal product/type/model phrase. "
     "visual_description is the entire visible appearance phrase unchanged. purpose is the "
     "literal user use-case phrase; preference_ids must come from its category criteria. "
     "For misspelled model names, preserve the original misspelling in model_phrase and "
@@ -230,6 +241,8 @@ def interpret_search_controls(query, *, category=""):
     from catalog.services.sort_intent import SORT_CHOICES
 
     sorts = ["", *(key for key, _ in SORT_CHOICES if key != "relevance")]
+    registry = search_registry()
+    specification_schema = schema_fields(allowed_fields(registry, category))
     bound = {
         "type": "object",
         "properties": {
@@ -291,9 +304,9 @@ def interpret_search_controls(query, *, category=""):
             "sort": {"type": "string", "enum": sorts},
             "sort_phrase": {"type": "string"},
             "budget": budget_schema,
-            **schema_fields(),
+            **specification_schema,
         },
-        "required": ["sort", "sort_phrase", "budget", *schema_fields()],
+        "required": ["sort", "sort_phrase", "budget", *specification_schema],
         "additionalProperties": False,
     }
 
@@ -308,7 +321,7 @@ def interpret_search_controls(query, *, category=""):
             "sort": "",
             "sort_phrase": "",
             "budget": {},
-            **validate_fields(query, value, category=category),
+            **validate_fields(query, value, category=category, registry=registry),
         }
         try:
             controls["budget"] = validate_budget(value["budget"])
@@ -342,7 +355,8 @@ def interpret_search_controls(query, *, category=""):
         {
             "query": query,
             "selected_category": category,
-            "allowed_filters": list(FIELDS),
+            "common_fields": list(COMMON_FIELDS),
+            **compact_schema(registry, category),
             "categories": {slug: profile["name"] for slug, profile in PROFILES.items()},
             "criteria": {
                 slug: {str(i): option.label for i, option in enumerate(options, 1)}
@@ -406,7 +420,7 @@ def _search_inference(payload, system, validate, schema, *, name, max_tokens):
                 else min(max_tokens, 600 if name == "search_controls" else 160),
                 context_size=1024,
                 schema_name=name,
-                connect_timeout=min(1.0, timeout),
+                connect_timeout=min(2.0 if paid else 1.0, timeout),
                 paid_search=paid,
             )
         except AdjudicationUnavailable:

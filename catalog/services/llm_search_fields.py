@@ -6,9 +6,9 @@ from difflib import SequenceMatcher
 from catalog.colors import COLOR_ALIASES, normalize_color, query_color
 from catalog.profiles import (
     CLOTHING_ATTRIBUTES,
+    LABELS,
     PROFILES,
     UNKNOWN,
-    normalize_attributes,
     normalize_text,
 )
 from catalog.services.model_search import model_query, query_storage
@@ -27,33 +27,31 @@ from catalog.services.search_aliases import (
     screen_measurement,
 )
 from catalog.services.search_preferences import PREFERENCES
-
-FIELDS = (
-    "category",
-    "brand",
-    "color",
-    "ram_gb",
-    "storage_gb",
-    "screen_inches",
-    "connectivity",
-    "edition",
-    "in_stock",
-    *CLOTHING_ATTRIBUTES,
+from catalog.services.search_registry import (
+    BOOLEAN_FIELDS,
+    COMMON_FIELDS,
+    SPEC_FIELDS,
+    allowed_fields,
+    search_registry,
 )
+from catalog.services.spec_matching import normalized_spec
+
+FIELDS = COMMON_FIELDS + SPEC_FIELDS
 _LITERAL_FIELDS = ("product_terms", "model_phrase", "visual_description", "purpose")
 _RAM = re.compile(r"(?<!\w)(?:ram|رم)(?!\w)")
 _NEGATED = re.compile(r"(?<!\w)(?:نه|بدون|غیر از|not|without)\s*$")
 
 
-def schema_fields():
+def schema_fields(fields=None):
+    fields = fields or FIELDS
     return {
         "filters": {
             "type": "array",
-            "maxItems": len(FIELDS),
+            "maxItems": min(20, len(fields)),
             "items": {
                 "type": "object",
                 "properties": {
-                    "field": {"type": "string", "enum": list(FIELDS)},
+                    "field": {"type": "string", "enum": list(fields)},
                     "value": {
                         "anyOf": [
                             {"type": "string"},
@@ -98,7 +96,7 @@ def literal_match(text, phrase):
     return match if match and not _NEGATED.search(text[: match.start()]) else None
 
 
-def _value(field, raw, phrase):
+def _value(field, raw, phrase, category=""):
     if field == "in_stock":
         return (
             True
@@ -124,6 +122,36 @@ def _value(field, raw, phrase):
             if re.search(marker, phrase) and len(numbers) == 1:
                 amount = int(numbers[0])
         return int(raw) if 0 < raw <= maximum and amount == raw else None
+    if field in NUMERIC_FIELDS:
+        if type(raw) not in (int, float) or not 0 < raw < 10_000_000:
+            return None
+        # The normalized contract supplies the actual unit conversion. Only
+        # the amount stated in the literal evidence can support the claim.
+        amounts = re.findall(
+            r"(?<!\w)\d+(?:[.٫]\d+)?(?:\s*(?:گیگ(?:ابایت)?|ترابایت|ترا|gb|tb|hz|khz|هرتز|"
+            r"کیلوهرتز|mm|cm|میلی\s*متر|سانتی\s*متر|mp|مگا\s*پیکسل|mah|میلی\s*آمپر\s*ساعت|عدد))?",
+            phrase,
+        )
+        label = normalize_text(LABELS[field]).split("(", 1)[0]
+        hints = set(label.split()) | {field.split("_")[0]}
+        hint = any(word in phrase.split() for word in hints if len(word) > 2)
+        if not hint and not any(re.search(r"[^\d.٫\s]", amount) for amount in amounts):
+            return None
+        values = {normalized_spec(category or "phone", field, amount) for amount in amounts} - {
+            None
+        }
+        return raw if values == {raw} and not phrase.strip().isdigit() else None
+    if field in BOOLEAN_FIELDS:
+        if type(raw) is not bool:
+            return None
+        negative = bool(re.search(r"(?<!\w)(?:بدون|ندارد|نمی|no|without)(?!\w)", phrase))
+        label = normalize_text(LABELS[field])
+        return (
+            raw
+            if raw != negative
+            and (label in phrase or field in phrase or field.replace("_", " ") in phrase)
+            else None
+        )
     if not isinstance(raw, str) or len(raw) > 100 or normalize_text(raw) in UNKNOWN:
         return None
     text = normalize_text(raw)
@@ -162,7 +190,7 @@ def _value(field, raw, phrase):
             if any(SequenceMatcher(None, evidence, a).ratio() >= 0.75 for a in aliases)
             else None
         )
-    category = (
+    category = category or (
         "clothing"
         if field in CLOTHING_ATTRIBUTES
         else "tablet"
@@ -170,19 +198,34 @@ def _value(field, raw, phrase):
         else "console"
     )
     try:
-        normalized = normalize_attributes(category, {field: text}).get(field)
-        evidence = normalize_attributes(category, {field: phrase}).get(field)
-        if normalized and (normalized == evidence or text in normalize_text(phrase).split()):
+        normalized = normalized_spec(category, field, text)
+        evidence = normalized_spec(category, field, phrase)
+        if normalized and (
+            normalized == evidence
+            or re.search(r"(?<!\w)" + re.escape(text) + r"(?!\w)", normalize_text(phrase))
+        ):
             return normalized
     except ValueError:
         pass
     return None
 
 
-def validate_fields(query, value, *, category=""):
+def validate_fields(query, value, *, category="", registry=None):
+    registry = registry if registry is not None else search_registry()
+    raw_claims = value.get("filters", []) if isinstance(value.get("filters"), list) else []
+    inferred_categories = {
+        found
+        for claim in raw_claims
+        if isinstance(claim, dict)
+        and claim.get("field") == "category"
+        and literal_match(query, claim.get("phrase"))
+        and (found := _value("category", claim.get("value"), claim["phrase"]))
+    }
+    scope = category or (next(iter(inferred_categories)) if len(inferred_categories) == 1 else "")
+    permitted = set(allowed_fields(registry, scope))
     claims, phrases = {}, {}
     seen = set()
-    for claim in value.get("filters", []) if isinstance(value.get("filters"), list) else []:
+    for claim in raw_claims:
         if not isinstance(claim, dict) or set(claim) not in (
             {"field", "value", "phrase"},
             {"field", "value", "phrase", "operator"},
@@ -199,7 +242,7 @@ def validate_fields(query, value, *, category=""):
         key = field if op == "eq" else f"{field}_{op}"
         match = literal_match(query, phrase)
         if (
-            field not in FIELDS
+            field not in permitted
             or key in seen
             or not match
             or re.search(r"^\s*(?:یا\b|نباش)", query[match.end() :])
@@ -222,7 +265,7 @@ def validate_fields(query, value, *, category=""):
                 continue
             if op == "eq" and (actual_op or trailing_operator(query[: match.start()])):
                 continue
-        normalized = _value(field, claim["value"], phrase)
+        normalized = _value(field, claim["value"], phrase, scope)
         if normalized is not None:
             claims[key], phrases[key] = normalized, phrase
     for key in list(claims):
