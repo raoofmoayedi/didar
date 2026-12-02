@@ -30,6 +30,7 @@ from catalog.profiles import (
     normalize_brand,
     normalize_text,
 )
+from catalog.services.visibility import category_price_floors
 
 from .crawlers import CrawlerRegistry
 from .deterministic_claims import materialize_selected_claims
@@ -139,6 +140,12 @@ def _prepare(source, record):
         if category_slug == "clothing" and not settings.CATALOG_CLOTHING_ENABLED:
             continue
         if category_slug == "camera" and not settings.CATALOG_CAMERA_ENABLED:
+            continue
+        if (
+            settings.CATALOG_PRUNE_HIDDEN_ENABLED
+            and category_slug == "network"
+            and not settings.CATALOG_NETWORK_ENABLED
+        ):
             continue
         if category_slug not in categories:
             try:
@@ -365,6 +372,40 @@ def _check_observation(current, existing_offer, variant_data, offer_data, observ
             )
 
 
+def _admit_catalog_variants(source, page_data, prepared):
+    if not settings.CATALOG_PRUNE_HIDDEN_ENABLED:
+        return prepared
+    if not source.enabled or not source.store.is_active or (
+        source.store.is_demo and not settings.CATALOG_DEMO_ENABLED
+    ):
+        return []
+    floors = category_price_floors()
+    excluded = {
+        variant["external_id"]
+        for variant, offer in prepared
+        if not offer["price_toman"]
+        or offer["price_toman"] < floors.get(variant["category"].slug, 0)
+    }
+    if not excluded:
+        return prepared
+    # Never add a new invisible SKU. Existing SKUs must still record a genuine
+    # price drop or withdrawal rather than continue advertising their old price.
+    # The background retention task removes their now-invisible records.
+    existing = set(
+        SourceVariant.objects.filter(
+            page__source=source,
+            page__external_id=page_data["external_id"],
+            external_id__in=excluded,
+            is_current=True,
+        ).values_list("external_id", flat=True)
+    )
+    return [
+        (variant, offer)
+        for variant, offer in prepared
+        if variant["external_id"] not in excluded - existing
+    ]
+
+
 def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_snapshot_id=None):
     """Ingest one page atomically and return its current SourceVariant instances.
 
@@ -396,6 +437,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
     if not prepared:
         return []
     if dry_run:
+        prepared = _admit_catalog_variants(source, page_data, prepared)
         page = ProductPage(source=source, **page_data, last_seen_at=observed_at)
         result = []
         for variant_data, offer_data in prepared:
@@ -420,6 +462,9 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
         locked_source = Source.objects.select_for_update().get(pk=source.pk)
         if getattr(source, "_crawl_lease_token", None):
             assert_crawl_lease(locked_source, source._crawl_lease_token)
+        prepared = _admit_catalog_variants(locked_source, page_data, prepared)
+        if not prepared:
+            return []
         page, _ = ProductPage.objects.get_or_create(
             source=source,
             external_id=page_data["external_id"],

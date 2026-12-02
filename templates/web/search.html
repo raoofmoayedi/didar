@@ -32,14 +32,16 @@
 </div>{% include 'web/pagination.html' %}
 {% if source_display_page.paginator.count %}
 <section aria-labelledby="source-search-results" id="source-results">
+  {% if monitor_results %}<h2 id="source-search-results" class="sr-only">محصولات دیگر</h2>{% else %}
   <div class="section-heading"><div><h2 id="source-search-results">پیشنهادهای فروشگاه‌ها{% if form.q.value %} برای «{{ form.q.value }}»{% endif %}</h2><p>تطبیق مشخصات بررسی نشده</p></div></div>
+  {% endif %}
   <div class="product-grid search-grid">
     {% for item in source_display_page %}
       {% if item.is_clothing_group %}{% include 'web/clothing_group_card.html' with group=item %}
       {% else %}{% include 'web/source_offer_card.html' with offer=item %}{% endif %}
     {% endfor %}
   </div>
-  {% if source_display_page.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی پیشنهادهای فروشگاه‌ها">{% if source_display_page.has_previous %}<a href="?{% querystring offer_page=source_display_page.previous_page_number source_group_page=None %}#source-results">→ قبلی</a>{% endif %}<span>صفحهٔ {{ source_display_page.number|fa }} از {{ source_display_page.paginator.num_pages|fa }}</span>{% if source_display_page.has_next %}<a href="?{% querystring offer_page=source_display_page.next_page_number source_group_page=None %}#source-results">بعدی ←</a>{% endif %}</nav>{% endif %}
+  {% if source_display_page.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی محصولات">{% if source_display_page.has_previous %}<a href="?{% querystring offer_page=source_display_page.previous_page_number source_group_page=None %}#source-results">→ قبلی</a>{% endif %}<span>صفحهٔ {{ source_display_page.number|fa }} از {{ source_display_page.paginator.num_pages|fa }}</span>{% if source_display_page.has_next %}<a href="?{% querystring offer_page=source_display_page.next_page_number source_group_page=None %}#source-results">بعدی ←</a>{% endif %}</nav>{% endif %}
 </section>
 {% endif %}
 {% if alternatives %}<section aria-labelledby="alternative-models"><div class="section-heading"><div><h2 id="alternative-models">مدل‌های نزدیک</h2><p>این پیشنهادها مدل دقیق درخواستی شما نیستند. فیلترهای انتخاب‌شده روی آن‌ها هم اعمال شده‌اند.</p></div></div><div class="product-grid search-grid">{% for item in alternatives %}{% include 'web/product_card.html' %}{% endfor %}</div></section>{% endif %}

@@ -14,10 +14,12 @@ CATALOG_CLOTHING_ENABLED = DEBUG
 CATALOG_NETWORK_ENABLED = os.getenv("CATALOG_NETWORK_ENABLED", "0") == "1"
 CATALOG_CAMERA_ENABLED = os.getenv("CATALOG_CAMERA_ENABLED", "0") == "1"
 CATALOG_WATCH_MIN_PRICE_TOMAN = max(0, int(os.getenv("CATALOG_WATCH_MIN_PRICE_TOMAN", "10000000")))
+CATALOG_PHONE_MIN_PRICE_TOMAN = max(0, int(os.getenv("CATALOG_PHONE_MIN_PRICE_TOMAN", "10000000")))
 CATALOG_CONSOLE_MIN_PRICE_TOMAN = max(
     0, int(os.getenv("CATALOG_CONSOLE_MIN_PRICE_TOMAN", "20000000"))
 )
 CATALOG_HIDE_UNPRICED = os.getenv("CATALOG_HIDE_UNPRICED", "0" if DEBUG else "1") == "1"
+CATALOG_PRUNE_HIDDEN_ENABLED = os.getenv("CATALOG_PRUNE_HIDDEN_ENABLED", "1") == "1"
 CATALOG_NON_APPLE_REGISTRY_DEFAULT = (
     os.getenv("CATALOG_NON_APPLE_REGISTRY_DEFAULT", "0" if DEBUG else "1") == "1"
 )
@@ -150,6 +152,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 21600.0,
     },
 }
+if CATALOG_PRUNE_HIDDEN_ENABLED:
+    CELERY_BEAT_SCHEDULE["prune-hidden-catalog"] = {
+        "task": "ingestion.tasks.prune_hidden_catalog_task",
+        "schedule": 3600.0,
+    }
 if CRAWL_EXISTING_ONLY:
     CELERY_BEAT_SCHEDULE.pop("discover-phone-merchants", None)
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")

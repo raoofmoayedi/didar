@@ -28,6 +28,15 @@ MATCH_BATCH_SIZE = 100
 MATCH_RECOVERY_LIMIT = 1000
 
 
+@shared_task
+def prune_hidden_catalog_task():
+    from catalog.services.retention import prune_hidden_catalog
+
+    if not settings.CATALOG_PRUNE_HIDDEN_ENABLED:
+        return {"status": "disabled"}
+    return prune_hidden_catalog(apply=True)
+
+
 def _refresh_budget_available(config):
     if not settings.CRAWL_EXISTING_ONLY:
         return traffic_available()

@@ -4,6 +4,14 @@ import pytest
 from django.contrib.auth.hashers import PBKDF2PasswordHasher, PBKDF2SHA1PasswordHasher
 
 
+@pytest.fixture(autouse=True)
+def catalog_fixture_policy(settings):
+    # Older fixtures exercise history and matching with arbitrary small prices.
+    # Retention policy tests explicitly enable real price floors and pruning.
+    settings.CATALOG_PHONE_MIN_PRICE_TOMAN = 0
+    settings.CATALOG_PRUNE_HIDDEN_ENABLED = False
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--real-password-cost",

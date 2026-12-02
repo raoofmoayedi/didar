@@ -157,6 +157,24 @@ def test_disputed_network_is_not_an_exact_source_match(make_offer):
     assert search_products("galaxy a17 5g").source_offers == []
 
 
+def test_monitor_listings_do_not_expose_internal_matching_labels(make_offer, client, settings):
+    settings.SEARCH_LLM_ENABLED = False
+    monitor = Category.objects.create(slug="monitor", name="مانیتور")
+    offer = make_offer("مانیتور Dell U2723QE", model="u2723qe")
+    offer.variant.category = monitor
+    offer.variant.save(update_fields=["category"])
+    for response in (
+        client.get(reverse("category", args=["monitor"])),
+        client.get(reverse("search"), {"q": "مانیتور"}),
+        client.get(reverse("offer", args=[offer.pk])),
+    ):
+        assert response.status_code == 200
+        html = response.content.decode()
+        assert offer.variant.title in html
+        assert "پیشنهادهای فروشگاه‌ها" not in html
+        assert "تطبیق مشخصات بررسی نشده" not in html
+
+
 def test_source_cards_replace_empty_state_and_link_to_existing_offer_detail(make_offer, client):
     offer = make_offer(last_seen_at=timezone.now() - timedelta(days=7), availability="out_of_stock")
     response = client.get(reverse("search"), {"q": "iphone 13"})
