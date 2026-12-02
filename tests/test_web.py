@@ -606,7 +606,8 @@ def test_non_apple_registration_default_preserves_recorded_evidence(client, mark
     offer.save(update_fields=["registration"])
     assert offer.public_registration == "registered" and offer.registration_assumed
     response = client.get(reverse("offer", args=[offer.pk]))
-    assert "رجیسترشده (پیش‌فرض)" in response.content.decode()
+    assert "رجیسترشده" in response.content.decode()
+    assert "رجیسترشده (پیش‌فرض)" not in response.content.decode()
     from catalog.registration import public_registration_filter
 
     assert Offer.objects.filter(public_registration_filter("registered"), pk=offer.pk).exists()

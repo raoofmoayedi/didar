@@ -206,7 +206,6 @@ def source_variant_options(offer):
                 {"registered": "رجیسترشده", "unregistered": "رجیسترنشده"}.get(
                     row.public_registration, "رجیستری نامشخص"
                 )
-                + (" (پیش‌فرض)" if row.registration_assumed else "")
             )
         if row.condition != "new":
             parts.append(

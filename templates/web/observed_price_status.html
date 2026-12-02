@@ -5,5 +5,5 @@
   <span>موجودی هنگام دریافت: {{ offer.availability|display }}</span>
   {% if offer.price_kind == 'installment' %}<span>مبلغ اعلام‌شدهٔ اقساط؛ قیمت کل نقدی تأیید نشده</span>{% elif offer.price_kind != 'cash' %}<span>نوع قیمت: {{ offer.price_kind|display }}</span>{% endif %}
   {% if offer.condition != 'new' %}<span>وضعیت کالا: {{ offer.condition|display }}</span>{% endif %}
-  {% if offer.public_registration != 'not_applicable' %}<span>رجیستری: {{ offer.public_registration|display }}{% if offer.registration_assumed %} (پیش‌فرض){% endif %}</span>{% endif %}
+  {% if offer.public_registration != 'not_applicable' %}<span>رجیستری: {{ offer.public_registration|display }}</span>{% endif %}
 </span>

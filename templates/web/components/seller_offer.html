@@ -12,7 +12,7 @@
     {% if observed %}
       {% include 'web/observed_price_status.html' %}
     {% else %}
-      <div class="seller-offer-terms"><span>{{ offer.condition|display }}</span>{% if offer.public_registration != 'not_applicable' %}<span>{{ offer.public_registration|display }}{% if offer.registration_assumed %} (پیش‌فرض){% endif %}</span>{% endif %}</div>
+      <div class="seller-offer-terms"><span>{{ offer.condition|display }}</span>{% if offer.public_registration != 'not_applicable' %}<span>{{ offer.public_registration|display }}</span>{% endif %}</div>
     {% endif %}
     <div class="seller-offer-meta">
       {% if offer.color %}<span>{{ offer.color }}</span>{% endif %}
