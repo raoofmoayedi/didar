@@ -13,6 +13,8 @@ import time
 import zlib
 from urllib.parse import quote, urljoin, urlsplit
 
+from .traffic import TrafficLimitReached, record_completed_response, reserve_request
+
 
 class CrawlError(ValueError):
     pass
@@ -154,9 +156,14 @@ class SafeHTTPClient:
         accepted_types = content_types or ("text/html", "application/xhtml+xml")
         deadline = time.monotonic() + self.timeout
         for _ in range(4):
-            parts, addresses = validate_source_url(self.source, url)
+            validate_source_url(self.source, url, resolve=False)
             if url_guard is not None:
                 url_guard(url)
+            try:
+                ticket = reserve_request(self.max_bytes + 1)
+            except TrafficLimitReached as exc:
+                raise CrawlError(str(exc)) from None
+            parts, addresses = validate_source_url(self.source, url)
             port = parts.port or (443 if parts.scheme == "https" else 80)
             connection_type = (
                 _PinnedHTTPSConnection if parts.scheme == "https" else _PinnedHTTPConnection
@@ -176,7 +183,7 @@ class SafeHTTPClient:
                     headers={
                         "User-Agent": "DigitalMarketBot/1.0 (configured product pages)",
                         "Accept": ",".join(accepted_types),
-                        "Accept-Encoding": "identity",
+                        "Accept-Encoding": "identity" if binary else "gzip",
                     },
                 )
                 response = connection.getresponse()
@@ -229,6 +236,7 @@ class SafeHTTPClient:
                     if received > self.max_bytes:
                         raise CrawlError("Response exceeds configured size limit")
                 payload = b"".join(chunks)
+                record_completed_response(ticket, received)
                 if response.getheader("Content-Encoding", "").lower() == "gzip" or (
                     parts.path.endswith(".xml.gz") and payload.startswith(b"\x1f\x8b")
                 ):

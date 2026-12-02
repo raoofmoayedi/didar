@@ -26,7 +26,6 @@ CONTENT_TYPES = {
     "jpg": "image/jpeg",
     **{ext: "image/" + ext for ext in FORMATS.values() if ext != "jpg"},
 }
-CACHE_AGE_SECONDS = 24 * 60 * 60
 HTTP_POLICY = {"timeout_seconds": 8, "retries": 1, "max_response_bytes": 5 * 1024 * 1024}
 
 
@@ -105,10 +104,13 @@ def cache_source_images(source):
     )
     summary = {"images": len(urls), "downloaded": 0, "cached": 0, "failed": 0, "unsupported": 0}
     origins = _image_origins(source)
+    refresh_days = settings.CRAWL_IMAGE_REFRESH_DAYS
     grouped = defaultdict(list)
     for url in sorted(urls):
         cached = cached_image_file(url)
-        if cached and time.time() - cached.stat().st_mtime < CACHE_AGE_SECONDS:
+        if cached and (
+            refresh_days == 0 or time.time() - cached.stat().st_mtime < refresh_days * 86400
+        ):
             summary["cached"] += 1
             continue
         image_source = _image_source(origins, url)

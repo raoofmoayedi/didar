@@ -7,6 +7,13 @@ DATA_DIR.mkdir(exist_ok=True)
 DEBUG = os.getenv("DJANGO_DEBUG", "1") == "1"
 CATALOG_DEMO_ENABLED = DEBUG and os.getenv("CATALOG_DEMO_ENABLED", "0") == "1"
 CATALOG_CLOTHING_ENABLED = DEBUG
+CRAWL_TRAFFIC_DAILY_MIB = int(os.getenv("CRAWL_TRAFFIC_DAILY_MIB", "-1" if DEBUG else "0"))
+CRAWL_TRAFFIC_MONTHLY_MIB = int(os.getenv("CRAWL_TRAFFIC_MONTHLY_MIB", "-1" if DEBUG else "5120"))
+CRAWL_IMAGE_REFRESH_DAYS = int(os.getenv("CRAWL_IMAGE_REFRESH_DAYS", "1" if DEBUG else "0"))
+if not DEBUG and min(CRAWL_TRAFFIC_DAILY_MIB, CRAWL_TRAFFIC_MONTHLY_MIB) < 0:
+    raise RuntimeError("Production crawling requires finite traffic limits")
+if CRAWL_IMAGE_REFRESH_DAYS < 0:
+    raise RuntimeError("CRAWL_IMAGE_REFRESH_DAYS cannot be negative")
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "development-only-change-before-deployment")
 if not DEBUG and SECRET_KEY == "development-only-change-before-deployment":
     raise RuntimeError("DJANGO_SECRET_KEY must be set for production")

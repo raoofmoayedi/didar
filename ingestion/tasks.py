@@ -14,6 +14,7 @@ from catalog.services.visibility import live_data
 
 from .leases import CrawlLeaseLost, assert_crawl_lease
 from .services import crawl_source
+from .traffic import traffic_available
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 1800
@@ -29,6 +30,8 @@ MATCH_RECOVERY_LIMIT = 1000
 def discover_phone_merchants():
     from .merchants import discover_merchants
 
+    if not traffic_available():
+        return {"status": "traffic_paused"}
     return discover_merchants()
 
 
@@ -249,6 +252,9 @@ def crawl_source_task(self, source_id, lease_token=None):
     if skipped:
         return {"source": source.key if source else source_id, "status": skipped}
     token = source._crawl_lease_token
+    if not traffic_available():
+        _release_lease(source_id, token)
+        return {"source": source.key, "status": "traffic_paused"}
     try:
         result = crawl_source(source)
         current = Source.objects.get(pk=source_id)
@@ -316,6 +322,8 @@ def crawl_due_sources(source_ids=None):
     due = Source.objects.filter(
         live_data("store__"), scope, enabled=True, store__is_active=True, next_crawl_at__lte=now
     ).filter(_available_lease(now))
+    if not traffic_available():
+        due = due.none()
     for source_id, config in list(due.order_by("next_crawl_at", "pk").values_list("pk", "config")):
         # Eager workers execute the entire crawl inside delay(). A cycle can
         # outlast a lease: each claim needs its own clock, not the cycle's start.

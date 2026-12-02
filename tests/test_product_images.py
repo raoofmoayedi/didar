@@ -1,4 +1,6 @@
 import json
+import os
+import time
 from io import BytesIO
 
 import pytest
@@ -71,6 +73,11 @@ def test_crawl_caches_original_photo_and_serves_it_to_shoppers(
     assert cached_image_file(photo_url).read_bytes() == original
     second = crawl_source(source)
     assert second["coverage"]["image_cache"]["cached"] == 1
+    assert downloads == [photo_url]
+    settings.CRAWL_IMAGE_REFRESH_DAYS = 0
+    old = time.time() - 3 * 86400
+    os.utime(cached_image_file(photo_url), (old, old))
+    assert cache_source_images(source)["cached"] == 1
     assert downloads == [photo_url]
     local_url = display_image_url(photo_url)
     assert local_url.startswith("/product-images/")
