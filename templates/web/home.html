@@ -1,16 +1,87 @@
-{% extends 'web/base.html' %}{% load market %}
+{% extends 'web/base.html' %}{% load market static %}
 {% block body_class %}home-page{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'css/home.css' %}">
+<script src="{% static 'js/home.js' %}" defer></script>
+{% endblock %}
 {% block content %}
-<section class="discovery-hero" aria-labelledby="hero-title">
-  <div class="hero-copy">
-    <h1 id="hero-title">مقایسهٔ قیمت <em>محصولات</em></h1>
+<section class="home-hero{% if not hero_categories %} home-hero-simple{% endif %}" aria-labelledby="hero-title">
+  <div class="home-hero-copy">
+    <h1 id="hero-title">جست‌وجو و <em>مقایسهٔ قیمت</em></h1>
+    <p>نام، مدل یا ویژگی‌های محصول موردنظرت را بنویس.</p>
+    <form class="home-search-form" action="{% url 'search' %}" method="get" role="search" aria-label="جست‌وجوی محصولات در صفحهٔ اصلی">
+      <label class="sr-only" for="home-category">دسته‌بندی</label>
+      <select id="home-category" class="home-category-select" name="category">
+        <option value="">همهٔ دسته‌ها</option>
+        {% for category in categories %}<option value="{{ category.slug }}">{{ category.name }}</option>{% endfor %}
+      </select>
+      <div class="home-query-field">
+        <svg aria-hidden="true"><use href="#icon-search"></use></svg>
+        <label class="sr-only" for="home-query">نام یا مشخصات محصول</label>
+        <input id="home-query" name="q" type="search" maxlength="200" placeholder="مثلاً لپ‌تاپ با رم ۱۶ گیگ" autocomplete="off">
+      </div>
+      <button class="home-search-submit" type="submit">جست‌وجو <span aria-hidden="true">←</span></button>
+    </form>
+    {% if quick_categories %}
+    <div class="home-quick-links" aria-label="دسته‌های قابل مرور">
+      <span>جست‌وجوی سریع</span>
+      {% for category in quick_categories %}<a href="{% url 'category' category.slug %}">{{ category.name }} <span aria-hidden="true">↗</span></a>{% endfor %}
+    </div>
+    {% endif %}
   </div>
-  <div class="hero-footnote">
-    <span><strong>{{ product_count|fa }}</strong> محصول تأییدشده</span>
-    <span><strong>{{ store_count|fa }}</strong> فروشگاه</span>
+  {% if hero_categories %}
+  <div class="home-hero-art" aria-hidden="true">
+    <span class="home-art-ring home-art-ring-outer"></span>
+    <span class="home-art-ring home-art-ring-inner"></span>
+    {% for category in hero_categories %}
+    <div class="home-art-tile home-art-tile-{{ forloop.counter }}">
+      <svg viewBox="0 0 320 240"><use href="{% static 'images/products.svg' %}#{{ category.slug }}"></use></svg>
+    </div>
+    {% endfor %}
+    <span class="home-art-compare"><svg viewBox="0 0 24 24"><use href="#icon-compare"></use></svg></span>
+  </div>
+  {% endif %}
+</section>
+
+<section class="home-category-section" aria-labelledby="categories-heading">
+  <div class="home-section-heading">
+    <h2 id="categories-heading">دسته‌بندی محصولات</h2>
+    <a class="home-section-link" href="{% url 'search' %}">همهٔ محصولات <span aria-hidden="true">←</span></a>
+  </div>
+  <div class="home-category-grid">
+    {% for category in categories %}
+    <a class="home-category-card" href="{% url 'category' category.slug %}">
+      <span class="home-category-art art-{{ category.slug }}">{% include 'web/product_visual.html' with category_slug=category.slug %}</span>
+      <span class="home-category-label">
+        <strong>{{ category.name }}</strong>
+        {% if category.display_count %}<small>{{ category.display_count|fa }} نتیجه</small>{% else %}<small>مشاهدهٔ دسته</small>{% endif %}
+      </span>
+      <span class="home-category-arrow" aria-hidden="true">←</span>
+    </a>
+    {% empty %}<p class="empty-inline">هنوز دسته‌ای ثبت نشده است.</p>{% endfor %}
   </div>
 </section>
-<div class="quick-search"><span>جست‌وجوهای پیشنهادی</span><a href="{% url 'search' %}?q=گوشی+زیر+۳۰+میلیون">گوشی تا ۳۰ میلیون <span>↗</span></a><a href="{% url 'category' 'laptop' %}">لپ‌تاپ <span>↗</span></a><a href="{% url 'category' 'audio' %}">هدفون و ایرباد <span>↗</span></a><a href="{% url 'category' 'console' %}">کنسول بازی <span>↗</span></a></div>
-<section class="category-section" aria-labelledby="categories-heading"><div class="section-heading"><div><h2 id="categories-heading">دسته‌بندی محصولات</h2></div><a class="text-link" href="{% url 'search' %}">همهٔ محصولات <span>←</span></a></div><div class="category-grid">{% for category in categories %}<a class="category-tile" href="{% url 'category' category.slug %}"><span class="category-visual art-{{ category.slug }}">{% include 'web/product_visual.html' with category_slug=category.slug %}</span><strong>{{ category.name }}</strong><small>{{ category.display_count|fa }} نتیجه</small></a>{% empty %}<p class="empty-inline">هنوز دسته‌ای ثبت نشده است.</p>{% endfor %}</div></section>
-<section class="catalog-section" aria-labelledby="products-heading"><div class="section-heading"><div><h2 id="products-heading">محصولات کاتالوگ</h2></div><a class="text-link" href="{% url 'search' %}?sort=popular">مرور کاتالوگ <span>←</span></a></div><div class="product-grid">{% for item in products %}{% include 'web/product_card.html' %}{% empty %}<div class="empty-state"><svg aria-hidden="true"><use href="#icon-search"></use></svg><h3>کاتالوگ هنوز خالی است</h3><p>پس از ورود داده‌ها، محصولات اینجا نمایش داده می‌شوند.</p></div>{% endfor %}</div></section>
+
+<section class="home-featured-section" aria-labelledby="products-heading">
+  <div class="home-section-heading">
+    <h2 id="products-heading">محصولات منتخب</h2>
+    <div class="home-featured-actions">
+      <div class="home-rail-controls" data-home-rail-controls hidden>
+        <button type="button" data-home-previous aria-label="محصولات قبلی">→</button>
+        <button type="button" data-home-next aria-label="محصولات بعدی">←</button>
+      </div>
+      <a class="home-section-link" href="{% url 'search' %}?sort=popular">مشاهدهٔ بیشتر <span aria-hidden="true">←</span></a>
+    </div>
+  </div>
+  {% if home_featured_items %}
+  <div class="home-product-rail product-grid" data-home-product-rail tabindex="0" aria-label="محصولات منتخب">
+    {% for entry in home_featured_items %}
+      {% if entry.product %}{% include 'web/product_card.html' with item=entry.product %}
+      {% elif entry.offer %}{% include 'web/source_offer_card.html' with offer=entry.offer %}{% endif %}
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty-state"><svg aria-hidden="true"><use href="#icon-search"></use></svg><h3>هنوز محصولی برای نمایش وجود ندارد.</h3></div>
+  {% endif %}
+</section>
 {% endblock %}

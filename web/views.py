@@ -10,7 +10,7 @@ from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import connection, transaction
-from django.db.models import Avg, Count, Exists, OuterRef, Q, prefetch_related_objects
+from django.db.models import Avg, Count, Exists, Max, OuterRef, Q, prefetch_related_objects
 from django.http import FileResponse, Http404, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -299,17 +299,22 @@ def home(request):
     # Digital browsing shows one card per active BaseProduct and one per
     # independently visible, unlinked source offer. Counting only base products
     # would advertise an empty category even when it contains thousands of cards.
-    unlinked_counts = dict(
-        public_observed_offers(unlinked_only=True)
-        .exclude(variant__category__slug="clothing")
-        .order_by()
-        .values("variant__category_id")
-        .annotate(total=Count("pk"))
-        .values_list("variant__category_id", "total")
-    )
+    unlinked_categories = {
+        category_id: (total, representative)
+        for category_id, total, representative in (
+            public_observed_offers(unlinked_only=True)
+            .exclude(variant__category__slug="clothing")
+            .order_by()
+            .values("variant__category_id")
+            .annotate(total=Count("pk"), representative=Max("pk"))
+            .values_list("variant__category_id", "total", "representative")
+        )
+    }
     for category in categories:
         category.product_count = canonical_counts.get(category.pk, 0)
-        category.display_count = category.product_count + unlinked_counts.get(category.pk, 0)
+        category.display_count = category.product_count + unlinked_categories.get(
+            category.pk, (0, None)
+        )[0]
     popularity = dict(
         InteractionEvent.objects.filter(day__gte=timezone.localdate() - timedelta(days=30))
         .values_list("product_id")
@@ -359,14 +364,44 @@ def home(request):
     # Colors, images, source links and empty-stock labels are only rendered for
     # the final featured cards, not for every candidate in the shortlist.
     decorate(products)
+    by_category = {
+        product.category_id: product
+        for product in products
+        if product.display_price is not None or (product.is_demo and settings.CATALOG_DEMO_ENABLED)
+    }
+    # A category may have real, priced source offers awaiting exact matching.
+    # Reuse the aggregate to fetch at most one card per missing category.
+    missing_ids = [
+        representative
+        for category_id, (_, representative) in unlinked_categories.items()
+        if category_id not in by_category and representative is not None
+    ]
+    fallback_offers = (
+        list(public_observed_offers(unlinked_only=True).filter(pk__in=missing_ids))
+        if missing_ids else []
+    )
+    qualify_offer_images(fallback_offers)
+    stale_before = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
+    source_by_category = {}
+    for offer in fallback_offers:
+        offer.is_stale = offer.last_seen_at < stale_before
+        source_by_category[offer.variant.category_id] = offer
+    featured_items = []
+    for category in categories:
+        if category.pk in by_category:
+            featured_items.append({"product": by_category[category.pk]})
+        elif category.pk in source_by_category:
+            featured_items.append({"offer": source_by_category[category.pk]})
+    available_categories = [category for category in categories if category.display_count]
     return render(
         request,
         "web/home.html",
         {
             "products": products,
             "categories": categories,
-            "product_count": sum(canonical_counts.values()),
-            "store_count": Store.objects.filter(live_data(), is_active=True).count(),
+            "home_featured_items": featured_items,
+            "quick_categories": available_categories[:4],
+            "hero_categories": (available_categories or categories)[:3],
         },
     )
 

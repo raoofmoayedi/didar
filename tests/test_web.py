@@ -990,6 +990,39 @@ def test_home_features_one_product_per_nonempty_category_in_category_order(clien
     assert len({product.category_id for product in featured}) == len(featured)
 
 
+def test_home_uses_real_unmatched_category_cards_and_omits_global_stats(client, market):
+    category = Category.objects.create(slug="monitor", name="مانیتور", order=4)
+    page = ProductPage.objects.create(
+        source=market["offer"].variant.page.source,
+        external_id="home-monitor",
+        url="https://shop.example/home-monitor",
+    )
+    variant = SourceVariant.objects.create(
+        page=page, category=category, external_id="home-monitor",
+        title="مانیتور نمونه واقعی", brand="example", model="sample",
+        identity_hash="home-monitor",
+    )
+    offer = Offer.objects.create(
+        variant=variant, seller=market["store"], price_toman=12_000_000
+    )
+    response = client.get(reverse("home"))
+    assert response.status_code == 200
+    html = response.content.decode()
+    assert "محصول تأییدشده" not in html
+    assert "hero-footnote" not in html
+    assert "product_count" not in response.context
+    assert "store_count" not in response.context
+    assert any(entry.get("offer") == offer for entry in response.context["home_featured_items"])
+    assert reverse("offer", args=[offer.pk]) in html
+    assert not BaseProduct.objects.filter(category=category).exists()
+    soup = BeautifulSoup(html, "html.parser")
+    form = soup.select_one(".home-search-form")
+    assert form["action"] == reverse("search")
+    assert form.select_one('select[name="category"] option[value="monitor"]')
+    assert form.select_one('input[name="q"]')
+    assert soup.select_one("[data-home-product-rail]")
+
+
 def test_home_limits_price_verification_to_featured_candidates(client, market, monkeypatch):
     from web import views
 
