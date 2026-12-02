@@ -29,9 +29,11 @@ from catalog.services.pricing import exact_registration, requires_registration
 from catalog.services.visibility import (
     catalog_categories,
     compatible_authenticity,
-    live_data,
     live_products,
+    public_offer_origin_scope,
     public_offer_price_scope,
+    scoped_compatible_variants,
+    scoped_offer_origins,
 )
 
 
@@ -57,14 +59,11 @@ def public_observed_offers(
         product_visible = linked if linked_only else product_visible | linked
     offers = (
         Offer.objects.filter(
-            live_data("seller__", "variant__page__source__store__"),
+            public_offer_origin_scope(),
             catalog_categories("variant__category__"),
             public_offer_price_scope(),
             product_visible,
             variant__is_current=True,
-            variant__page__source__enabled=True,
-            variant__page__source__store__is_active=True,
-            seller__is_active=True,
             last_seen_at__lte=now + timedelta(minutes=5),
         )
         .select_related(
@@ -79,6 +78,41 @@ def public_observed_offers(
             "variant__product__description"
         )
     return offers if include_unpriced else offers.filter(price_toman__gt=0)
+
+
+def _scoped_linked_quotes(product_ids, now):
+    """Separate exact variant membership from hydration of the small offer set."""
+    origins = scoped_offer_origins()
+    if origins is None:
+        return None
+    from catalog.models import BaseProduct
+
+    visible_ids = tuple(
+        BaseProduct.objects.filter(live_products(), pk__in=product_ids, is_active=True)
+        .order_by()
+        .values_list("pk", flat=True)
+    )
+    variants = scoped_compatible_variants(visible_ids, visible_categories=True)
+    if variants is None:
+        return None
+    return (
+        Offer.objects.filter(
+            public_offer_price_scope(),
+            variant_id__in=[pk for pk, _ in variants],
+            variant__is_current=True,
+            variant__product_id__in=visible_ids,
+            seller_id__in=origins[0],
+            last_seen_at__lte=now + timedelta(minutes=5),
+            price_toman__gt=0,
+        )
+        .select_related(
+            "seller",
+            "variant__category",
+            "variant__page__source__store",
+            "variant__product__category",
+        )
+        .defer("variant__page__source__config", "variant__product__description")
+    )
 
 
 def public_observed_offer(pk):
@@ -255,9 +289,11 @@ def observed_price_quotes(
     confirmed_members = (
         current_exact_members(exact_products.values()) if members is None else members
     )
-    confirmed_offers = public_observed_offers(now=now, linked_only=True).filter(
-        variant__product_id__in=visible
-    )
+    confirmed_offers = _scoped_linked_quotes(visible, now)
+    if confirmed_offers is None:
+        confirmed_offers = public_observed_offers(now=now, linked_only=True).filter(
+            variant__product_id__in=visible
+        )
 
     def filtered(offers):
         if color:

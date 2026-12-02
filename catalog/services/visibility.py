@@ -41,6 +41,85 @@ def _inline_ids(ids):
     return ids if len(ids) <= limit else None
 
 
+def scoped_offer_origins():
+    """Active real sellers and enabled source IDs, read once per request."""
+    scope = _request_visibility.get()
+    if scope is None:
+        return None
+    from catalog.models import Source, Store
+
+    key = ("origins", settings.CATALOG_DEMO_ENABLED)
+    if key not in scope:
+        sellers = _inline_ids(
+            tuple(Store.objects.filter(live_data(), is_active=True).values_list("pk", flat=True))
+        )
+        if sellers is None:
+            scope[key] = None
+        else:
+            sources = _inline_ids(
+                tuple(
+                    Source.objects.filter(enabled=True, store_id__in=sellers).values_list(
+                        "pk", flat=True
+                    )
+                )
+            )
+            scope[key] = (sellers, sources) if sources is not None else None
+    return scope[key]
+
+
+def public_offer_origin_scope(prefix=""):
+    origins = scoped_offer_origins()
+    if origins is not None:
+        sellers, sources = origins
+        return Q(
+            **{
+                f"{prefix}seller_id__in": sellers,
+                f"{prefix}variant__page__source_id__in": sources,
+            }
+        )
+    return live_data(f"{prefix}seller__", f"{prefix}variant__page__source__store__") & Q(
+        **{
+            f"{prefix}seller__is_active": True,
+            f"{prefix}variant__page__source__enabled": True,
+            f"{prefix}variant__page__source__store__is_active": True,
+        }
+    )
+
+
+def scoped_compatible_variants(product_ids, *, visible_categories=False):
+    """Certify selected variants with simple SQL, before joining their offers.
+
+    Keep the identical database regex/explicit replica policy. Test canonical
+    claims on just the chosen products, then compare the variants and their
+    page titles against that set instead of repeating the compound predicate
+    across a large, many-join Offer query.
+    """
+    origins = scoped_offer_origins()
+    product_ids = _inline_ids(tuple(product_ids))
+    if origins is None or product_ids is None:
+        return None
+    if not product_ids:
+        return ()
+    from catalog.models import BaseProduct, SourceVariant
+
+    replicas = tuple(
+        BaseProduct.objects.filter(replica_entity(""), pk__in=product_ids).values_list(
+            "pk", flat=True
+        )
+    )
+    variant_claim = replica_entity("") | Q(page__title__iregex=REPLICA_PATTERN)
+    product_claim = Q(product_id__in=replicas)
+    variants = SourceVariant.objects.filter(
+        (variant_claim & product_claim) | (~variant_claim & ~product_claim),
+        product_id__in=product_ids,
+        is_current=True,
+        page__source_id__in=origins[1],
+    )
+    if visible_categories:
+        variants = variants.filter(catalog_categories("category__"))
+    return _inline_ids(tuple(variants.order_by().values_list("pk", "product_id")))
+
+
 def live_data(*prefixes):
     """Exclude synthetic entities unless an explicit local demo was requested."""
     if settings.CATALOG_DEMO_ENABLED:
@@ -84,20 +163,17 @@ def _floor_offers(now):
     from catalog.models import Offer
 
     return Offer.objects.filter(
-        live_data("seller__", "variant__page__source__store__"),
+        public_offer_origin_scope(),
         compatible_authenticity(),
         variant__product__isnull=False,
         variant__is_current=True,
-        variant__page__source__enabled=True,
-        variant__page__source__store__is_active=True,
-        seller__is_active=True,
         price_toman__gt=0,
         last_seen_at__lte=now + timedelta(minutes=5),
     )
 
 
 def _request_floor_ids(scope, floors):
-    from catalog.models import BaseProduct
+    from catalog.models import BaseProduct, Offer
 
     key = ("floors", tuple(sorted(floors.items())), settings.CATALOG_DEMO_ENABLED)
     if key not in scope:
@@ -113,14 +189,35 @@ def _request_floor_ids(scope, floors):
         elif not candidates:
             scope[key] = ()
         else:
-            prices = (
-                _floor_offers(scope["now"])
-                .filter(variant__product_id__in=candidates)
-                .order_by()
-                .values("variant__product_id")
-                .annotate(lowest=Min("price_toman"))
-                .values_list("variant__product_id", "lowest")
-            )
+            mapped = scoped_compatible_variants(candidates)
+            if mapped is None:
+                prices = (
+                    _floor_offers(scope["now"])
+                    .filter(variant__product_id__in=candidates)
+                    .order_by()
+                    .values("variant__product_id")
+                    .annotate(lowest=Min("price_toman"))
+                    .values_list("variant__product_id", "lowest")
+                )
+            else:
+                by_variant = dict(mapped)
+                minimum = {}
+                for variant_id, price in (
+                    Offer.objects.filter(
+                        variant_id__in=by_variant,
+                        variant__is_current=True,
+                        seller_id__in=scoped_offer_origins()[0],
+                        price_toman__gt=0,
+                        last_seen_at__lte=scope["now"] + timedelta(minutes=5),
+                    )
+                    .order_by()
+                    .values("variant_id")
+                    .annotate(lowest=Min("price_toman"))
+                    .values_list("variant_id", "lowest")
+                ):
+                    product_id = by_variant[variant_id]
+                    minimum[product_id] = min(price, minimum.get(product_id, price))
+                prices = minimum.items()
             scope[key] = _inline_ids(
                 tuple(pk for pk, lowest in prices if lowest >= floors[candidates[pk]])
             )
@@ -180,12 +277,9 @@ def _priced_products(now):
 
     return (
         Offer.objects.filter(
-            live_data("seller__", "variant__page__source__store__"),
+            public_offer_origin_scope(),
             variant__product__isnull=False,
             variant__is_current=True,
-            variant__page__source__enabled=True,
-            variant__page__source__store__is_active=True,
-            seller__is_active=True,
             price_toman__gt=0,
             last_seen_at__lte=now + timedelta(minutes=5),
         )

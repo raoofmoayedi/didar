@@ -6,7 +6,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
-from catalog.services.observed_pricing import public_observed_offers
+from catalog.services.observed_pricing import observed_price_quotes, public_observed_offers
 from catalog.services.visibility import (
     live_products,
     public_catalog_products,
@@ -75,6 +75,10 @@ def test_request_visibility_matches_original_policy_and_refreshes_for_each_visit
         BaseProduct.objects.filter(public_catalog_products()).values_list("pk", flat=True)
     )
     expected_offers = set(public_observed_offers().values_list("pk", flat=True))
+    expected_quotes = {
+        pk: [offer.pk for offer in offers]
+        for pk, offers in observed_price_quotes(products.values()).items()
+    }
     assert expected == {products["valid"].pk}
     with public_visibility_scope():
         assert (
@@ -82,6 +86,10 @@ def test_request_visibility_matches_original_policy_and_refreshes_for_each_visit
             == expected
         )
         assert set(public_observed_offers().values_list("pk", flat=True)) == expected_offers
+        assert {
+            pk: [offer.pk for offer in offers]
+            for pk, offers in observed_price_quotes(products.values()).items()
+        } == expected_quotes
         # Once per request, not a second planning-heavy nested query for
         # every component of the page.
         with django_assert_num_queries(0):
