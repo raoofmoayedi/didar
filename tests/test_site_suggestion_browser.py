@@ -115,7 +115,7 @@ def screenshot(page, name):
 
 
 @pytest.mark.parametrize("width", [320, 1440])
-def test_visitor_suggests_site_then_admin_approves_without_eager_crawling(
+def test_retired_public_registration_and_existing_admin_approval(
     onboarding_browser, onboarding_catalog, live_server, width
 ):
     context = onboarding_browser.new_context(
@@ -126,17 +126,10 @@ def test_visitor_suggests_site_then_admin_approves_without_eager_crawling(
     page.on("pageerror", lambda error: errors.append(str(error)))
     try:
         page.goto(live_server.url + reverse("home"))
-        page.locator(f'a[href="{reverse("site_suggest")}"]').first.click()
-        form = page.locator("#suggestion-form")
-        form.locator('[name="name"]').fill("فروشگاه ساختگی مرورگر")
-        form.locator('[name="url"]').fill("https://synthetic-browser-shop.ir/mobile/")
-        form.locator('[name="category"]').select_option(str(onboarding_catalog["category"].pk))
-        form.locator('[name="notes"]').fill("داده آزمون؛ این آدرس نباید هنگام ثبت دریافت شود.")
-        fits_viewport(page)
-        screenshot(page, f"public-suggestion-{width}")
-        form.locator('button[type="submit"]').click()
-        expect()(page).to_have_url(live_server.url + reverse("site_suggestion_received"))
-        state = snapshot_state("synthetic-browser-shop.ir")
+        expect()(page.locator(f'a[href="{reverse("site_suggest")}"]')).to_have_count(0)
+        page.goto(live_server.url + reverse("site_suggest"))
+        expect()(page).to_have_url(live_server.url + reverse("search"))
+        state = snapshot_state("synthetic-rejected-shop.ir")
         assert state["status"] == "pending" and state["source_id"] is None
         assert state["sources"] == 0 and state["runs"] == 0
         fits_viewport(page)
@@ -148,7 +141,7 @@ def test_visitor_suggests_site_then_admin_approves_without_eager_crawling(
         form = page.locator("#suggestion-approval-form")
         form.locator('[name="entry_kind"]').select_option("product")
         form.locator('[name="entry_url"]').fill(
-            "https://synthetic-browser-shop.ir/products/synthetic-phone/"
+            "https://synthetic-rejected-shop.ir/products/synthetic-phone/"
         )
         form.locator('[name="category"]').select_option(str(onboarding_catalog["category"].pk))
         form.locator('[name="adapter"]').select_option("jsonld")
@@ -158,7 +151,7 @@ def test_visitor_suggests_site_then_admin_approves_without_eager_crawling(
         screenshot(page, f"admin-approval-{width}")
         form.locator('button[type="submit"]').click()
         expect()(page.locator(".notice.success")).to_be_visible()
-        state = snapshot_state("synthetic-browser-shop.ir")
+        state = snapshot_state("synthetic-rejected-shop.ir")
         assert state["status"] == "approved" and state["source_enabled"]
         assert state["reviewed_by"] == onboarding_catalog["user"].pk
         assert state["sources"] == 1 and state["runs"] == 0

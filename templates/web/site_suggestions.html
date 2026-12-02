@@ -2,7 +2,7 @@
 {% block title %}مدیریت سایت‌ها و پیشنهادها · دیدار{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{% static 'css/sites.css' %}">{% endblock %}
 {% block content %}
-<div class="section-heading site-heading"><div><span class="eyebrow red">مدیریت منابع</span><h1>سایت‌ها و پیشنهادهای جدید</h1><p class="muted">پیشنهاد را بررسی کنید؛ تأیید، سایت را وارد زمان‌بندی دریافت می‌کند.</p></div><a class="button" href="{% url 'admin_add_site' %}">افزودن سایت جدید</a></div>
+<div class="section-heading site-heading"><div><span class="eyebrow red">مدیریت منابع</span><h1>سایت‌ها و پیشنهادهای جدید</h1><p class="muted">پیشنهاد را بررسی کنید؛ تأیید، سایت را وارد زمان‌بندی دریافت می‌کند.</p></div></div>
 <div class="site-counts"><div class="panel"><span>در انتظار بررسی</span><strong>{{ pending_count|fa }}</strong></div><div class="panel"><span>تأییدشده</span><strong>{{ approved_count|fa }}</strong></div><div class="panel"><span>ردشده</span><strong>{{ rejected_count|fa }}</strong></div></div>
 <form method="get" class="panel site-panel site-queue-filter" aria-label="فیلتر پیشنهادهای سایت">{% for field in form %}{% include 'web/site_form_field.html' %}{% endfor %}<button type="submit" class="button secondary">اعمال فیلتر</button></form>
 <div class="site-queue">

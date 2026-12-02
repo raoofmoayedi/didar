@@ -5,47 +5,12 @@ from django import forms
 from catalog.models import Category, SiteSuggestion
 from catalog.profiles import PROFILES
 from catalog.services.visibility import catalog_categories
-from ingestion.site_suggestions import normalize_site_url
 
 
 def categories():
     return Category.objects.filter(catalog_categories(), slug__in=PROFILES).order_by(
         "order", "name"
     )
-
-
-class SiteSuggestionForm(forms.Form):
-    name = forms.CharField(label="نام فروشگاه", min_length=2, max_length=150)
-    url = forms.URLField(
-        label="نشانی سایت یا صفحهٔ محصول",
-        max_length=1000,
-        assume_scheme="https",
-        widget=forms.URLInput(
-            attrs={"dir": "ltr", "placeholder": "https://shop.example/product/…"}
-        ),
-        help_text="نشانی عمومی فروشگاه را وارد کنید. بهتر است لینک یک محصول یا دسته را بفرستید.",
-    )
-    category = forms.ModelChoiceField(
-        queryset=Category.objects.none(),
-        label="دستهٔ محصولات",
-        required=False,
-        empty_label="مطمئن نیستم / انتخاب نشده",
-    )
-    notes = forms.CharField(
-        label="توضیحات (اختیاری)",
-        required=False,
-        max_length=2000,
-        widget=forms.Textarea(attrs={"rows": 4}),
-        help_text="چه محصولاتی در این فروشگاه عرضه می‌شود؟ اطلاعات شخصی یا رمز عبور ننویسید.",
-    )
-    website = forms.CharField(required=False, max_length=200, widget=forms.HiddenInput)
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["category"].queryset = categories()
-
-    def clean_url(self):
-        return normalize_site_url(self.cleaned_data["url"])[0]
 
 
 class SiteApprovalForm(forms.Form):

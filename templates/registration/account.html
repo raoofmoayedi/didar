@@ -3,17 +3,17 @@
 {% block extra_head %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}">{% endblock %}
 {% block content %}
 <div id="account-page" class="account-page">
-  <div class="account-heading"><div><span class="eyebrow red">حساب کاربری</span><h1>حساب من</h1><p class="muted">اطلاعات حساب و پیشنهادهای شما</p></div>{% if user.has_usable_password %}<a class="button secondary" href="{% url 'password_change' %}">تغییر رمز عبور</a>{% endif %}</div>
+  <div class="account-heading"><div><span class="eyebrow red">حساب کاربری</span><h1>حساب من</h1><p class="muted">اطلاعات حساب کاربری</p></div>{% if user.has_usable_password %}<a class="button secondary" href="{% url 'password_change' %}">تغییر رمز عبور</a>{% endif %}</div>
   <section class="panel account-panel" aria-labelledby="account-info-title"><h2 id="account-info-title">اطلاعات حساب</h2>
     <dl class="account-info"><div>{% with phone=user.sms_identity.phone %}{% if phone %}<dt>شمارهٔ موبایل</dt><dd><bdi>{{ phone|fa }}</bdi></dd>{% else %}<dt>نام کاربری</dt><dd><bdi>{{ user.username }}</bdi></dd>{% endif %}{% endwith %}</div><div><dt>ایمیل</dt><dd>{% if user.email %}<bdi>{{ user.email }}</bdi>{% else %}ثبت نشده{% endif %}</dd></div></dl>
     {% if user.is_staff %}<a class="button secondary small" href="{% url 'operations' %}">رفتن به پنل مدیریت</a>{% endif %}
   </section>
-  <section class="panel account-panel account-suggestions" aria-labelledby="account-suggestions-title">
-    <div class="account-heading"><div><h2 id="account-suggestions-title">پیشنهادهای فروشگاه من</h2><p class="muted">{{ suggestion_count|fa }} پیشنهاد ثبت‌شده با این حساب</p></div><a class="button" href="{% url 'site_suggest' %}">پیشنهاد فروشگاه</a></div>
+  {% if suggestion_count %}<section class="panel account-panel account-suggestions" aria-labelledby="account-suggestions-title">
+    <div class="account-heading"><div><h2 id="account-suggestions-title">پیشنهادهای فروشگاه من</h2><p class="muted">{{ suggestion_count|fa }} پیشنهاد ثبت‌شده با این حساب</p></div></div>
     {% for suggestion in suggestions %}<article class="account-suggestion"><div><h3>{{ suggestion.name }}</h3><p class="account-domain" dir="ltr">{{ suggestion.domain_key }}</p><p class="muted">{{ suggestion.submitted_at|date:'Y/m/d H:i'|fa }}</p></div><span class="account-status account-status-{{ suggestion.status }}">{{ suggestion.status_label }}</span></article>
-    {% empty %}<div class="account-empty"><p>هنوز پیشنهادی با این حساب ثبت نکرده‌اید.</p><p class="muted">فروشگاه پیشنهادی پس از بررسی مدیریت وارد برنامهٔ دریافت می‌شود.</p></div>{% endfor %}
+    {% endfor %}
     {% if suggestion_count > 20 %}<p class="account-help">۲۰ پیشنهاد اخیر نمایش داده می‌شود.</p>{% endif %}
     <p class="account-help">تأیید پیشنهاد به معنی ورود به برنامهٔ دریافت است؛ انتشار محصولات به نتیجهٔ کرال و بررسی اطلاعات بستگی دارد.</p>
-  </section>
+  </section>{% endif %}
 </div>
 {% endblock %}

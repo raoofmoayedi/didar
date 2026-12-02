@@ -13,8 +13,8 @@ def test_footer_has_only_navigation_actions_and_clear_account_link(client):
     assert "تاریخ مشاهده و شرایط هر پیشنهاد" not in footer.get_text()
     assert [link["href"] for link in footer.select(".footer-site-links a.button")] == [
         reverse("search"),
-        reverse("site_suggest"),
     ]
+    assert not page.select_one(f'a[href="{reverse("site_suggest")}"]')
     assert page.select_one(".header-account-button")["href"] == reverse("login")
 
 

@@ -115,7 +115,7 @@ def login(page, live_server, username, password):
 
 
 @pytest.mark.parametrize(("width", "javascript"), [(320, True), (1440, False)])
-def test_member_registration_proposal_login_and_password_change(
+def test_member_registration_login_and_password_change(
     member_browser, member_browser_catalog, live_server, width, javascript
 ):
     context = member_browser.new_context(
@@ -128,8 +128,6 @@ def test_member_registration_proposal_login_and_password_change(
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     username = f"synthetic-member-{width}"
-    domain = f"synthetic-member-shop-{width}.ir"
-    proposal_name = "فروشگاه پیشنهادی حساب آزمایشی"
     try:
         page.goto(live_server.url + reverse("login"))
         fits_viewport(page)
@@ -152,25 +150,11 @@ def test_member_registration_proposal_login_and_password_change(
         assert state["email"] == "" and state["accepts_old_password"]
         fits_viewport(page)
 
-        account.locator(f'a[href="{reverse("site_suggest")}"]').first.click()
-        proposal_form = page.locator("#suggestion-form")
-        proposal_form.locator('[name="name"]').fill(proposal_name)
-        proposal_form.locator('[name="url"]').fill(f"https://{domain}/mobile/")
-        proposal_form.locator('[name="category"]').select_option(
-            str(member_browser_catalog["category"].pk)
-        )
-        submit(proposal_form)
-        expect()(page).to_have_url(live_server.url + reverse("site_suggestion_received"))
-        page.locator(f'.site-header a[href="{reverse("account")}"]').click()
-        expect()(account.locator(".account-suggestions")).to_contain_text(proposal_name)
-        expect()(account.locator(".account-suggestions")).to_contain_text("در انتظار بررسی")
-        state = member_state(username)
-        assert state["proposals"] == [
-            {"domain_key": domain, "status": "pending", "source_id": None}
-        ]
-        assert state["source_count"] == 0
-        fits_viewport(page)
-        screenshot(page, f"account-with-proposal-{width}")
+        expect()(account.locator(f'a[href="{reverse("site_suggest")}"]')).to_have_count(0)
+        expect()(account.locator(".account-suggestions")).to_have_count(0)
+        assert member_state(username)["proposals"] == []
+        assert member_state(username)["source_count"] == 0
+        screenshot(page, f"account-{width}")
 
         logout(page, live_server)
         login(page, live_server, username, OLD_PASSWORD)
@@ -197,7 +181,7 @@ def test_member_registration_proposal_login_and_password_change(
         page.locator('.login-page [name="password"]').fill(NEW_PASSWORD)
         submit(page.locator(".login-page form"))
         expect()(page).to_have_url(live_server.url + reverse("account"))
-        expect()(account.locator(".account-suggestions")).to_contain_text(proposal_name)
+        expect()(account.locator(".account-suggestions")).to_have_count(0)
         assert errors == []
     finally:
         context.close()
