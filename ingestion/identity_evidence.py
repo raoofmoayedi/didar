@@ -339,6 +339,14 @@ def title_claims(category, title, source):
     if category == "console" and not re.search(r"بدون\s+کپی\s*خور|غیر\s*کپی\s*خور", text):
         for match in re.finditer(r"(?<!\w)کپی\s*خور(?!\w)", text):
             add("copy_playable", True, match[0])
+    if category == "watch":
+        sizes = list(re.finditer(r"(?<![\d.])(\d{2}(?:\.\d+)?)\s*(?:mm|میلی\s*متری?)(?!\w)", text))
+        # A title with multiple dimensions or an explicit strap dimension does
+        # not identify the case size.
+        if len(sizes) == 1 and not re.search(r"(?:بند|strap|band)\s+(?:سایز\s+|size\s+)?\d", text):
+            match = sizes[0]
+            if 20 <= float(match[1]) <= 65 and re.search(r"(?:ساعت|watch|واچ)", text):
+                add("case_mm", match[1] + " mm", match[0])
     return claims
 
 

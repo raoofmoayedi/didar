@@ -403,6 +403,8 @@ def _connectivity(category, text, label):
         return "wifi"
     if text in {"gps", "جی پی اس"} and category == "watch":
         return "gps"
+    if category == "watch" and text in {"bluetooth only", "فقط بلوتوث", "non-cellular", "non cellular", "فاقد اتصال سلولار", "بدون اتصال سلولار"}:
+        return "non_cellular"
     if text in {"cellular", "سلولار", "esim", "esim (مدل سلولار)"} or network_standard(text):
         return "cellular"
     if label in _LABELS["connectivity"][:4]:

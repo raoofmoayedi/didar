@@ -297,6 +297,79 @@ def selected_html_evidence(soup, *, sku, title):
     return _specification_rows(root), _description_text(root), False
 
 
+def watch_catalog_evidence(soup, title, layout):
+    """Read the explicitly configured watch specification panel, not related cards.
+
+    A layout describes observed merchant markup, never a model's specifications.
+    Require one main region, the selected heading and one specification panel.
+    """
+    regions = soup.select('main, [role="main"]')
+    if len(regions) != 1 or not title:
+        return []
+    root = regions[0]
+    headings = [h for h in root.find_all("h1") if _within_product(h, root) and
+                normalize_text(_visible_text(h, root)) == normalize_text(title)]
+    if len(headings) != 1:
+        return []
+    layouts = {
+        "lipak": ("section#features", '[role="row"]', '[role="cell"]'),
+        "shopfa": ("table.table-attributes", "tr", "td, th"),
+    }
+    if layout not in layouts:
+        return []
+    panel_selector, row_selector, cell_selector = layouts[layout]
+    panels = [p for p in root.select(panel_selector) if _within_product(p, root)]
+    if len(panels) != 1:
+        return []
+    rows = []
+    for index, row in enumerate(panels[0].select(row_selector)):
+        cells = row.select(cell_selector)
+        if len(cells) == 2 and all(cell.parent is row for cell in cells):
+            observation = _row(*cells, root, f"html.product.watch_specs[{index}]")
+            if observation:
+                rows.append(observation)
+    return bounded_property_rows(rows)
+
+
+def verified_watch_offer_options(soup, product, title):
+    """Shopfa can expose a variant selector for color/warranty only.
+
+    Prove every option belongs to an explicitly named offer of the same product;
+    do not resolve arbitrary or unlabeled option selectors.
+    """
+    from catalog.colors import COLOR_ALIASES, normalize_color
+
+    aggregate = product.get("offers")
+    offers = aggregate.get("offers") if isinstance(aggregate, dict) else None
+    if not isinstance(offers, list) or not offers:
+        return False
+    ids = set()
+    for offer in offers:
+        if not isinstance(offer, dict) or not offer.get("sku"):
+            return False
+        name = normalize_text(offer.get("name", ""))
+        prefix = normalize_text(title) + " - "
+        if not name.startswith(prefix):
+            return False
+        parts = name[len(prefix):].split(" / ")
+        if len(parts) != 2 or normalize_color(parts[0]) not in COLOR_ALIASES:
+            return False
+        if not re.fullmatch(r"(?:بدون گارانتی|گارانتی[^/]{0,70}|\d+ ماه\s*گارانتی[^/]{0,70})", parts[1]):
+            return False
+        ids.add(str(offer["sku"]))
+    controls = [node for node in soup.select('main select[name], main input[name][type=radio]')
+                if _OPTION_INPUT.match(str(node.get("name", "")))]
+    if not controls:
+        return False
+    for node in controls:
+        if node.name != "select" or not re.fullmatch(r"variants?", str(node.get("name", "")), re.I):
+            return False
+        values = {str(o["value"]) for o in node.select('option[value]') if o["value"]}
+        if values != ids:
+            return False
+    return True
+
+
 def _bounded_description(node, root):
     paragraphs = [
         _visible_text(block, root)

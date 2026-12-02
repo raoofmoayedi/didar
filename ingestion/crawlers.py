@@ -29,6 +29,8 @@ from .public_product_evidence import (
     schema_description,
     selected_entity,
     selected_html_evidence,
+    verified_watch_offer_options,
+    watch_catalog_evidence,
 )
 
 _COLOR_LABELS = {"color", "colour", "colorway", "رنگ", "طرح رنگ نسخه"}
@@ -811,6 +813,17 @@ class JSONLDCrawler(BaseStoreCrawler):
                                 sku=identifier(child.get("sku")),
                                 title=text_value(child.get("name")),
                             )
+                            watch_layout = self.source.config.get("watch_spec_layout")
+                            if child_meta["category"] == "watch" and watch_layout:
+                                watch_rows = watch_catalog_evidence(
+                                    soup, text_value(child.get("name")), watch_layout
+                                )
+                                if watch_rows and unresolved and watch_layout == "shopfa":
+                                    unresolved = not verified_watch_offer_options(
+                                        soup, child, text_value(child.get("name"))
+                                    )
+                                if watch_rows and not unresolved:
+                                    html_rows += watch_rows
                             for row in html_rows:
                                 row["raw_label"] = row["label"]
                                 row["label"] = mapping.get(row["label"], row["label"])
@@ -829,6 +842,21 @@ class JSONLDCrawler(BaseStoreCrawler):
                         )
                         if unresolved:
                             entity["unresolved_options"] = True
+                        if (
+                            child_meta["category"] == "watch"
+                            and self.source.config.get("watch_spec_layout")
+                            and not unresolved and product_rows
+                            and not entity.get("model") and not entity.get("unresolved_options")
+                        ):
+                            # Explicit model label in the selected title; an alternate
+                            # name is also retailer-provided, not inferred from a SKU.
+                            watch_title = normalize_text(text_value(child.get("name")))
+                            model_label = re.search(r"(?<!\w)مدل\s+(.+)$", watch_title)
+                            alternate = text_value(child.get("alternateName"))
+                            value = model_label[1] if model_label else normalize_text(alternate)
+                            if value and len(value) <= 150 and not re.search(r"(?:\sیا\s|\sor\s|[,،;؛|])", value):
+                                entity["model"] = value
+                                entity["model_source"] = "schema.product.name" if model_label else "schema.product.alternateName"
                         if entity["brand"]:
                             child_meta["brand"] = entity["brand"]
                         if entity["model"]:
