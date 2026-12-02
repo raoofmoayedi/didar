@@ -3,6 +3,7 @@
 import json
 from math import ceil
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
@@ -29,9 +30,7 @@ def expanded_category_discovery(adapter, category):
             "bounded_refresh": True,
             "skip_disallowed_pagination": True,
         }
-    discovery = category_discovery(
-        adapter, category, max_pages=10, max_products=5000
-    )
+    discovery = category_discovery(adapter, category, max_pages=10, max_products=5000)
     if adapter == "farnaa":
         discovery["sitemaps"] = [{"url": FARNAA_PRODUCT_SITEMAP, "category": category}]
     else:
@@ -53,10 +52,15 @@ def expanded_category_discovery(adapter, category):
 
 def expanded_crawl_time_limit(source):
     """Allow the measured full run to finish, with bounded headroom for growth."""
-    last = source.runs.filter(
-        status__in=("success", "partial"), finished_at__isnull=False,
-        coverage__max_products=5000,
-    ).order_by("-pk").first()
+    last = (
+        source.runs.filter(
+            status__in=("success", "partial"),
+            finished_at__isnull=False,
+            coverage__max_products=5000,
+        )
+        .order_by("-pk")
+        .first()
+    )
     if last is None:
         return MAX_CRAWL_SOFT_LIMIT
     seconds = (last.finished_at - last.started_at).total_seconds()
@@ -76,15 +80,15 @@ class Command(BaseCommand):
         for adapter, definition in CATALOGS.items():
             if options["store"] and options["store"] != adapter:
                 continue
-            store = Store.objects.filter(
-                slug=adapter, is_demo=False, is_active=True
-            ).first()
+            store = Store.objects.filter(slug=adapter, is_demo=False, is_active=True).first()
             if store is None:
                 continue
             categories = list(definition["categories"])
             if adapter == "farnaa":
                 categories.append("network")
             for category in categories:
+                if category == "camera" and not settings.CATALOG_CAMERA_ENABLED:
+                    continue
                 if options["category"] and options["category"] != category:
                     continue
                 key = f"live-{adapter}-{category}"
@@ -119,8 +123,7 @@ class Command(BaseCommand):
                 ):
                     raise CommandError(f"Source identity conflicts with built-in scope: {key}")
                 if (
-                    source.crawl_lease_expires_at
-                    and source.crawl_lease_expires_at > timezone.now()
+                    source.crawl_lease_expires_at and source.crawl_lease_expires_at > timezone.now()
                 ) or CrawlRun.objects.filter(
                     source=source, status="running", finished_at__isnull=True
                 ).exists():

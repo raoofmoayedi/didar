@@ -18,6 +18,8 @@ class Command(BaseCommand):
                 continue
             if slug == "network" and not settings.CATALOG_NETWORK_ENABLED:
                 continue
+            if slug == "camera" and not settings.CATALOG_CAMERA_ENABLED:
+                continue
             Category.objects.get_or_create(
                 slug=slug,
                 defaults={
@@ -39,6 +41,46 @@ class Command(BaseCommand):
         if not settings.CATALOG_NETWORK_ENABLED:
             Source.objects.filter(config__defaults__category="network", enabled=True).update(
                 enabled=False, crawl_lease_token="", crawl_lease_expires_at=None
+            )
+        if not settings.CATALOG_CAMERA_ENABLED:
+            # Dedicated camera sources are retired; a mixed retailer keeps its
+            # other categories. Keep historical snapshots and price observations.
+            camera_sources = Source.objects.filter(
+                Q(config__defaults__category="camera")
+                | Q(
+                    pk__in=SourceVariant.objects.filter(category__slug="camera").values(
+                        "page__source_id"
+                    )
+                )
+            ).exclude(
+                pk__in=SourceVariant.objects.exclude(category__slug="camera").values(
+                    "page__source_id"
+                )
+            )
+            sources = camera_sources.update(
+                enabled=False, crawl_lease_token="", crawl_lease_expires_at=None
+            )
+            stores = (
+                Store.objects.filter(is_active=True, pk__in=camera_sources.values("store_id"))
+                .exclude(pk__in=Source.objects.exclude(pk__in=camera_sources).values("store_id"))
+                .exclude(
+                    pk__in=Offer.objects.exclude(variant__category__slug="camera").values(
+                        "seller_id"
+                    )
+                )
+                .update(is_active=False)
+            )
+            products = BaseProduct.objects.filter(category__slug="camera", is_active=True).update(
+                is_active=False
+            )
+            variants = SourceVariant.objects.filter(
+                category__slug="camera", is_current=True
+            ).update(is_current=False)
+            self.stdout.write(
+                self.style.SUCCESS(
+                    f"Camera retired: {products} products, {variants} current variants, "
+                    f"{sources} sources, {stores} stores. Historical evidence retained."
+                )
             )
         if not settings.CATALOG_CLOTHING_ENABLED:
             clothing_sources = Source.objects.filter(adapter__in=("clothing", "modiseh"))

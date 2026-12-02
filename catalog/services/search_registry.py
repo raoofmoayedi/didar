@@ -64,6 +64,7 @@ def _visible_categories():
         for category in PROFILES
         if not (category == "network" and not settings.CATALOG_NETWORK_ENABLED)
         and not (category == "clothing" and not settings.CATALOG_CLOTHING_ENABLED)
+        and not (category == "camera" and not settings.CATALOG_CAMERA_ENABLED)
     )
 
 

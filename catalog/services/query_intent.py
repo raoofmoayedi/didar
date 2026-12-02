@@ -359,7 +359,7 @@ def interpret_search_controls(query, *, category=""):
             "selected_category": category,
             "common_fields": list(COMMON_FIELDS),
             **compact_schema(registry, category),
-            "categories": {slug: profile["name"] for slug, profile in PROFILES.items()},
+            "categories": {slug: PROFILES[slug]["name"] for slug in registry},
             "criteria": {
                 slug: {str(i): option.label for i, option in enumerate(options, 1)}
                 for slug, options in PREFERENCES.items()

@@ -46,7 +46,9 @@ def _evidence_gaps(variant):
     linked = evidence_snapshot_for_variant(variant)
     if linked["status"] != "linked":
         return [f"snapshot_{linked['status']}"]
-    return selected_scope_gaps(variant, linked["item"]) or ["identity_evidence_not_certified"]
+    return selected_scope_gaps(variant, linked["item"], linked["snapshot"].raw_data) or [
+        "identity_evidence_not_certified"
+    ]
 
 
 def _pending_blocker(variant, identity, proof):

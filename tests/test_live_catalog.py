@@ -132,6 +132,7 @@ def test_demo_cannot_supply_live_price_history_or_offer(client, mixed_catalog, d
 
 def test_live_activation_is_repeatable_and_preserves_real_data_and_history(mixed_catalog, settings):
     settings.CATALOG_NETWORK_ENABLED = True
+    settings.CATALOG_CAMERA_ENABLED = True
     (real, store, source, _), (demo, demo_store, demo_source, _) = mixed_catalog
     history_ids = list(PriceObservation.objects.values_list("pk", flat=True))
     for _ in range(2):
@@ -207,6 +208,46 @@ def test_digital_ingestion_skips_apparel_in_mixed_records(settings, mixed_catalo
     record["variants"] = record["variants"][:1]
     assert ingest_record(source, record) == []
     assert Offer.objects.filter(seller=store, variant__page__url=record["url"]).count() == 1
+
+
+def test_retired_cameras_hidden_without_deleting_history(client, settings, mixed_catalog):
+    settings.CATALOG_CAMERA_ENABLED = False
+    phone, mixed_store, mixed_source, _ = mixed_catalog[0]
+    category = Category.objects.create(slug="camera", name="Camera")
+    camera_store = Store.objects.create(slug="camera-only", name="Camera only")
+    camera_source = Source.objects.create(
+        store=camera_store,
+        key="camera-only",
+        adapter="jsonld",
+        config={"defaults": {"category": "camera"}},
+    )
+    product = BaseProduct.objects.create(category=category, title="Camera", identity_key="camera")
+    for source in (camera_source, mixed_source):
+        page = ProductPage.objects.create(source=source, external_id="camera")
+        variant = SourceVariant.objects.create(
+            page=page,
+            external_id="camera",
+            category=category,
+            title="Camera",
+            identity_hash="camera",
+            product=product,
+        )
+        offer = Offer.objects.create(variant=variant, seller=source.store, price_toman=30000000)
+        assert client.get(reverse("offer", args=[offer.pk])).status_code == 404
+    assert client.get(reverse("category", args=["camera"])).status_code == 404
+    assert client.get(reverse("product", args=[product.pk])).status_code == 404
+    assert "camera" not in client.get(reverse("search")).context["nav_categories"].values_list(
+        "slug", flat=True
+    )
+    for _ in range(2):
+        call_command("activate_live", stdout=StringIO())
+    for obj in (phone, product, mixed_store, mixed_source, camera_store, camera_source):
+        obj.refresh_from_db()
+    assert phone.is_active and mixed_store.is_active and mixed_source.enabled
+    assert not product.is_active and not camera_store.is_active and not camera_source.enabled
+    assert SourceVariant.objects.filter(category=category).count() == 2
+    assert not SourceVariant.objects.filter(category=category, is_current=True).exists()
+    assert Offer.objects.filter(variant__category=category).count() == 2
 
 
 def test_seed_requires_explicit_demo_mode():

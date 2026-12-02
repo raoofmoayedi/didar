@@ -3,6 +3,7 @@
 import json
 from copy import deepcopy
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from django.utils import timezone
@@ -21,6 +22,76 @@ from ingestion.identity_evidence import (
 from ingestion.services import ingest_record
 from matching.evidence import evidence_snapshot_for_variant, selected_scope_gaps
 from matching.services import match_variant
+
+
+def test_legacy_color_only_identity_can_be_certified_without_assuming_other_options():
+    attrs = {
+        "ram_gb": 8,
+        "storage_gb": 256,
+        "source_identity": {"adapter": "farnaa", "version": 1, "model_raw": "Samsung A56"},
+    }
+    v = SimpleNamespace(
+        brand="samsung",
+        model="a56",
+        title="Samsung A56",
+        attributes=attrs,
+        category=SimpleNamespace(slug="phone"),
+        page=SimpleNamespace(source=SimpleNamespace(adapter="farnaa")),
+    )
+    proof = {
+        name: {"status": "observed", "value": value}
+        for name, value in (
+            ("ram_gb", 8),
+            ("storage_gb", 256),
+        )
+    }
+
+    def option(pk, color):
+        return {
+            "external_id": pk,
+            "color": color,
+            "_identity_evidence": deepcopy(proof),
+            "_color_evidence": {
+                "status": "observed",
+                "value": color,
+                "observations": [{"source": "variants.ProductOption", "normalized": color}],
+            },
+        }
+
+    raw = {
+        "brand": v.brand,
+        "model": v.model,
+        "title": v.title,
+        "_variants_complete": True,
+        "_identity_source_scope": PUBLIC_IDENTITY_SCOPE,
+        "_retailer_evidence": {
+            "model": "Samsung A56",
+            "field_evidence": {
+                "model": {"status": "observed", "value": "a56"},
+            },
+        },
+        "variants": [option("1", "white"), option("2", "black")],
+    }
+    assert selected_scope_gaps(v, raw["variants"][0], raw) == []
+    raw["variants"][1]["_identity_evidence"]["storage_gb"]["value"] = 128
+    assert selected_scope_gaps(v, raw["variants"][0], raw) == ["brand", "model"]
+    raw["variants"][1]["_identity_evidence"]["storage_gb"]["value"] = 256
+    raw["_retailer_evidence"]["shared_color_entity"] = False
+    assert selected_scope_gaps(v, raw["variants"][0], raw) == ["brand", "model"]
+
+
+def test_missing_case_size_proof_recovered_only_from_selected_matching_title():
+    v = SimpleNamespace(
+        brand="apple",
+        model="watch series 11",
+        title="Apple Watch Series 11 46 mm",
+        attributes={"case_mm": 46},
+        category=SimpleNamespace(slug="watch"),
+    )
+    item = {"_selected_entity": {"brand": v.brand, "model": v.model, "source": "retailer.product"}}
+    raw = {"title": v.title}
+    assert selected_scope_gaps(v, item, raw) == []
+    assert selected_scope_gaps(v, item, {"title": "Apple Watch 42 mm"}) == ["case_mm"]
 
 
 @pytest.fixture

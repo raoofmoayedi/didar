@@ -59,7 +59,7 @@ def _source_proof(variant, identity=None):
     )
     item = linked["item"]
     identity = identity or exact_identity_for(variant)
-    gaps = selected_scope_gaps(variant, item)
+    gaps = selected_scope_gaps(variant, item, linked["snapshot"].raw_data)
     if (
         identity.contract in ORDINARY_PACKAGE_CONTRACTS
         and "package" not in identity.attributes

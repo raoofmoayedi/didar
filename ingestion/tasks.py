@@ -197,6 +197,10 @@ def _claim_worker_lease(source_id, token=None, *, hard_time_limit=None):
             not source.enabled
             or not source.store.is_active
             or (source.store.is_demo and not settings.CATALOG_DEMO_ENABLED)
+            or (
+                not settings.CATALOG_CAMERA_ENABLED
+                and source.config.get("defaults", {}).get("category") == "camera"
+            )
         ):
             if token and source.crawl_lease_token == token:
                 _release_lease(source_id, token)
@@ -356,6 +360,11 @@ def crawl_due_sources(source_ids=None):
     if not traffic_available():
         due = due.none()
     for source_id, config in list(due.order_by("next_crawl_at", "pk").values_list("pk", "config")):
+        if (
+            not settings.CATALOG_CAMERA_ENABLED
+            and config.get("defaults", {}).get("category") == "camera"
+        ):
+            continue
         if settings.CRAWL_EXISTING_ONLY and not _refresh_budget_available(config):
             continue
         # Eager workers execute the entire crawl inside delay(). A cycle can

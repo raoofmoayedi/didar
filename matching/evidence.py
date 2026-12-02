@@ -1,5 +1,6 @@
 """Read immutable source evidence belonging to one exact variant revision."""
 
+from catalog.colors import normalize_color
 from catalog.models import PriceObservation
 from catalog.profiles import (
     EXACT_CONTRACT,
@@ -10,7 +11,123 @@ from catalog.profiles import (
     normalize_brand,
     normalize_text,
 )
-from ingestion.identity_evidence import source_identity_attributes
+from ingestion.identity_evidence import (
+    PUBLIC_IDENTITY_SCOPE,
+    source_identity_attributes,
+    title_claims,
+)
+
+
+def _legacy_color_scope(variant, item, record):
+    """Recover only older, explicitly color-only option scopes.
+
+    A missing selected-entity marker is not itself evidence. The saved model
+    claim, identical per-option attributes and explicit color observations must
+    independently confirm the parent describes this exact device.
+    """
+    if not isinstance(record, dict) or variant.page.source.adapter not in {"farnaa", "technolife"}:
+        return False
+    if record.get("_identity_source_scope") != PUBLIC_IDENTITY_SCOPE or not record.get(
+        "_variants_complete"
+    ):
+        return False
+    retailer = record.get("_retailer_evidence") or {}
+    model = (retailer.get("field_evidence") or {}).get("model") or {}
+    provenance = variant.attributes.get("source_identity") or {}
+    if (
+        retailer.get("shared_color_entity") is False
+        or model.get("status") != "observed"
+        or normalize_text(model.get("value")) != normalize_text(variant.model)
+        or normalize_brand(record.get("brand")) != normalize_brand(variant.brand)
+        or normalize_text(record.get("model")) != normalize_text(variant.model)
+        or normalize_text(record.get("title")) != normalize_text(variant.title)
+        or provenance.get("adapter") != variant.page.source.adapter
+        or provenance.get("version") != 1
+        or not retailer.get("model")
+        or normalize_text(provenance.get("model_raw")) != normalize_text(retailer["model"])
+    ):
+        return False
+    variants = record.get("variants")
+    if not isinstance(variants, list) or len(variants) < 2:
+        return False
+    evidence = item.get("_identity_evidence") or {}
+    fields = EXACT_FIELDS[variant.category.slug]
+
+    def facts(option):
+        proofs = option.get("_identity_evidence") or {}
+        return {
+            key: proof.get("value")
+            for key, proof in proofs.items()
+            if key in fields and isinstance(proof, dict) and proof.get("status") == "observed"
+        }
+
+    selected = facts(item)
+    if not evidence or not selected:
+        return False
+    for option in variants:
+        if not isinstance(option, dict) or option.get("external_id") == "unavailable":
+            return False
+        entity = option.get("_selected_entity") or {}
+        color = option.get("_color_evidence") or {}
+        if (
+            entity.get("unresolved_options")
+            or normalize_brand(option.get("brand", record["brand"]))
+            != normalize_brand(variant.brand)
+            or normalize_text(option.get("model", record["model"])) != normalize_text(variant.model)
+            or option.get("attributes")
+            or color.get("status") != "observed"
+            or not normalize_color(color.get("value"))
+            or normalize_color(option.get("color")) != normalize_color(color["value"])
+            or not any(
+                observation.get("source")
+                in {"variants.ProductOption", "seller_items_component.color"}
+                and normalize_color(observation.get("normalized"))
+                == normalize_color(color["value"])
+                for observation in color.get("observations", [])
+                if isinstance(observation, dict)
+            )
+            or facts(option) != selected
+        ):
+            return False
+    return True
+
+
+def _saved_title_fact(variant, item, record, field, value):
+    """Recover an omitted proof only from a matching, explicitly selected title."""
+    if field not in {"case_mm", "screen_inches", "edition"} or not isinstance(record, dict):
+        return False
+    entity = item.get("_selected_entity") or {}
+    title = item.get("title", record.get("title"))
+    if (
+        not entity.get("source")
+        or entity.get("unresolved_options")
+        or normalize_brand(entity.get("brand")) != normalize_brand(variant.brand)
+        or normalize_text(entity.get("model")) != normalize_text(variant.model)
+        or not title
+        or normalize_text(title) != normalize_text(variant.title)
+    ):
+        return False
+    claims = title_claims(variant.category.slug, title, "selected.saved_title")
+    retailer = record.get("_retailer_evidence") or {}
+    proof = (retailer.get("field_evidence") or {}).get(field) or {}
+    if proof.get("status") == "observed" and proof.get("observations"):
+        claims.append({"field": field, "value": proof.get("value")})
+    if proof.get("status") in {"conflict", "ambiguous"}:
+        return False
+    observed = []
+    for claim in claims:
+        if claim.get("field") != field:
+            continue
+        try:
+            normalized = normalize_attributes(
+                variant.category.slug,
+                {field: claim.get("value"), "identity_contract": EXACT_CONTRACT},
+            ).get(field)
+        except (TypeError, ValueError):
+            continue
+        if normalized is not None:
+            observed.append(normalized)
+    return bool(observed) and all(observed_value == value for observed_value in observed)
 
 
 def _snapshot_item(snapshot, variant):
@@ -51,7 +168,7 @@ def _snapshot_item(snapshot, variant):
     return item if key == variant.identity_hash else None
 
 
-def selected_scope_gaps(variant, item):
+def selected_scope_gaps(variant, item, record=None):
     """Fields of a strict identity not certified by its selected source item.
 
     The caller supplies the already verified immutable snapshot item. Configured
@@ -67,12 +184,16 @@ def selected_scope_gaps(variant, item):
         return ["invalid_identity"]
     entity = item.get("_selected_entity")
     entity = entity if isinstance(entity, dict) and entity.get("source") else {}
+    recovered = not entity and _legacy_color_scope(variant, item, record)
     gaps = []
-    if not entity.get("brand") or normalize_brand(entity["brand"]) != normalize_brand(
-        variant.brand
+    if not recovered and (
+        not entity.get("brand")
+        or normalize_brand(entity["brand"]) != normalize_brand(variant.brand)
     ):
         gaps.append("brand")
-    if not entity.get("model") or normalize_text(entity["model"]) != normalize_text(variant.model):
+    if not recovered and (
+        not entity.get("model") or normalize_text(entity["model"]) != normalize_text(variant.model)
+    ):
         gaps.append("model")
     if entity.get("unresolved_options"):
         gaps.append("unresolved_options")
@@ -87,6 +208,10 @@ def selected_scope_gaps(variant, item):
             or proof.get("status") != "observed"
             or proof.get("value") != attrs[field]
         ):
+            if (
+                not proof or (isinstance(proof, dict) and proof.get("status") == "missing")
+            ) and _saved_title_fact(variant, item, record, field, attrs[field]):
+                continue
             gaps.append(field)
     return gaps
 

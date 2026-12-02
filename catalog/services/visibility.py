@@ -22,6 +22,8 @@ def catalog_categories(prefix=""):
         hidden.append("clothing")
     if not settings.CATALOG_NETWORK_ENABLED:
         hidden.append("network")
+    if not settings.CATALOG_CAMERA_ENABLED:
+        hidden.append("camera")
     return ~Q(**{f"{prefix}slug__in": hidden}) if hidden else Q()
 
 

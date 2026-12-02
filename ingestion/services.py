@@ -34,7 +34,7 @@ from catalog.profiles import (
 from .crawlers import CrawlerRegistry
 from .deterministic_claims import materialize_selected_claims
 from .existing_refresh import existing_refresh_scope
-from .http import validate_source_url
+from .http import CrawlError, validate_source_url
 from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
     SELECTED_CLAIM_POLICY,
@@ -137,6 +137,8 @@ def _prepare(source, record):
             item.get("category", record.get("category")), "category", 50, required=True
         )
         if category_slug == "clothing" and not settings.CATALOG_CLOTHING_ENABLED:
+            continue
+        if category_slug == "camera" and not settings.CATALOG_CAMERA_ENABLED:
             continue
         if category_slug not in categories:
             try:
@@ -640,6 +642,11 @@ def crawl_source(source, *, dry_run=False):
     A failed page or adapter never expires prior offers. The CLI turns failed or
     partial runs into a nonzero exit; Celery raises after persisting failure state.
     """
+    if (
+        not settings.CATALOG_CAMERA_ENABLED
+        and source.config.get("defaults", {}).get("category") == "camera"
+    ):
+        raise CrawlError("Camera category is retired")
     started = timezone.now()
     run = None if dry_run else CrawlRun.objects.create(source=source, started_at=started)
     summary = {

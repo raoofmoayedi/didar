@@ -5,6 +5,7 @@ import re
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
@@ -54,7 +55,10 @@ FARNAA_SEGMENTS = {
     "tablet": {"tablet"},
     "television": {"television"},
     "audio": {
-        "handsfree", "headphone", "headset", "headphones-and-headsets",
+        "handsfree",
+        "headphone",
+        "headset",
+        "headphones-and-headsets",
         "headphones-headsets-and-hands-free",
     },
     "watch": {"smart-watch", "smartwatch", "smart-watch-and-bracelet"},
@@ -144,6 +148,7 @@ class Command(BaseCommand):
             for adapter, definition in CATALOGS.items()
             if not options["store"] or options["store"] == adapter
             for category in definition["categories"]
+            if category != "camera" or settings.CATALOG_CAMERA_ENABLED
         }
         if options["category"] and options["category"] not in allowed:
             raise CommandError("Unknown or unsupported category for the selected retailer")
@@ -180,6 +185,8 @@ class Command(BaseCommand):
                     raise CrawlError("robots.txt disallows this catalog URL")
 
             for category, path in definition["categories"].items():
+                if category == "camera" and not settings.CATALOG_CAMERA_ENABLED:
+                    continue
                 if options["category"] and category != options["category"]:
                     continue
                 if not Category.objects.filter(slug=category).exists():
@@ -196,7 +203,9 @@ class Command(BaseCommand):
                         seen_product_ids.add("99485" if adapter == "technolife" else "43540")
                     anchors = soup.select("a[href]")
                     if options["refresh_catalog"]:
-                        anchors = soup.select(category_discovery(adapter, category)["product_selector"])
+                        anchors = soup.select(
+                            category_discovery(adapter, category)["product_selector"]
+                        )
                     elif adapter == "farnaa":
                         anchors = soup.select(".item-product a[href]") + anchors
                     for anchor in anchors:
@@ -274,12 +283,16 @@ class Command(BaseCommand):
                                 or source.adapter != adapter
                                 or source.base_url != definition["origin"]
                             ):
-                                raise CrawlError("Existing source identity conflicts with live adapter")
+                                raise CrawlError(
+                                    "Existing source identity conflicts with live adapter"
+                                )
                             if (
                                 source.crawl_lease_expires_at
                                 and source.crawl_lease_expires_at > timezone.now()
                             ):
-                                raise CrawlError("Source has an active crawl; configuration retained")
+                                raise CrawlError(
+                                    "Source has an active crawl; configuration retained"
+                                )
                             if options["refresh_catalog"] or "discovery" in source.config:
                                 seeds = _retain_seed_urls(source.config.get("urls", []), chosen)
                                 config = {**source.config, **config, "urls": seeds}
