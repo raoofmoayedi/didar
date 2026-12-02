@@ -93,11 +93,8 @@ def _release_lease(source_id, token, *, retry_at=None):
 
 
 def _mark_matching_failure(source_id, error, *, run_id=None, lease_token=None):
-    # Do not overwrite scheduling owned by a newer crawl when an old callback
-    # finishes late. Unmatched backlog is independently recoverable every beat.
-    Source.objects.filter(pk=source_id).filter(
-        Q(crawl_lease_token="") | Q(crawl_lease_token=lease_token or "")
-    ).update(next_crawl_at=_retry_at())
+    # Unmatched backlog is independently recoverable every beat. A matching
+    # delivery failure must never cause another download of the catalog.
     if run_id is not None:
         with transaction.atomic():
             run = (
@@ -255,6 +252,7 @@ def crawl_source_task(self, source_id, lease_token=None):
     if not traffic_available():
         _release_lease(source_id, token)
         return {"source": source.key, "status": "traffic_paused"}
+    result = None
     try:
         result = crawl_source(source)
         current = Source.objects.get(pk=source_id)
@@ -272,8 +270,20 @@ def crawl_source_task(self, source_id, lease_token=None):
         logger.warning("Stopped stale crawl worker for source %s", source_id)
         return {"source": source.key, "status": "lease_lost"}
     except Exception as error:
+        # crawl_source already saved the regular refresh deadline. Retrying a
+        # partial download in its entirety can repeatedly fetch hundreds of
+        # successful pages for the sake of just one failing record.
+        completed_refresh = result is not None and (
+            not result["failed"]
+            or result["processed"] > 0
+            or result["coverage"].get("fetched_product_pages", 0) > 0
+        )
         released = _release_lease(
-            source_id, token, retry_at=_source_retry_at(source_id, self.request.retries)
+            source_id,
+            token,
+            retry_at=None
+            if completed_refresh
+            else _source_retry_at(source_id, self.request.retries),
         )
         if not released:
             logger.warning(
@@ -282,7 +292,7 @@ def crawl_source_task(self, source_id, lease_token=None):
             return {"source": source.key, "status": "lease_lost"}
         # Eager Celery retries recurse immediately instead of waiting for the
         # countdown. Persist the retry deadline and let polling resume it later.
-        if not self.request.called_directly and not self.request.is_eager:
+        if not completed_refresh and not self.request.called_directly and not self.request.is_eager:
             raise self.retry(
                 exc=error,
                 args=(source_id,),

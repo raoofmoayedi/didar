@@ -171,7 +171,7 @@ def test_real_local_http_ingestion_delivers_bounded_variants_to_matching(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_matching_dispatch_failure_is_visible_and_retry_is_due_soon(scheduler_source, monkeypatch):
+def test_matching_dispatch_failure_is_visible_without_recrawling(scheduler_source, monkeypatch):
     scheduler_source.config = {"records": [inline_record(scheduler_source)]}
     scheduler_source.save()
     monkeypatch.setattr(
@@ -181,8 +181,10 @@ def test_matching_dispatch_failure_is_visible_and_retry_is_due_soon(scheduler_so
     with pytest.raises(RuntimeError, match="matching"):
         crawl_source_task(scheduler_source.pk)
     scheduler_source.refresh_from_db()
-    assert scheduler_source.next_crawl_at < timezone.now() + timedelta(minutes=16)
     run = CrawlRun.objects.get()
+    assert scheduler_source.next_crawl_at == run.finished_at + timedelta(
+        minutes=scheduler_source.interval_minutes
+    )
     assert run.status == "partial" and any(
         error.get("stage") == "matching_dispatch" for error in run.errors
     )
@@ -190,14 +192,37 @@ def test_matching_dispatch_failure_is_visible_and_retry_is_due_soon(scheduler_so
 
 
 @pytest.mark.django_db
-def test_partial_crawl_uses_short_retry_schedule(scheduler_source):
+def test_partial_crawl_keeps_normal_refresh_interval(scheduler_source):
     scheduler_source.config = {"records": [inline_record(scheduler_source), {"malformed": True}]}
     scheduler_source.save()
     with pytest.raises(RuntimeError, match="partial"):
         crawl_source_task(scheduler_source.pk)
     scheduler_source.refresh_from_db()
-    assert scheduler_source.next_crawl_at < timezone.now() + timedelta(minutes=16)
-    assert CrawlRun.objects.get().status == "partial"
+    run = CrawlRun.objects.get()
+    assert scheduler_source.next_crawl_at == run.finished_at + timedelta(
+        minutes=scheduler_source.interval_minutes
+    )
+    assert run.status == "partial"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_async_partial_crawl_does_not_retry_entire_catalog(scheduler_source, monkeypatch):
+    scheduler_source.config = {"records": [inline_record(scheduler_source), {"malformed": True}]}
+    scheduler_source.save()
+    retry = Mock()
+    monkeypatch.setattr(crawl_source_task, "retry", retry)
+    crawl_source_task.push_request(called_directly=False, is_eager=False, retries=0)
+    try:
+        with pytest.raises(RuntimeError, match="partial"):
+            crawl_source_task.run(scheduler_source.pk)
+    finally:
+        crawl_source_task.pop_request()
+    retry.assert_not_called()
+    scheduler_source.refresh_from_db()
+    run = CrawlRun.objects.get()
+    assert scheduler_source.next_crawl_at == run.finished_at + timedelta(
+        minutes=scheduler_source.interval_minutes
+    )
 
 
 @pytest.mark.django_db

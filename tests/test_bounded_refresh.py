@@ -131,7 +131,7 @@ def test_bounded_discovery_completes_task_on_normal_schedule_without_claiming_fu
 
 
 @pytest.mark.parametrize("failure", ["network", "selector", "record"])
-def test_real_errors_still_fail_bounded_refresh_and_schedule_retry(
+def test_real_errors_still_fail_bounded_refresh_without_redownloading(
     failure, django_capture_on_commit_callbacks
 ):
     source = refresh_source(max_products=2)
@@ -163,7 +163,7 @@ def test_real_errors_still_fail_bounded_refresh_and_schedule_retry(
     assert run.failed > 0 and run.errors
     assert not run.coverage["scheduled_refresh_complete"]
     assert not run.coverage["complete_within_configured_scope"]
-    assert run.finished_at < source.next_crawl_at < run.finished_at + timedelta(minutes=2)
+    assert source.next_crawl_at == run.finished_at + timedelta(hours=6)
     assert not source.crawl_lease_token and source.crawl_lease_expires_at is None
 
 
