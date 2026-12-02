@@ -97,6 +97,8 @@ def cache_source_images(source):
     """Cache current source-variant photos independently of price ingestion failures."""
     from .merchants import robots_client
 
+    if not settings.CRAWL_IMAGE_DOWNLOAD_ENABLED:
+        return {"status": "disabled", "downloaded": 0}
     urls = set(
         SourceVariant.objects.filter(page__source=source, is_current=True)
         .exclude(image_url="")

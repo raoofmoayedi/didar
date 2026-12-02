@@ -9,9 +9,28 @@ from PIL import Image
 
 from catalog.models import Category, Offer, Source, SourceVariant, Store
 from ingestion.http import SafeHTTPClient
-from ingestion.product_images import cache_source_images, cached_image_file
+from ingestion.product_images import _store_image, cache_source_images, cached_image_file
 from ingestion.services import crawl_source
 from web.url_safety import display_image_url
+
+
+def test_disabled_photo_downloads_keep_cached_and_remote_image_links(
+    settings, tmp_path, monkeypatch
+):
+    settings.DATA_DIR = tmp_path
+    settings.CRAWL_IMAGE_DOWNLOAD_ENABLED = False
+    monkeypatch.setattr(
+        SafeHTTPClient, "get", lambda *args, **kwargs: pytest.fail("Unexpected photo request")
+    )
+    assert cache_source_images(None) == {"status": "disabled", "downloaded": 0}
+    remote = "https://shop.example/product.jpg"
+    assert display_image_url(remote) == remote
+    buffer = BytesIO()
+    Image.new("RGB", (4, 3), "blue").save(buffer, format="PNG")
+    _store_image(remote, buffer.getvalue())
+    assert display_image_url(remote).startswith("/product-images/")
+    assert cache_source_images(None) == {"status": "disabled", "downloaded": 0}
+    assert cached_image_file(remote).read_bytes() == buffer.getvalue()
 
 
 @pytest.mark.django_db

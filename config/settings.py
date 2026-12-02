@@ -10,6 +10,9 @@ CATALOG_CLOTHING_ENABLED = DEBUG
 CRAWL_TRAFFIC_DAILY_MIB = int(os.getenv("CRAWL_TRAFFIC_DAILY_MIB", "-1" if DEBUG else "0"))
 CRAWL_TRAFFIC_MONTHLY_MIB = int(os.getenv("CRAWL_TRAFFIC_MONTHLY_MIB", "-1" if DEBUG else "5120"))
 CRAWL_IMAGE_REFRESH_DAYS = int(os.getenv("CRAWL_IMAGE_REFRESH_DAYS", "1" if DEBUG else "0"))
+CRAWL_IMAGE_DOWNLOAD_ENABLED = (
+    os.getenv("CRAWL_IMAGE_DOWNLOAD_ENABLED", "1" if DEBUG else "0") == "1"
+)
 if not DEBUG and min(CRAWL_TRAFFIC_DAILY_MIB, CRAWL_TRAFFIC_MONTHLY_MIB) < 0:
     raise RuntimeError("Production crawling requires finite traffic limits")
 if CRAWL_IMAGE_REFRESH_DAYS < 0:
