@@ -2,6 +2,7 @@
 
 import re
 from datetime import timedelta
+from types import SimpleNamespace
 
 from django.conf import settings
 from django.utils import timezone
@@ -91,7 +92,13 @@ def search_source_offers(
     visual=None,
     **filters,
 ):
-    offers = public_observed_offers(unlinked_only=True).defer("variant__page__source__config")
+    offers = public_observed_offers(unlinked_only=True)
+    # Every candidate needs its variant and seller, but digital search never
+    # reads the merchant page/source while ranking. Keep those joins for the
+    # visibility predicates, without constructing three extra model instances
+    # per rejected offer. The API fetches the page chain only for its result page.
+    if not settings.CATALOG_CLOTHING_ENABLED or (category and category != "clothing"):
+        offers = offers.select_related(None).select_related("variant__category", "seller")
     if category:
         offers = offers.filter(variant__category__slug=category)
     if min_price not in (None, ""):
@@ -110,6 +117,33 @@ def search_source_offers(
     for key in ("condition", "registration"):
         if filters.get(key) and filters[key] != "any":
             offers = offers.filter(**{key: normalize_text(filters[key])})
+    if requested is not None:
+        # Exact/partial model matching only needs identity fields. Read a
+        # narrow projection first, then construct full Offer objects for
+        # matching variants rather than every listing in the category.
+        matched = set()
+        for pk, title, name, model, attributes_data, slug in (
+            offers.order_by()
+            .values_list(
+                "variant_id",
+                "variant__title",
+                "variant__brand",
+                "variant__model",
+                "variant__attributes",
+                "variant__category__slug",
+            )
+            .distinct()
+        ):
+            variant = SimpleNamespace(
+                title=title,
+                brand=name,
+                model=model,
+                attributes=attributes_data,
+                category=SimpleNamespace(slug=slug),
+            )
+            if listing_matches(requested, variant):
+                matched.add(pk)
+        offers = offers.filter(variant_id__in=matched)
     candidates = []
     tokens = terms.split()
     for offer in offers.order_by("pk"):

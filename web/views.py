@@ -5,10 +5,11 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import connection, transaction
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef, Q, prefetch_related_objects
 from django.http import FileResponse, Http404, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -521,13 +522,21 @@ def search_filter_chips(form, products):
     return chips
 
 
-@require_GET
-@public_browse_cache
-def search(request, category_slug=None):
-    form, products, page = search_data(request, category_slug, page_first=True)
-    current_category = Category.objects.filter(
-        catalog_categories(), slug=category_slug or request.GET.get("category", "")
-    ).first()
+def _search_facets(current_category):
+    # Facets depend on catalog visibility, not the user's query. Reuse the
+    # same public metadata briefly across different searches.
+    key = "didar:search-facets:" + repr(
+        (
+            current_category.pk if current_category else None,
+            settings.CATALOG_DEMO_ENABLED,
+            settings.CATALOG_CLOTHING_ENABLED,
+            settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
+            settings.CATALOG_HIDE_UNPRICED,
+        )
+    )
+    timeout = settings.CATALOG_PUBLIC_CACHE_SECONDS
+    if timeout and (facets := cache.get(key)) is not None:
+        return facets
     brands = BaseProduct.objects.filter(public_catalog_products(), is_active=True)
     source_brands = public_observed_offers(unlinked_only=True)
     if current_category:
@@ -540,6 +549,32 @@ def search(request, category_slug=None):
         key = normalize_search_brand(brand)
         if key not in UNKNOWN and key != "other":
             brand_labels.setdefault(key, brand.strip())
+    variants = SourceVariant.objects.filter(
+        is_current=True,
+        page__source__enabled=True,
+        page__source__store_id=OuterRef("pk"),
+    )
+    if current_category:
+        variants = variants.filter(category=current_category)
+    elif not settings.CATALOG_CLOTHING_ENABLED:
+        variants = variants.filter(catalog_categories("category__"))
+    stores = list(
+        Store.objects.filter(live_data(), is_active=True).filter(Exists(variants)).order_by("name")
+    )
+    facets = brand_labels, stores
+    if timeout:
+        cache.set(key, facets, timeout)
+    return facets
+
+
+@require_GET
+@public_browse_cache(include_queries=True)
+def search(request, category_slug=None):
+    form, products, page = search_data(request, category_slug, page_first=True)
+    current_category = Category.objects.filter(
+        catalog_categories(), slug=category_slug or request.GET.get("category", "")
+    ).first()
+    brand_labels, category_stores = _search_facets(current_category)
     brands = list(brand_labels.values())
     selected_brand = (form["brand"].value() or "").strip()
     selected_key = normalize_search_brand(selected_brand)
@@ -555,18 +590,6 @@ def search(request, category_slug=None):
         if current_category.slug == "clothing":
             technical_names.update(CLOTHING_ATTRIBUTES)
     technical_fields = [form[name] for name in form.fields if name in technical_names]
-    store_filters = {
-        "is_active": True,
-        "sources__enabled": True,
-        "sources__pages__variants__is_current": True,
-    }
-    if current_category:
-        store_filters["sources__pages__variants__category"] = current_category
-    elif not settings.CATALOG_CLOTHING_ENABLED:
-        store_filters["sources__pages__variants__category__in"] = Category.objects.filter(
-            catalog_categories()
-        )
-    category_stores = Store.objects.filter(live_data(), **store_filters)
     result_count = products.display_product_page.paginator.count if page is not None else 0
     source_count = products.source_offer_page.paginator.count if page is not None else 0
     source_display_count = products.source_display_page.paginator.count if page is not None else 0
@@ -590,7 +613,7 @@ def search(request, category_slug=None):
             "selected_brand": selected_brand,
             "technical_fields": technical_fields,
             "query_filter_chips": search_filter_chips(form, products),
-            "category_stores": category_stores.distinct().order_by("name"),
+            "category_stores": category_stores,
         },
         status=200 if page is not None else 400,
     )
@@ -1292,6 +1315,13 @@ def api_search(request):
             {"error": "invalid_filters", "details": form.errors.get_json_data()}, status=400
         )
     items = list(page)
+    # The ranking scan deliberately leaves digital merchant pages unloaded.
+    # Fetch only relations needed to serialize the two paginated offer lists.
+    source_items = list(products.source_offer_page)
+    source_items.extend(
+        item for item in products.source_display_page if not isinstance(item, ClothingGroup)
+    )
+    prefetch_related_objects(source_items, "variant__page__source__store")
     return JsonResponse(
         {
             "count": len(products),

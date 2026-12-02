@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from functools import cached_property
+from functools import cached_property, lru_cache
 
 from catalog.macbook import apple_silicon_chip
 from catalog.profiles import BRAND_ALIASES, PROFILES, UNKNOWN, normalize_text
@@ -83,6 +83,11 @@ def smartphone_relevance(product):
 
 def model_tokens(text, *, strip_region=False):
     text = normalize_text(text)
+    return _model_tokens(text, strip_region)
+
+
+@lru_cache(maxsize=8192)
+def _model_tokens(text, strip_region):
     text = re.sub(r"(?<!\w)[45]\s*g(?!\w)", " ", text)
     if re.search(r"iphone|آیفون|ایفون|آی فون", text):
         text = _IPHONE_REGION.sub(" " if strip_region else r" \1a ", text)

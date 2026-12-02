@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from django.urls import reverse
@@ -66,6 +67,17 @@ def test_unlinked_merchant_offer_is_searchable_without_creating_product(make_off
     assert offer.last_seen_at == before_seen
     assert not BaseProduct.objects.exists()
     assert not MatchDecision.objects.exists()
+
+
+def test_exact_model_search_only_hydrates_matching_offers(make_offer, settings):
+    settings.CATALOG_CLOTHING_ENABLED = False
+    wanted = make_offer(model="iphone 13")
+    for number in range(8):
+        make_offer(title=f"Samsung Galaxy A{number}", model=f"galaxy a{number}")
+    with patch.object(Offer, "from_db", wraps=Offer.from_db) as hydrate:
+        results = search_products("iphone 13")
+    assert [offer.pk for offer in results.source_offers] == [wanted.pk]
+    assert hydrate.call_count == 1
 
 
 @pytest.mark.parametrize(

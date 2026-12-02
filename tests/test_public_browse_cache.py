@@ -65,6 +65,27 @@ def test_does_not_cache_tokens_cookies_errors_or_private_headers(rf, cached_view
     assert render.call_count == 4
 
 
+def test_search_cache_keys_include_every_query_parameter(rf, settings):
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
+    _browse_cache.clear()
+    render = Mock(side_effect=lambda request: HttpResponse(f"render {render.call_count}"))
+    view = public_browse_cache(include_queries=True)(render)
+    try:
+        url = "/search/?q=air+m5&max_price=100000000"
+        first = view(anonymous_request(rf, url))
+        assert view(anonymous_request(rf, url)).content == first.content
+        for other in (
+            "/search/?q=air+m5&max_price=200000000",
+            "/search/?q=air+m5&max_price=100000000&page=2",
+            "/search/?q=iphone+17&max_price=100000000",
+        ):
+            assert view(anonymous_request(rf, other)).content != first.content
+        assert view(anonymous_request(rf, url, authenticated=True)).content != first.content
+        assert render.call_count == 5
+    finally:
+        _browse_cache.clear()
+
+
 @pytest.mark.django_db
 def test_home_cache_does_not_leak_anonymous_markup_to_signed_in_user(
     client, settings, django_user_model
