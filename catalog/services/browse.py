@@ -44,7 +44,13 @@ def browse_product_page(category, page_number, *, now=None):
     )
     if category:
         products = products.filter(category__slug=category)
-    ordered = sorted(products, key=lambda p: (p.is_demo, p.title, p.pk))
+    # Only the ordering keys are needed for the complete catalog. Large
+    # attributes/description objects and related models are loaded for the
+    # page candidates, not for hundreds of invisible products.
+    ordered = sorted(
+        products.order_by().values_list("pk", "is_demo", "title"),
+        key=lambda row: (row[1], row[2], row[0]),
+    )
     # Count the complete catalog, but give the template only the actual page.
     paginator = Paginator(range(len(ordered)), PAGE_SIZE)
     window = paginator.get_page(page_number)
@@ -56,7 +62,9 @@ def browse_product_page(category, page_number, *, now=None):
     offset = 0
     batch_size = max(BROWSE_BATCH_SIZE, end * 2)
     while offset < len(ordered):
-        for product in attach_browse_prices(ordered[offset : offset + batch_size], now=now):
+        ids = [row[0] for row in ordered[offset : offset + batch_size]]
+        batch = {product.pk: product for product in products.filter(pk__in=ids)}
+        for product in attach_browse_prices([batch[pk] for pk in ids if pk in batch], now=now):
             (priced if product.display_price is not None else unpriced).append(product)
         if len(priced) >= end:
             # Later rows have a greater title/demo priority within the priced

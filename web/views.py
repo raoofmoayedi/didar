@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import timedelta
 from functools import wraps
 from urllib.parse import urlencode
@@ -270,12 +271,31 @@ def product_image(request, key, extension):
 def home(request):
     categories = list(Category.objects.filter(catalog_categories()).order_by("order", "pk"))
     active_products = BaseProduct.objects.filter(public_catalog_products(), is_active=True)
-    canonical_counts = dict(
-        active_products.order_by()
-        .values("category_id")
-        .annotate(total=Count("pk"))
-        .values_list("category_id", "total")
-    )
+    # The shortlist already reads the lightweight membership of all products.
+    # Count categories from that same read instead of planning a separate
+    # aggregate over catalog visibility. Price-bearing public candidates
+    # need no second correlated recorded-price existence check.
+    if settings.CATALOG_HIDE_UNPRICED:
+        candidates = [
+            (*row, True)
+            for row in active_products.order_by().values_list("pk", "category_id", "is_demo")
+        ]
+    else:
+        recorded_price = Offer.objects.filter(
+            variant__product_id=OuterRef("pk"),
+            variant__is_current=True,
+            variant__page__source__enabled=True,
+            variant__page__source__store__is_active=True,
+            seller__is_active=True,
+            price_toman__gt=0,
+            last_seen_at__lte=timezone.now() + timedelta(minutes=5),
+        )
+        candidates = list(
+            active_products.annotate(has_recorded_price=Exists(recorded_price))
+            .order_by()
+            .values_list("pk", "category_id", "is_demo", "has_recorded_price")
+        )
+    canonical_counts = Counter(row[1] for row in candidates)
     # Digital browsing shows one card per active BaseProduct and one per
     # independently visible, unlinked source offer. Counting only base products
     # would advertise an empty category even when it contains thousands of cards.
@@ -297,19 +317,7 @@ def home(request):
     )
     # The homepage needs one card per category. Prioritize products with a
     # recorded current offer and verify prices only for a small shortlist.
-    recorded_price = Offer.objects.filter(
-        variant__product_id=OuterRef("pk"),
-        variant__is_current=True,
-        variant__page__source__enabled=True,
-        variant__page__source__store__is_active=True,
-        seller__is_active=True,
-        price_toman__gt=0,
-        last_seen_at__lte=timezone.now() + timedelta(minutes=5),
-    )
-    candidates = sorted(
-        active_products.annotate(has_recorded_price=Exists(recorded_price)).values_list(
-            "pk", "category_id", "is_demo", "has_recorded_price"
-        ),
+    candidates.sort(
         key=lambda row: (row[2], not row[3], -popularity.get(row[0], 0), row[0]),
     )
     shortlist = {}

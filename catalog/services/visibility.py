@@ -1,12 +1,44 @@
 """Public catalog policy, independent of activity flags and DEBUG."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import connection
 from django.db.models import Min, Q, Subquery
 from django.utils import timezone
 
 from catalog.profiles import REPLICA_PATTERN
+
+_request_visibility = ContextVar("public_catalog_visibility", default=None)
+MAX_INLINE_PRODUCT_IDS = 10_000
+
+
+@contextmanager
+def public_visibility_scope():
+    """Reuse fresh visibility decisions only inside one read-only HTTP request.
+
+    Planning a large joined subquery repeatedly is expensive on PostgreSQL,
+    even when the underlying catalog is small. Fetch small membership cohorts
+    with separate, simpler queries and use those IDs throughout this response.
+    Nothing is shared with another visitor or retained after the request.
+    """
+    token = _request_visibility.set({"now": timezone.now()})
+    try:
+        yield
+    finally:
+        _request_visibility.reset(token)
+
+
+def _inline_ids(ids):
+    # Bound the SQL parameter list for both PostgreSQL and SQLite. Large
+    # catalogs fall back to the original database subquery.
+    backend_limit = connection.features.max_query_params
+    limit = (
+        min(MAX_INLINE_PRODUCT_IDS, backend_limit // 2) if backend_limit else MAX_INLINE_PRODUCT_IDS
+    )
+    return ids if len(ids) <= limit else None
 
 
 def live_data(*prefixes):
@@ -48,26 +80,70 @@ def public_offer_price_scope(prefix=""):
     return scope
 
 
-def live_products(prefix="", *, apply_price_floor=True):
-    visible = live_data(prefix) & catalog_categories(f"{prefix}category__")
-    floors = category_price_floors()
-    if not floors or not apply_price_floor:
-        return visible
+def _floor_offers(now):
     from catalog.models import Offer
 
-    # A merged item is not an expensive product merely because we hid its
-    # cheapest merchant. Check its complete current public price cohort first.
-    prices = Offer.objects.filter(
+    return Offer.objects.filter(
         live_data("seller__", "variant__page__source__store__"),
         compatible_authenticity(),
-        variant__product__category__slug__in=floors,
         variant__product__isnull=False,
         variant__is_current=True,
         variant__page__source__enabled=True,
         variant__page__source__store__is_active=True,
         seller__is_active=True,
         price_toman__gt=0,
-        last_seen_at__lte=timezone.now() + timedelta(minutes=5),
+        last_seen_at__lte=now + timedelta(minutes=5),
+    )
+
+
+def _request_floor_ids(scope, floors):
+    from catalog.models import BaseProduct
+
+    key = ("floors", tuple(sorted(floors.items())), settings.CATALOG_DEMO_ENABLED)
+    if key not in scope:
+        # Find the small set of restricted products before joining prices.
+        # This avoids repeated category joins and nested aggregate subplans.
+        candidates = dict(
+            BaseProduct.objects.filter(category__slug__in=floors)
+            .order_by()
+            .values_list("pk", "category__slug")
+        )
+        if _inline_ids(tuple(candidates)) is None:
+            scope[key] = None
+        elif not candidates:
+            scope[key] = ()
+        else:
+            prices = (
+                _floor_offers(scope["now"])
+                .filter(variant__product_id__in=candidates)
+                .order_by()
+                .values("variant__product_id")
+                .annotate(lowest=Min("price_toman"))
+                .values_list("variant__product_id", "lowest")
+            )
+            scope[key] = _inline_ids(
+                tuple(pk for pk, lowest in prices if lowest >= floors[candidates[pk]])
+            )
+    return scope[key]
+
+
+def live_products(prefix="", *, apply_price_floor=True):
+    visible = live_data(prefix) & catalog_categories(f"{prefix}category__")
+    floors = category_price_floors()
+    if not floors or not apply_price_floor:
+        return visible
+    scope = _request_visibility.get()
+    if scope is not None:
+        qualified = _request_floor_ids(scope, floors)
+        if qualified is not None:
+            return visible & (
+                ~Q(**{f"{prefix}category__slug__in": floors}) | Q(**{f"{prefix}pk__in": qualified})
+            )
+
+    # A merged item is not an expensive product merely because we hid its
+    # cheapest merchant. Check its complete current public price cohort first.
+    prices = _floor_offers(scope["now"] if scope is not None else timezone.now()).filter(
+        variant__product__category__slug__in=floors
     )
     # Aggregate all restricted categories once rather than scanning price rows for
     # every product/offer in the outer catalog query.
@@ -99,14 +175,10 @@ def live_offers(prefix="", *, apply_price_floor=True):
     )
 
 
-def public_catalog_products():
-    """Price-bearing candidates only; retain historical identities internally."""
-    visible = live_products()
-    if not settings.CATALOG_HIDE_UNPRICED:
-        return visible
+def _priced_products(now):
     from catalog.models import Offer
 
-    priced = (
+    return (
         Offer.objects.filter(
             live_data("seller__", "variant__page__source__store__"),
             variant__product__isnull=False,
@@ -115,12 +187,27 @@ def public_catalog_products():
             variant__page__source__store__is_active=True,
             seller__is_active=True,
             price_toman__gt=0,
-            last_seen_at__lte=timezone.now() + timedelta(minutes=5),
+            last_seen_at__lte=now + timedelta(minutes=5),
         )
         .order_by()
         .values("variant__product_id")
         .distinct()
     )
+
+
+def public_catalog_products():
+    """Price-bearing candidates only; retain historical identities internally."""
+    visible = live_products()
+    if not settings.CATALOG_HIDE_UNPRICED:
+        return visible
+    scope = _request_visibility.get()
+    priced = _priced_products(scope["now"] if scope is not None else timezone.now())
+    if scope is not None:
+        key = ("priced", settings.CATALOG_DEMO_ENABLED)
+        if key not in scope:
+            scope[key] = _inline_ids(tuple(priced.values_list("variant__product_id", flat=True)))
+        if scope[key] is not None:
+            return visible & Q(pk__in=scope[key])
     return visible & Q(pk__in=Subquery(priced))
 
 

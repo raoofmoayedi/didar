@@ -7,6 +7,11 @@ from django.utils import timezone
 
 from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
 from catalog.services.observed_pricing import public_observed_offers
+from catalog.services.visibility import (
+    live_products,
+    public_catalog_products,
+    public_visibility_scope,
+)
 from ingestion.digital_evidence import digital_property_claims
 from ingestion.identity_evidence import PUBLIC_IDENTITY_SCOPE
 from ingestion.services import ingest_record
@@ -47,6 +52,44 @@ def add_offer(market, key, price, *, product=None, current=True):
         is_current=current,
     )
     return Offer.objects.create(variant=variant, seller=store, price_toman=price)
+
+
+def test_request_visibility_matches_original_policy_and_refreshes_for_each_visitor(
+    watch_market, settings, django_assert_num_queries
+):
+    settings.CATALOG_HIDE_UNPRICED = True
+    category, _, _ = watch_market
+    products = {}
+    for key, price in (("valid", 15_000_000), ("cheap", 9_000_000), ("missing", None)):
+        product = BaseProduct.objects.create(
+            category=category, title=f"Watch {key}", brand="test", model=key, identity_key=key
+        )
+        products[key] = product
+        add_offer(watch_market, key, price, product=product)
+    # A conflicting copy claim must not lower an original product's
+    # eligible price, even when it shares a BaseProduct in legacy data.
+    replica = add_offer(watch_market, "replica", 8_000_000, product=products["valid"])
+    replica.variant.title = "Watch replica"
+    replica.variant.save(update_fields=["title"])
+    expected = set(
+        BaseProduct.objects.filter(public_catalog_products()).values_list("pk", flat=True)
+    )
+    expected_offers = set(public_observed_offers().values_list("pk", flat=True))
+    assert expected == {products["valid"].pk}
+    with public_visibility_scope():
+        assert (
+            set(BaseProduct.objects.filter(public_catalog_products()).values_list("pk", flat=True))
+            == expected
+        )
+        assert set(public_observed_offers().values_list("pk", flat=True)) == expected_offers
+        # Once per request, not a second planning-heavy nested query for
+        # every component of the page.
+        with django_assert_num_queries(0):
+            live_products()
+            public_catalog_products()
+    add_offer(watch_market, "new-cheap", 8_000_000, product=products["valid"])
+    with public_visibility_scope():
+        assert not BaseProduct.objects.filter(public_catalog_products()).exists()
 
 
 def test_home_watch_count_matches_public_catalog_and_hides_low_prices(client, watch_market):
@@ -171,7 +214,9 @@ def test_watch_replay_restores_actual_case_evidence_and_automatically_matches(wa
     when = timezone.now() - timedelta(days=2)
     with patch("ingestion.services.materialize_watch_identity"):
         old = ingest_record(source, raw, observed_at=when)[0]
-    assert exact_identity_for(old).eligible and not _source_proof(old)
+    # The saved selected title now supplies the missing case-size proof
+    # without changing historical evidence. Replaying still materializes it.
+    assert exact_identity_for(old).eligible and _source_proof(old)
     snapshot = old.offers.get().observations.get().snapshot
     new = ingest_record(
         source, snapshot.raw_data, observed_at=when, replay_snapshot_id=snapshot.pk

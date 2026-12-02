@@ -1047,6 +1047,7 @@ def test_home_preserves_configured_order_across_all_categories(client, market, s
     settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 0
     settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN = 0
     settings.CATALOG_NETWORK_ENABLED = True
+    settings.CATALOG_CAMERA_ENABLED = True
     expected = list(PROFILES)
     for index, slug in enumerate(expected):
         category, _ = Category.objects.update_or_create(
