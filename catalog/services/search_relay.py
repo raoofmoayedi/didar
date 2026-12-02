@@ -14,7 +14,7 @@ from django.utils import timezone
 
 CHANNEL = "didar:search-relay:jobs"
 REPLY = "didar:search-relay:result:"
-NAMES = {"search_controls", "search_intent", "search_spelling"}
+NAMES = {"search_controls", "search_intent", "search_spelling", "search_compare"}
 MAX_BYTES = 64_000
 
 

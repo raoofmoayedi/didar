@@ -399,6 +399,48 @@ def test_compare_validates_category_count_and_missing_ids(client, market):
         assert client.get(reverse("compare"), {"ids": ids}).status_code == 400
 
 
+def test_compare_question_limits_rows_and_preserves_full_comparison(client, market, monkeypatch):
+    from unittest.mock import Mock
+
+    first = market["product"]
+    second = sibling(market)
+    for product, ram in ((first, 8), (second, 12)):
+        product.attributes = {"ram_gb": ram, "storage_gb": 256, "part_number": "private"}
+        product.save(update_fields=["attributes"])
+    second.attributes.pop("ram_gb")
+    second.save(update_fields=["attributes"])
+    ids = f"{first.pk},{second.pk}"
+    interpret = Mock(return_value={"fields": ["ram_gb"], "missing_requested": True})
+    monkeypatch.setattr("web.views.interpret_comparison", interpret)
+    full = client.get(reverse("compare"), {"ids": ids})
+    assert full.status_code == 200
+    assert {"price", "store_count", "brand", "model", "ram_gb", "storage_gb"} <= {
+        row["key"] for row in full.context["rows"]
+    }
+    interpret.assert_not_called()
+    focused = client.get(reverse("compare"), {"ids": ids, "question": "رم ها و کیفیت دوربین"})
+    assert focused.status_code == 200
+    assert [row["key"] for row in focused.context["rows"]] == ["ram_gb"]
+    assert focused.context["rows"][0]["values"] == [8, None]
+    assert focused.context["missing_requested"]
+    html = focused.content.decode()
+    assert 'data-comparison-field="ram_gb"' in html
+    assert 'data-comparison-field="price"' not in html
+    assert 'data-comparison-field="storage_gb"' not in html
+    assert "ثبت نشده" in html
+    assert "مقایسهٔ کامل" in html
+    fields = interpret.call_args.args[2]
+    assert fields["ram_gb"]["recorded_for"] == 1
+    assert "part_number" not in fields
+    assert "main_camera_mp" not in fields
+    interpret.assert_called_once()
+    interpret.return_value = {}
+    unavailable = client.get(reverse("compare"), {"ids": ids, "question": "فقط رم"})
+    assert unavailable.context["rows"] == []
+    assert unavailable.context["question_status"] == "unavailable"
+    assert "نمایش مقایسهٔ کامل" in unavailable.content.decode()
+
+
 def test_report_post_validates_target_and_message(client, market):
     endpoint = reverse("report")
     assert client.get(endpoint).status_code == 405

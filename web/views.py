@@ -48,6 +48,7 @@ from catalog.services.color_display import (
     product_color_options,
     qualify_offer_images,
 )
+from catalog.services.compare_intent import interpret_comparison
 from catalog.services.model_search import SearchResults
 from catalog.services.observed_pricing import (
     catalog_summaries_from_quotes,
@@ -881,6 +882,12 @@ def compare(request):
     if error:
         products = []
     rows = []
+    question = request.GET.get("question", "").strip()
+    question_status = ""
+    missing_requested = False
+    suggestions = []
+    complete_count = 0
+    eligible_count = 0
     if products:
         decorate(products)
         labels = PROFILES.get(products[0].category.slug, {}).get("labels", {})
@@ -894,17 +901,110 @@ def compare(request):
         )
         rows = [
             {
+                "key": key,
                 "label": labels.get(key, key),
                 "values": [product.attributes.get(key, "—") for product in products],
                 "different": len({str(product.attributes.get(key, "—")) for product in products})
                 > 1,
+                "kind": "spec",
             }
             for key in keys
         ]
+        metadata = [
+            ("price", "قیمت", [p.display_price for p in products], "price"),
+            ("store_count", "تعداد فروشگاه", [p.display_store_count for p in products], "spec"),
+            ("brand", "برند", [p.brand for p in products], "spec"),
+            ("model", "مدل", [p.model for p in products], "spec"),
+        ]
+        metadata_rows = [
+            {
+                "key": key,
+                "label": label,
+                "values": values,
+                "different": len({str(value) for value in values}) > 1,
+                "kind": kind,
+                "metadata": True,
+            }
+            for key, label, values, kind in metadata
+        ]
+        rows = metadata_rows + rows
+        complete_count = len(rows)
+        available = {
+            row["key"]: row
+            for row in rows
+            if any(useful_spec(row["label"], value) for value in row["values"])
+        }
+        # Quick suggestions use real fields available on these particular products.
+        suggestions = [
+            row["label"]
+            for row in rows
+            if row["key"] in available and row["key"] not in {"brand", "model", "store_count"}
+        ][:4]
+        if question:
+            if len(question) > 200:
+                question_status = "too_long"
+                rows = []
+            else:
+                ratings = {
+                    row["product_id"]: row
+                    for row in ProductRating.objects.filter(product_id__in=[p.pk for p in products])
+                    .values("product_id")
+                    .annotate(average=Avg("score"), count=Count("pk"))
+                }
+                if ratings:
+                    values = [
+                        f"{ratings[p.pk]['average']:.1f} / 5" if p.pk in ratings else "—"
+                        for p in products
+                    ]
+                    available["rating"] = {
+                        "key": "rating",
+                        "label": "امتیاز کاربران",
+                        "values": values,
+                        "different": len(set(values)) > 1,
+                        "kind": "spec",
+                    }
+                intent = interpret_comparison(
+                    question,
+                    products[0].category.slug,
+                    {
+                        key: {
+                            "label": row["label"],
+                            "recorded_for": sum(
+                                useful_spec(row["label"], value) for value in row["values"]
+                            ),
+                        }
+                        for key, row in available.items()
+                    },
+                )
+                eligible_count = len(available)
+                if intent:
+                    rows = [available[key] for key in intent["fields"] if key in available]
+                    for row in rows:
+                        row["values"] = [
+                            value if useful_spec(row["label"], value) else None
+                            for value in row["values"]
+                        ]
+                        row["different"] = len({str(value) for value in row["values"]}) > 1
+                    missing_requested = intent["missing_requested"]
+                    question_status = "focused" if rows else "unsupported"
+                else:
+                    rows = []
+                    question_status = "unavailable"
     return render(
         request,
         "web/compare.html",
-        {"products": products, "rows": rows, "error": error},
+        {
+            "products": products,
+            "rows": rows,
+            "error": error,
+            "compare_ids": ",".join(str(product.pk) for product in products),
+            "question": question[:200],
+            "question_status": question_status,
+            "missing_requested": missing_requested,
+            "suggestions": suggestions,
+            "complete_count": complete_count,
+            "eligible_count": eligible_count,
+        },
         status=400 if error else 200,
     )
 

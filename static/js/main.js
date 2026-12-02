@@ -98,6 +98,30 @@
   document.getElementById("differences-only")?.addEventListener("change", event => {
     document.querySelectorAll(".spec-comparison.is-same").forEach(row => { row.hidden = event.target.checked; });
   });
+  const compareQuestion = document.getElementById("compare-question");
+  document.querySelectorAll("[data-compare-suggestion]").forEach(button => button.addEventListener("click", () => {
+    if (!compareQuestion) return;
+    const value = button.dataset.compareSuggestion;
+    const current = compareQuestion.value.trim();
+    if (!current.includes(value)) compareQuestion.value = (current ? current + "، " + value : value).slice(0, 200);
+    compareQuestion.focus();
+  }));
+  const compareQuestionForm = document.querySelector(".compare-question-form");
+  const compareSubmit = compareQuestionForm?.querySelector(".compare-submit");
+  if (compareQuestionForm && compareSubmit) {
+    const submitLabel = compareSubmit.innerHTML;
+    compareQuestionForm.addEventListener("submit", () => {
+      if (!compareQuestion?.value.trim()) return;
+      compareSubmit.disabled = true;
+      compareSubmit.textContent = "در حال بررسی…";
+      compareQuestionForm.setAttribute("aria-busy", "true");
+    });
+    window.addEventListener("pageshow", () => {
+      compareSubmit.disabled = false;
+      compareSubmit.innerHTML = submitLabel;
+      compareQuestionForm.removeAttribute("aria-busy");
+    });
+  }
   document.querySelectorAll("form[data-confirm]").forEach(form => form.addEventListener("submit", event => {
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();
   }));

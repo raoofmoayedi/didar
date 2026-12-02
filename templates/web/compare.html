@@ -1,3 +1,107 @@
-{% extends 'web/base.html' %}{% load market %}
-{% block title %}مقایسهٔ مشخصات محصولات · دیدار{% endblock %}
-{% block content %}<nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span><span>مقایسهٔ محصولات</span></nav><div class="section-heading"><div><h1>کنار هم، دقیق‌تر انتخاب کنید.</h1><p>مقایسهٔ مشخصات فنی و قیمت نمایشی حداکثر چهار محصول از یک دسته.</p></div><a class="button secondary" href="{% url 'search' %}">انتخاب محصول</a></div>{% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}{% if products %}<div class="compare-controls"><label><input id="differences-only" type="checkbox"> فقط تفاوت‌ها را نشان بده</label><span class="muted">ردیف‌های متفاوت با پس‌زمینه مشخص شده‌اند.</span></div><div class="panel table-scroll"><table class="comparison-table"><thead><tr><th>ویژگی</th>{% for product in products %}<th><a class="compare-product" href="{% url 'product' product.pk %}">{% include 'web/product_visual.html' with visual_product=product category_slug=product.category.slug %}<strong dir="auto">{{ product.title }}</strong></a>{% if product.is_demo %}<span class="demo-badge inline">داده نمونه</span>{% endif %}</th>{% endfor %}</tr></thead><tbody><tr><th>قیمت نمایشی</th>{% for product in products %}<td>{% if product.display_price != None %}<strong class="red">{{ product.display_price|money }}</strong> تومان{% if product.price_is_observed %}<small class="block">قیمت ثبت‌شدهٔ فروشگاه</small>{% include 'web/observed_price_status.html' with offer=product.display_offer %}{% endif %}{% else %}قیمت معتبر موجود نیست{% endif %}</td>{% endfor %}</tr><tr><th>تعداد فروشگاه</th>{% for product in products %}<td>{{ product.display_store_count|fa }}</td>{% endfor %}</tr><tr><th>برند</th>{% for product in products %}<td>{{ product.brand }}</td>{% endfor %}</tr><tr><th>مدل</th>{% for product in products %}<td dir="auto">{{ product.model }}</td>{% endfor %}</tr>{% for row in rows %}<tr class="spec-comparison {% if row.different %}is-different{% else %}is-same{% endif %}"><th>{{ row.label }}</th>{% for value in row.values %}<td dir="auto">{{ value|spec_value }}</td>{% endfor %}</tr>{% endfor %}<tr><th>جزئیات</th>{% for product in products %}<td><a class="button secondary small" href="{% url 'product' product.pk %}">قیمت فروشگاه‌ها ←</a></td>{% endfor %}</tr></tbody></table></div>{% else %}<div class="panel empty-state"><svg aria-hidden="true"><use href="#icon-compare"></use></svg><h2>دو تا چهار محصول هم‌دسته انتخاب کنید</h2><p>در کاتالوگ، گزینهٔ «مقایسه» روی کارت محصول را فعال کنید و سپس دکمهٔ مقایسه را بزنید.</p><a class="button" href="{% url 'search' %}">رفتن به کاتالوگ</a></div>{% endif %}{% endblock %}
+{% extends 'web/base.html' %}{% load market static %}
+{% block title %}مقایسهٔ محصولات · دیدار{% endblock %}
+{% block body_class %}comparison-page{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/compare.css' %}">{% endblock %}
+{% block content %}
+<nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span><span>مقایسهٔ محصولات</span></nav>
+<div class="compare-heading">
+  <div>
+    <h1>مقایسهٔ محصولات</h1>
+    {% if products %}<p>{{ products|length|fa }} محصول · {{ products.0.category.name }}</p>
+    {% else %}<p>دو تا چهار محصول از یک دسته انتخاب کنید.</p>{% endif %}
+  </div>
+  <a class="button secondary" href="{% url 'search' %}">انتخاب محصول</a>
+</div>
+{% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+{% if products %}
+  <section class="compare-question-panel" aria-labelledby="compare-question-title">
+    <div class="compare-question-heading">
+      <span class="compare-question-icon" aria-hidden="true"><svg><use href="#icon-compare"></use></svg></span>
+      <div>
+        <h2 id="compare-question-title">از چه نظر مقایسه کنیم؟</h2>
+        <p>بنویسید چه چیزی برایتان مهم است تا فقط همان مشخصات نمایش داده شوند.</p>
+      </div>
+      <span class="compare-optional">اختیاری</span>
+    </div>
+    <form class="compare-question-form" action="{% url 'compare' %}" method="get">
+      <input type="hidden" name="ids" value="{{ compare_ids }}">
+      <label class="sr-only" for="compare-question">درخواست مقایسه</label>
+      <textarea id="compare-question" name="question" rows="2" maxlength="200" placeholder="مثلاً این محصولات از نظر قیمت و {{ suggestions.1|default:'مشخصات فنی' }} چه تفاوتی دارند؟" aria-describedby="compare-question-title">{{ question }}</textarea>
+      <div class="compare-form-footer">
+        {% if suggestions %}
+        <div class="compare-suggestions"><span>مثلاً:</span>
+          {% for label in suggestions %}<button type="button" class="compare-suggestion" data-compare-suggestion="{{ label }}">{{ label }}</button>{% endfor %}
+        </div>
+        {% endif %}
+        <div class="compare-question-actions">
+          {% if question %}<a class="button secondary" href="?ids={{ compare_ids|urlencode }}">مقایسهٔ کامل</a>{% endif %}
+          <button class="button compare-submit" type="submit">مقایسه بر اساس درخواست <span aria-hidden="true">←</span></button>
+        </div>
+      </div>
+    </form>
+  </section>
+  {% if question_status == 'focused' or not question_status %}
+    <div class="compare-results-header">
+      <div>
+        <h2>{% if question_status == 'focused' %}نتیجهٔ مقایسهٔ درخواستی{% else %}مقایسهٔ کامل{% endif %}</h2>
+        <p>{% if question_status == 'focused' %}{{ rows|length|fa }} معیار از {{ eligible_count|fa }} مورد قابل بررسی{% else %}{{ complete_count|fa }} ویژگی{% endif %}</p>
+      </div>
+      <label class="compare-difference-toggle"><input id="differences-only" type="checkbox"> فقط تفاوت‌ها</label>
+    </div>
+    {% if question_status == 'focused' %}
+    <div class="compare-selected-criteria" aria-label="معیارهای انتخاب‌شده">
+      {% for row in rows %}<span>{{ row.label }}</span>{% endfor %}
+      {% if missing_requested %}<small>بخشی از درخواست در اطلاعات موجود قابل بررسی نیست.</small>{% endif %}
+    </div>
+    {% endif %}
+    {% if products|length > 2 %}<p class="compare-scroll-hint">برای دیدن سایر محصولات، جدول را افقی حرکت دهید.</p>{% endif %}
+    <div class="panel table-scroll compare-table-panel" style="--compare-count: {{ products|length }}">
+      <table class="comparison-table">
+        <thead><tr><th scope="col">ویژگی</th>
+        {% for product in products %}
+          <th scope="col">
+            <a class="compare-product" href="{% url 'product' product.pk %}">
+              {% include 'web/product_visual.html' with visual_product=product category_slug=product.category.slug %}
+              <strong dir="auto">{{ product.title }}</strong>
+            </a>
+            {% if product.is_demo %}<span class="demo-badge inline">داده نمونه</span>{% endif %}
+          </th>
+        {% endfor %}
+        </tr></thead>
+        <tbody>
+        {% for row in rows %}
+          <tr data-comparison-field="{{ row.key }}" class="{% if question_status == 'focused' or not row.metadata %}spec-comparison {% if row.different %}is-different{% else %}is-same{% endif %}{% endif %}">
+            <th scope="row">{{ row.label }}</th>
+            {% if row.kind == 'price' %}
+              {% for product in products %}
+              <td>{% if product.display_price != None %}<strong class="red">{{ product.display_price|money }}</strong> <small>تومان</small>{% if product.price_is_observed %}<small class="block">قیمت ثبت‌شدهٔ فروشگاه</small>{% include 'web/observed_price_status.html' with offer=product.display_offer %}{% endif %}{% else %}<span class="compare-unknown">ثبت نشده</span>{% endif %}</td>
+              {% endfor %}
+            {% else %}
+              {% for value in row.values %}
+              <td dir="auto">{% if value == None or value == "" or value == "—" %}<span class="compare-unknown">ثبت نشده</span>{% else %}{{ value|spec_value }}{% endif %}</td>
+              {% endfor %}
+            {% endif %}
+          </tr>
+        {% endfor %}
+        {% if not question_status %}
+        <tr><th scope="row">جزئیات</th>{% for product in products %}<td><a class="button secondary small" href="{% url 'product' product.pk %}">قیمت فروشگاه‌ها ←</a></td>{% endfor %}</tr>
+        {% endif %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="compare-question-empty" role="status">
+      {% if question_status == 'unsupported' %}
+      <h2>معیاری برای این درخواست پیدا نشد</h2><p>مشخصات درخواستی در اطلاعات ثبت‌شدهٔ این محصولات موجود نیست.</p>
+      {% elif question_status == 'too_long' %}
+      <h2>درخواست را کوتاه‌تر کنید</h2><p>حداکثر ۲۰۰ نویسه وارد کنید.</p>
+      {% else %}
+      <h2>مقایسهٔ درخواستی فعلاً در دسترس نیست</h2><p>می‌توانید دوباره تلاش کنید یا تمام مشخصات را ببینید.</p>
+      {% endif %}
+      <a class="button secondary" href="?ids={{ compare_ids|urlencode }}">نمایش مقایسهٔ کامل</a>
+    </div>
+  {% endif %}
+{% else %}
+  <div class="panel empty-state"><svg aria-hidden="true"><use href="#icon-compare"></use></svg><h2>دو تا چهار محصول هم‌دسته انتخاب کنید</h2><p>گزینهٔ «مقایسه» را روی کارت محصولات فعال کنید.</p><a class="button" href="{% url 'search' %}">رفتن به کاتالوگ</a></div>
+{% endif %}
+{% endblock %}
