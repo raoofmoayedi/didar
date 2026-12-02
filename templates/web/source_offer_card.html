@@ -6,7 +6,7 @@
     <h3><a href="{{ card_url }}" dir="auto">{{ offer.variant.title }}</a></h3>
     <div class="card-price">
       {% include 'web/components/price.html' with price=offer.price_toman only %}
-      {% if offer.price_kind == 'installment' %}<small class="card-price-notice">اقساطی</small>{% elif offer.price_kind != 'cash' %}<small class="card-price-notice">نوع قیمت نامشخص</small>{% elif offer.is_stale %}<small class="card-price-notice">قیمت قدیمی</small>{% endif %}
+      {% if offer.price_kind == 'installment' %}<small class="card-price-notice">اقساطی</small>{% elif offer.is_stale %}<small class="card-price-notice">قیمت قدیمی</small>{% endif %}
     </div>
     <div class="compact-card-meta">
       <span class="card-seller-count">از ۱ فروشنده</span>

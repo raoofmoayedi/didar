@@ -9,7 +9,7 @@
         {% if not show_sizes and not show_colors %}<span>سایز و رنگ اعلام نشده</span>{% endif %}
       </span>
       <span class="variant-option-price">{% if option.eligible %}{% include 'web/components/price.html' with price=option.price only %}{% else %}{% include 'web/components/price.html' with price=option.price prefix='ثبت‌شده' only %}{% endif %}</span>
-      <span class="option-stock{% if option.eligible %} is-available{% endif %}">{{ option.availability|display }}{% if option.is_stale %} · نیازمند به‌روزرسانی{% endif %}{% if option.price != None and option.offer.price_kind != 'cash' %} · {{ option.offer.price_kind|display }}{% endif %}</span>
+      <span class="option-stock{% if option.eligible %} is-available{% endif %}">{{ option.availability|display }}{% if option.is_stale %} · نیازمند به‌روزرسانی{% endif %}{% if option.price != None and option.offer.price_kind == 'installment' %} · اقساطی{% endif %}</span>
     </a>
   </li>
   {% endfor %}

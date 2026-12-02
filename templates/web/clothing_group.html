@@ -18,7 +18,7 @@
     </section>
     <div class="detail-price clothing-selected-price">
       {% if selected_option.eligible %}{% include 'web/components/price.html' with price=selected_option.price prefix='قیمت گزینهٔ انتخاب‌شده' only %}{% else %}{% include 'web/components/price.html' with price=selected_option.price prefix='آخرین قیمت ثبت‌شده' only %}{% endif %}
-      <span class="option-stock{% if selected_option.eligible %} is-available{% endif %}">{{ selected_option.availability|display }}{% if selected_option.is_stale %} · نیازمند به‌روزرسانی{% endif %}{% if selected_offer.price_kind != 'cash' %} · {{ selected_offer.price_kind|display }}{% endif %}</span>
+      <span class="option-stock{% if selected_option.eligible %} is-available{% endif %}">{{ selected_option.availability|display }}{% if selected_option.is_stale %} · نیازمند به‌روزرسانی{% endif %}{% if selected_offer.price_kind == 'installment' %} · اقساطی{% endif %}</span>
     </div>
     <p class="muted clothing-price-date">آخرین دریافت قیمت <time datetime="{{ selected_offer.last_seen_at|date:'c' }}">{{ selected_offer.last_seen_at|date:'Y/m/d H:i'|fa }}</time></p>
     {% if is_demo_offer %}<p class="demo-notice">این محصول و قیمت‌های ثبت‌شده دادهٔ نمونه‌اند.</p>{% endif %}
@@ -37,7 +37,7 @@
     <div><dt>سایز</dt><dd dir="auto">{{ selected_option.size|default:'اعلام نشده'|upper|fa }}</dd></div>
     <div><dt>رنگ</dt><dd dir="auto">{{ selected_option.color|default:'اعلام نشده' }}</dd></div>
     <div><dt>موجودی</dt><dd>{{ selected_option.availability|display }}</dd></div>
-    <div><dt>نوع قیمت</dt><dd>{{ selected_offer.price_kind|display }}</dd></div>
+    {% if selected_offer.price_kind == 'installment' %}<div><dt>نوع قیمت</dt><dd>اقساطی</dd></div>{% endif %}
     <div><dt>آخرین دریافت</dt><dd>{{ selected_offer.last_seen_at|date:'Y/m/d H:i'|fa }}</dd></div>
     {% for label,value in specs %}<div><dt>{{ label }}</dt><dd dir="auto">{{ value|spec_value }}</dd></div>{% endfor %}
   </dl>

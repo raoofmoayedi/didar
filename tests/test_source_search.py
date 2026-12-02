@@ -213,3 +213,31 @@ def test_linked_offers_are_not_duplicated_in_source_results(make_offer):
     results = search_products("iphone 13")
     assert len(results) == 1
     assert results.source_offers == []
+
+
+def test_public_price_cards_hide_unknown_type_but_preserve_installment_warning(make_offer, client):
+    offer = make_offer(price_kind="unknown")
+    category_url = reverse("category", args=["phone"])
+    for url in (category_url, reverse("offer", args=[offer.pk])):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert "نوع قیمت" not in response.content.decode()
+        assert "۱۰۰,۰۰۰,۰۰۰" in response.content.decode()
+    offer.refresh_from_db()
+    assert offer.price_kind == "unknown"
+
+    variant = offer.variant
+    product = BaseProduct.objects.create(
+        category=variant.category,
+        title=variant.title,
+        model=variant.model,
+        brand="apple",
+        identity_key="unknown-price-kind",
+    )
+    variant.product = product
+    variant.status = "matched"
+    variant.save(update_fields=["product", "status"])
+    assert "نوع قیمت" not in client.get(category_url).content.decode()
+    offer.price_kind = "installment"
+    offer.save(update_fields=["price_kind"])
+    assert "اقساطی" in client.get(category_url).content.decode()

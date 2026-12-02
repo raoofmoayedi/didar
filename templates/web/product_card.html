@@ -10,7 +10,7 @@
     <div class="card-price">
       {% if item.price_is_observed %}
         {% include 'web/components/price.html' with price=item.display_price empty_label=item.empty_price_label only %}
-        {% if item.display_price != None %}{% if item.display_offer.price_kind == 'installment' %}<small class="card-price-notice">اقساطی</small>{% elif item.display_offer.price_kind != 'cash' %}<small class="card-price-notice">نوع قیمت نامشخص</small>{% elif item.display_offer.is_stale %}<small class="card-price-notice">قیمت قدیمی</small>{% endif %}{% endif %}
+        {% if item.display_price != None %}{% if item.display_offer.price_kind == 'installment' %}<small class="card-price-notice">اقساطی</small>{% elif item.display_offer.is_stale %}<small class="card-price-notice">قیمت قدیمی</small>{% endif %}{% endif %}
       {% else %}
         {% include 'web/components/price.html' with price=item.display_price prefix='از' empty_label=item.empty_price_label only %}
         {% if item.display_price != None and item.registration_unconfirmed %}<small class="block muted">رجیستری متفاوت یا اعلام‌نشده</small>{% endif %}

@@ -3,7 +3,7 @@
   {% if not offer.match_confirmed %}<span>تطبیق مشخصات بررسی نشده</span>{% endif %}
   {% if offer.is_stale %}<span>آخرین قیمت ثبت‌شده؛ نیازمند به‌روزرسانی</span>{% endif %}
   <span>موجودی هنگام دریافت: {{ offer.availability|display }}</span>
-  {% if offer.price_kind == 'installment' %}<span>مبلغ اعلام‌شدهٔ اقساط؛ قیمت کل نقدی تأیید نشده</span>{% elif offer.price_kind != 'cash' %}<span>نوع قیمت: {{ offer.price_kind|display }}</span>{% endif %}
+  {% if offer.price_kind == 'installment' %}<span>مبلغ اعلام‌شدهٔ اقساط؛ قیمت کل نقدی تأیید نشده</span>{% endif %}
   {% if offer.public_condition == 'used' or offer.public_condition == 'refurbished' %}<span>{{ offer.public_condition|display }}</span>{% endif %}
   {% if offer.public_registration != 'not_applicable' %}<span>رجیستری: {{ offer.public_registration|display }}</span>{% endif %}
 </span>
