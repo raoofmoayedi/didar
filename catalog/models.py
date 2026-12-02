@@ -502,6 +502,21 @@ class Report(models.Model):
     resolved_at = models.DateTimeField(null=True, blank=True)
 
 
+class ProductRating(models.Model):
+    product = models.ForeignKey(BaseProduct, on_delete=models.CASCADE, related_name="ratings")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    score = models.PositiveSmallIntegerField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["product", "user"], name="unique_user_product_rating"),
+            models.CheckConstraint(
+                condition=models.Q(score__gte=1, score__lte=5), name="product_rating_score_range"
+            ),
+        ]
+
+
 class InteractionEvent(models.Model):
     product = models.ForeignKey(BaseProduct, on_delete=models.CASCADE, related_name="events")
     kind = models.CharField(max_length=20)

@@ -157,3 +157,8 @@
   .seller-offer-buy>.seller-offer-meta{grid-area:2/1}
   .seller-offer-buy>:is(form,a,.demo-badge){grid-area:1/2/span 2;justify-self:end;margin:0}
 }
+.item-rating{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-block:8px;font-size:.82rem}
+.item-rating strong{color:#95630b}
+.rating-form{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.rating-form select{border:1px solid var(--line);background:#fff;border-radius:7px;padding:4px 10px;min-height:32px}
+.rating-form .button{min-height:32px;padding:4px 9px}

@@ -9,7 +9,7 @@ from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import connection, transaction
-from django.db.models import Count, Exists, OuterRef, Q, prefetch_related_objects
+from django.db.models import Avg, Count, Exists, OuterRef, Q, prefetch_related_objects
 from django.http import FileResponse, Http404, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -27,6 +27,7 @@ from catalog.models import (
     MerchantDiscoveryRun,
     ModelRun,
     Offer,
+    ProductRating,
     Report,
     ReviewTask,
     Source,
@@ -413,6 +414,7 @@ def search_data(request, category_slug=None, *, page_first=False):
     query = data.pop("q", "")
     if page_first and _plain_digital_browse(query, data):
         return _digital_browse_data(request, form, data)
+    data["sort"] = data["sort"] if params.get("sort") else None
     products = search_products(query, **data)
     selected_color = getattr(products, "selected_color", "") or normalize_color(data.get("color"))
     page = Paginator(products, 12).get_page(request.GET.get("page"))
@@ -420,7 +422,7 @@ def search_data(request, category_slug=None, *, page_first=False):
         request.GET.get("offer_page")
     )
     group_options = {
-        "sort": data.get("sort") or "relevance",
+        "sort": products.effective_sort,
         "require_current_price": products.requires_current_price,
     }
     products.source_display_groups = group_source_offers(products.source_offers, **group_options)
@@ -507,6 +509,8 @@ def search_filter_chips(form, products):
             value = category_labels[value]
         elif name == "in_stock":
             label, value = "موجودی", "فقط موجود"
+        elif name == "sort":
+            value = dict(editor.fields["sort"].choices).get(value, value)
         elif name == "color" and products.color_is_preference:
             label = "رنگ دلخواه"
         add_chip(label, value, (name,))
@@ -600,6 +604,8 @@ def search(request, category_slug=None):
         "web/search.html",
         {
             "form": form,
+            "effective_sort": getattr(products, "effective_sort", "relevance"),
+            "has_ratings": any(getattr(p, "rating_count", 0) for p in products),
             "page_obj": getattr(products, "display_product_page", page),
             "result_count": result_count,
             "total_result_count": (page.paginator.count if page is not None else 0) + source_count,
@@ -653,6 +659,12 @@ def product_detail(request, pk):
     )
     if product is None:
         return render(request, "404.html", status=404)
+    rating = product.ratings.aggregate(average=Avg("score"), count=Count("pk"))
+    own_rating = (
+        product.ratings.filter(user=request.user).values_list("score", flat=True).first()
+        if request.user.is_authenticated
+        else None
+    )
     form = OfferFilterForm(request.GET)
     valid = form.is_valid()
     filters = form.cleaned_data if valid else {}
@@ -774,6 +786,8 @@ def product_detail(request, pk):
         "web/product.html",
         {
             "product": product,
+            "rating": rating,
+            "own_rating": own_rating,
             "specs": product_rows(product),
             "use_visit_form": request.is_secure() or not settings.CSRF_COOKIE_SECURE,
             "summary": summary,
@@ -806,6 +820,27 @@ def product_detail(request, pk):
         },
         status=200 if valid else 400,
     )
+
+
+@require_POST
+@login_required
+def rate_product(request, pk):
+    product = get_object_or_404(
+        BaseProduct.objects.filter(public_catalog_products()), pk=pk, is_active=True, is_demo=False
+    )
+    try:
+        score = int(request.POST.get("score", ""))
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "invalid_score"}, status=400)
+    if score not in range(1, 6):
+        return JsonResponse({"error": "invalid_score"}, status=400)
+    ProductRating.objects.update_or_create(
+        product=product, user=request.user, defaults={"score": score}
+    )
+    from web.browse_cache import _browse_cache
+
+    _browse_cache.clear()
+    return redirect(reverse("product", args=[product.pk]) + "#rating")
 
 
 @require_GET
@@ -1230,6 +1265,8 @@ def serialize_product(product):
         "observed_store_count": product.observed_summary["store_count"],
         "registration_unconfirmed": getattr(product, "registration_unconfirmed", False),
         "store_count": product.store_count,
+        "average_rating": getattr(product, "average_rating", None),
+        "rating_count": getattr(product, "rating_count", 0),
         "is_demo": product.is_demo,
         "image_url": safe_http_url(getattr(product, "display_image_url", product.image_url)),
         "display_image_url": display_image_url(
@@ -1325,6 +1362,7 @@ def api_search(request):
     return JsonResponse(
         {
             "count": len(products),
+            "sort": products.effective_sort,
             "page": page.number,
             "pages": page.paginator.num_pages,
             "results": [serialize_product(product) for product in items],

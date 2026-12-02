@@ -30,6 +30,7 @@ urlpatterns = [
     path("search/", views.search, name="search"),
     path("category/<slug:category_slug>/", views.search, name="category"),
     path("product/<int:pk>/", views.product_detail, name="product"),
+    path("product/<int:pk>/rating/", views.rate_product, name="rate_product"),
     path("compare/", views.compare, name="compare"),
     path("store/<slug:slug>/", views.store_detail, name="store"),
     path("reports/", views.submit_report, name="report"),

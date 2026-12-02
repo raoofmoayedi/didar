@@ -6,6 +6,7 @@
   {% include 'web/components/card_art.html' with visual_product=item category_slug=item.category.slug card_url=card_url only %}
   <div class="card-body">
     <h3><a href="{{ card_url }}" dir="auto">{{ item.clothing_family_title|default:item.title }}</a></h3>
+    {% if item.rating_count %}<div class="card-rating">★ {{ item.average_rating|floatformat:1|fa }} <small>({{ item.rating_count|fa }})</small></div>{% endif %}
     <div class="card-price">
       {% if item.price_is_observed %}
         {% include 'web/components/price.html' with price=item.display_price empty_label=item.empty_price_label only %}

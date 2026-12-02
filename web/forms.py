@@ -2,6 +2,7 @@ from django import forms
 
 from catalog.models import BaseProduct, Category, Source, Store
 from catalog.profiles import CLOTHING_ATTRIBUTES, normalize_text
+from catalog.services.sort_intent import SORT_CHOICES
 from catalog.services.visibility import catalog_categories, live_data, live_products
 
 QUERY_FILTER_FIELDS = (
@@ -16,6 +17,7 @@ QUERY_FILTER_FIELDS = (
     "connectivity",
     "edition",
     "color",
+    "sort",
     *CLOTHING_ATTRIBUTES,
 )
 
@@ -60,13 +62,8 @@ class SearchForm(forms.Form):
     )
     sort = forms.ChoiceField(
         required=False,
-        choices=[
-            ("relevance", "مرتبط‌ترین"),
-            ("price_asc", "ارزان‌ترین"),
-            ("price_desc", "گران‌ترین"),
-            ("newest", "جدیدترین"),
-            ("popular", "محبوب‌ترین"),
-        ],
+        label="مرتب‌سازی",
+        choices=SORT_CHOICES,
     )
 
     def __init__(self, *args, **kwargs):

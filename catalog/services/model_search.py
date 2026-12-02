@@ -326,3 +326,4 @@ class SearchResults(list):
         self.model_query = model_query
         self.alternatives = list(alternatives)
         self.source_offers = list(source_offers)
+        self.effective_sort = "relevance"

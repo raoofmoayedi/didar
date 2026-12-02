@@ -260,6 +260,8 @@ a.source-quote-title{color:#284861;text-decoration:underline;text-underline-offs
 .compact-card .card-price-notice{color:var(--muted);font-weight:450;flex-basis:100%;line-height:1.4}
 .compact-card-meta{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding-top:9px;border-top:1px solid #edf0f2;color:var(--muted);font-size:11px;line-height:1.5;min-height:31px}
 .card-seller-count{font-weight:550;white-space:nowrap}
+.card-rating{font-size:11px;color:#95630b;font-weight:650;line-height:1.4}
+.card-rating small{color:var(--muted);font-weight:400}
 .compact-card-meta .compare-choice{margin-inline-start:auto;font-size:10px;min-height:24px;white-space:nowrap;gap:5px;color:var(--muted)}
 .compact-card-meta .compare-choice input{width:15px;height:15px;flex:none}
 

@@ -13,11 +13,12 @@
   {% include 'web/brand_filter.html' %}
   <fieldset><legend>بازهٔ قیمت (تومان)</legend><label class="sr-only" for="min-price">حداقل قیمت</label><input id="min-price" type="number" name="min_price" min="0" value="{{ form.min_price.value|default:'' }}" placeholder="از قیمت"><label class="sr-only" for="max-price">حداکثر قیمت</label><input id="max-price" type="number" name="max_price" min="0" value="{{ form.max_price.value|default:'' }}" placeholder="تا قیمت"></fieldset>
   <label for="{{ form.in_stock.id_for_label }}">{{ form.in_stock }} {{ form.in_stock.label }}</label>
-  <label for="filter-sort">مرتب‌سازی</label><select id="filter-sort" name="sort"><option value="relevance" {% if form.sort.value == 'relevance' %}selected{% endif %}>مرتبط‌ترین</option><option value="price_asc" {% if form.sort.value == 'price_asc' %}selected{% endif %}>ارزان‌ترین</option><option value="price_desc" {% if form.sort.value == 'price_desc' %}selected{% endif %}>گران‌ترین</option><option value="newest" {% if form.sort.value == 'newest' %}selected{% endif %}>جدیدترین</option><option value="popular" {% if form.sort.value == 'popular' %}selected{% endif %}>محبوب‌ترین</option></select>
+  <label for="filter-sort">مرتب‌سازی</label><select id="filter-sort" name="sort">{% for value, label in form.fields.sort.choices %}<option value="{{ value }}"{% if effective_sort == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
   {% if technical_fields %}<details class="technical-fields"><summary>ویژگی‌های محصول</summary>{% for field in technical_fields %}<label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{% endfor %}</details>{% endif %}
   <button class="button" type="submit">اعمال فیلترها</button>
 </form></aside>
 <section aria-label="نتایج جست‌وجو">
+{% if effective_sort == 'rating' and display_total_result_count and not has_ratings %}<p class="muted">هنوز امتیازی برای این نتایج ثبت نشده است؛ نمایش بر اساس ارتباط با جست‌وجو.</p>{% endif %}
 {% if form.errors %}<div class="notice error"><strong>فیلترها را اصلاح کنید.</strong>{{ form.errors }}</div>{% endif %}
 {% if model_query and result_count %}<div class="notice">ظرفیت و مشخصات نسخهٔ مورد نظر را در جزئیات محصول بررسی کنید.</div>{% endif %}
 {% if result_count %}<div class="results-bar"><span>نمایش {{ page_obj.start_index|fa }} تا {{ page_obj.end_index|fa }} از {{ result_count|fa }} محصول</span></div>{% endif %}

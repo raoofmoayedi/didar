@@ -18,6 +18,18 @@
   <div class="item-intro">
     <h1 dir="auto">{{ product.title }}</h1>
     <p class="item-model"><bdi>{{ product.brand }} · {{ product.model }}</bdi></p>
+    {% if not product.is_demo %}
+    <div class="item-rating" id="rating">
+      {% if rating.count %}<div><strong>★ {{ rating.average|floatformat:1|fa }} از ۵</strong> <small class="muted">({{ rating.count|fa }} امتیاز)</small></div>{% else %}<span class="muted">هنوز امتیازی ثبت نشده</span>{% endif %}
+      {% if request.user.is_authenticated %}
+        <form method="post" action="{% url 'rate_product' product.pk %}" class="rating-form">{% csrf_token %}
+          <label for="product-score">امتیاز شما</label>
+          <select id="product-score" name="score" required>{% if not own_rating %}<option value="" disabled selected>انتخاب امتیاز</option>{% endif %}{% for score in "12345" %}<option value="{{ score }}"{% if own_rating|stringformat:"s" == score %} selected{% endif %}>{{ score|fa }}</option>{% endfor %}</select>
+          <button type="submit" class="button secondary small">ثبت امتیاز</button>
+        </form>
+      {% else %}<a class="muted" href="{% url 'login' %}?next={{ request.path|urlencode }}%23rating">برای امتیاز دادن وارد شوید</a>{% endif %}
+    </div>
+    {% endif %}
     <div class="item-overview-price detail-price">
       {% if display_summary.min_price != None %}
         <span>{% if registration_unconfirmed %}قیمت موجود؛ رجیستری متفاوت یا اعلام‌نشده{% else %}شروع قیمت{% endif %}</span>

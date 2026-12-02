@@ -7,13 +7,13 @@ from types import MappingProxyType
 
 import numpy as np
 from django.conf import settings
-from django.db.models import Count
+from django.db.models import Avg, Count
 from django.utils import timezone
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from catalog.colors import color_matches, normalize_color, query_color
-from catalog.models import BaseProduct, InteractionEvent
+from catalog.models import BaseProduct, InteractionEvent, ProductRating
 from catalog.profiles import (
     BRAND_ALIASES,
     CLOTHING_ATTRIBUTES,
@@ -50,6 +50,7 @@ from catalog.services.search_aliases import (
 )
 from catalog.services.search_preferences import PREFERENCES, preference_score
 from catalog.services.search_spelling import _one_edit, repair_spelling
+from catalog.services.sort_intent import extract_sort
 from catalog.services.source_search import observed_model_names, search_source_offers
 from catalog.services.visibility import public_catalog_products
 from catalog.services.visual_search import visual_rank, visual_search
@@ -378,7 +379,7 @@ def search_products(
     min_price=None,
     max_price=None,
     mode="hybrid",
-    sort="relevance",
+    sort=None,
     include_source_offers=True,
     in_stock=False,
     query_overrides=(),
@@ -386,6 +387,10 @@ def search_products(
 ):
     overrides = frozenset(query_overrides)
     normalized_query = normalize_display_query(query, category=category)
+    normalized_query, inferred_sort = extract_sort(
+        normalized_query, use_llm=mode == "hybrid" and not sort and "sort" not in overrides
+    )
+    sort = sort or (inferred_sort if "sort" not in overrides else "") or "relevance"
     corrected, checked_spelling = repair_spelling(
         normalized_query, category=category, use_llm=mode == "hybrid"
     )
@@ -812,6 +817,24 @@ def search_products(
         result.sort(key=lambda p: (p.display_price is None, -(p.display_price or 0)))
     elif sort == "newest":
         result.sort(key=lambda p: p.created_at, reverse=True)
+    elif sort == "rating":
+        ratings = {
+            row["product_id"]: (row["average"], row["count"])
+            for row in ProductRating.objects.filter(product_id__in=[p.pk for p in result])
+            .values("product_id")
+            .annotate(average=Avg("score"), count=Count("pk"))
+        }
+        for product in result:
+            product.average_rating, product.rating_count = ratings.get(product.pk, (None, 0))
+        result.sort(
+            key=lambda p: (
+                p.average_rating is None,
+                -(p.average_rating or 0),
+                -p.rating_count,
+                -p.rank,
+                p.pk,
+            )
+        )
     elif sort == "popular":
         counts = dict(
             InteractionEvent.objects.filter(day__gte=timezone.localdate() - timedelta(days=30))
@@ -864,6 +887,7 @@ def search_products(
             else [],
         )
     output.selected_color = selected_color
+    output.effective_sort = sort
     output.requires_current_price = budgeted
     output.search_filters = {
         key: value
@@ -875,6 +899,7 @@ def search_products(
             "in_stock": in_stock,
             **requested,
             "color": selected_color or preferred_color,
+            "sort": sort if sort != "relevance" else "",
         }.items()
         if value is not None and value != "" and value is not False
     }
