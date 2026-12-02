@@ -3,13 +3,12 @@ import json
 import pytest
 from bs4 import BeautifulSoup
 
-from catalog.models import Source
 from catalog.comparison_identity import comparison_identity
+from catalog.models import Source
 from ingestion.crawlers import JSONLDCrawler
 from ingestion.identity_evidence import title_claims
 from ingestion.public_product_evidence import verified_watch_offer_options, watch_catalog_evidence
 from ingestion.services import _prepare
-
 
 TITLE = 'ساعت هوشمند سامسونگ مدل Galaxy Watch 7 44mm L310'
 URL = 'https://example.com/product/123'

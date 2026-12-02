@@ -51,7 +51,9 @@ def crawl_health(*, now=None):
     offer_stats = {
         row.pop("variant__page__source_id"): row
         for row in Offer.objects.filter(
-            live_offers(),
+            # Internal pipeline monitoring must see raw price observations even
+            # when a public merchandising rule hides a product.
+            live_offers(apply_price_floor=False),
             compatible_authenticity(),
             variant__page__source_id__in=[s.pk for s in sources],
             variant__product__is_active=True,

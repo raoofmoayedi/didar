@@ -43,7 +43,8 @@ CATEGORIES = [
 
 
 @pytest.fixture
-def catalog(db):
+def catalog(db, settings):
+    settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 0  # Unpriced fixtures exercise vocabulary only.
     rows = {}
     for slug, _, _, brand, model in CATEGORIES:
         category = Category.objects.create(slug=slug, name=PROFILES[slug]["name"])

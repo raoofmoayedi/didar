@@ -32,10 +32,10 @@ def public_offer_price_scope(prefix=""):
     )
 
 
-def live_products(prefix=""):
+def live_products(prefix="", *, apply_price_floor=True):
     visible = live_data(prefix) & catalog_categories(f"{prefix}category__")
     minimum = settings.CATALOG_WATCH_MIN_PRICE_TOMAN
-    if not minimum:
+    if not minimum or not apply_price_floor:
         return visible
     from catalog.models import Offer
 
@@ -61,15 +61,15 @@ def live_products(prefix=""):
     )
 
 
-def live_offers(prefix=""):
+def live_offers(prefix="", *, apply_price_floor=True):
     return (
         live_data(
             f"{prefix}seller__",
             f"{prefix}variant__page__source__store__",
         )
-        & live_products(f"{prefix}variant__product__")
+        & live_products(f"{prefix}variant__product__", apply_price_floor=apply_price_floor)
         & catalog_categories(f"{prefix}variant__category__")
-        & public_offer_price_scope(prefix)
+        & (public_offer_price_scope(prefix) if apply_price_floor else Q())
     )
 
 

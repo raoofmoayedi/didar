@@ -1,3 +1,8 @@
+param(
+    [string[]]$Tests = @(),
+    [ValidateRange(0, 100)] [int]$Durations = 0
+)
+
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $projectRoot
@@ -10,7 +15,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Uncommitted model changes need a migration.' }
     & $pythonPath -m ruff check .
     if ($LASTEXITCODE -ne 0) { throw 'Lint failed.' }
-    & $pythonPath -m pytest -q
+    $pytestArgs = @('-m', 'pytest', '-q')
+    if ($Durations -gt 0) { $pytestArgs += "--durations=$Durations" }
+    if ($Tests.Count -gt 0) { $pytestArgs += $Tests }
+    & $pythonPath @pytestArgs
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
 }
 finally {

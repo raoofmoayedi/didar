@@ -246,6 +246,7 @@ def test_malformed_free_text_budget_does_not_crash_search(phone, query):
 def test_complete_seed_is_repeatable_and_web_api_has_configured_categories(settings, tmp_path, client):
     settings.DATA_DIR = tmp_path
     settings.DEBUG = True
+    settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 0  # Synthetic demo prices, not merchandising policy.
     output = StringIO()
     call_command("seed_demo", demo_user=True, stdout=output)
     assert Category.objects.count() == len(PROFILES) == 11

@@ -210,6 +210,14 @@ docker compose down
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1
 ```
 
+برای تغییر کوچک، آزمون‌های مرتبط را با همان بررسی‌های Django و Ruff اجرا کنید؛ اجرای بدون پارامتر همچنان تمام تست‌ها را اجرا می‌کند:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check.ps1 -Tests tests/test_watch_catalog_policy.py -Durations 10
+```
+
+هزینهٔ PBKDF2 فقط در فرایند pytest کاهش یافته است (الگوریتم و رفتار ورود حفظ می‌شوند). برای بررسی هزینهٔ واقعی هش رمز عبور از `--real-password-cost` استفاده کنید. تنظیمات انتشار و اجرای CI برای پوشش کامل تست‌ها تغییر نکرده‌اند.
+
 این اسکریپت system check، تطابق مدل و migration، Ruff و pytest را اجرا می‌کند. اجرای جداگانه:
 
 ```powershell
