@@ -9,15 +9,14 @@
     <div class="card-price">
       {% if item.price_is_observed %}
         {% include 'web/components/price.html' with price=item.display_price empty_label=item.empty_price_label only %}
-        {% if item.display_price != None %}{% include 'web/observed_price_status.html' with offer=item.display_offer %}{% endif %}
+        {% if item.display_price != None %}{% if item.display_offer.price_kind == 'installment' %}<small class="card-price-notice">اقساطی</small>{% elif item.display_offer.price_kind != 'cash' %}<small class="card-price-notice">نوع قیمت نامشخص</small>{% elif item.display_offer.is_stale %}<small class="card-price-notice">قیمت قدیمی</small>{% endif %}{% endif %}
       {% else %}
         {% include 'web/components/price.html' with price=item.display_price prefix='از' empty_label=item.empty_price_label only %}
         {% if item.display_price != None and item.registration_unconfirmed %}<small class="block muted">رجیستری متفاوت یا اعلام‌نشده</small>{% endif %}
       {% endif %}
     </div>
     <div class="compact-card-meta">
-      <a href="{{ card_url }}{% if not item.is_clothing_family %}#offers{% endif %}" aria-label="مشاهدهٔ فروشندگان و قیمت‌های {{ item.clothing_family_title|default:item.title }}">{% if item.is_clothing_family %}سایزها و قیمت‌ها{% elif item.observed_summary.offer_count %}قیمت {{ item.observed_summary.store_count|fa }} فروشنده{% else %}جزئیات محصول{% endif %}</a>
-      {% if item.price_source %}<a href="{{ item.price_source.url }}" target="_blank" rel="noopener noreferrer">منبع قیمت ↗</a>{% endif %}
+      {% if item.observed_summary.store_count %}<span class="card-seller-count">از {{ item.observed_summary.store_count|fa }} فروشنده</span>{% endif %}
       {% if not item.is_clothing_family %}<label class="compare-choice"><input class="compare-checkbox" type="checkbox" data-id="{{ item.pk }}" data-category="{{ item.category.slug }}" data-title="{{ item.title }}"> مقایسه</label>{% endif %}
     </div>
   </div>

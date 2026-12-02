@@ -167,7 +167,8 @@ def test_source_cards_replace_empty_state_and_link_to_existing_offer_detail(make
     assert offer.variant.title in html
     assert "۱۰۰,۰۰۰,۰۰۰" in html
     assert "قیمت قدیمی" in html
-    assert "ناموجود" in html
+    assert "ناموجود" not in html
+    assert "از ۱ فروشنده" in html
     assert "تطبیق مشخصات بررسی نشده" in html
     assert reverse("offer", args=[offer.pk]) in html
     detail = client.get(reverse("offer", args=[offer.pk]))

@@ -244,25 +244,24 @@ a.source-quote-title{color:#284861;text-decoration:underline;text-underline-offs
 .brand-option-all>span{padding-inline:10px 24px}
 .brand-option bdi{overflow-wrap:anywhere}
 
-.compact-card{border-color:var(--line);border-radius:12px;box-shadow:none}
+.compact-card{border-color:var(--line);border-radius:14px;box-shadow:0 2px 8px #23394d05}
 .compact-card:hover{transform:translateY(-2px);border-color:#b5c4cf;box-shadow:0 5px 18px #23394d0b}
-.compact-card .product-art{height:auto;block-size:auto;aspect-ratio:1.24;min-height:0;margin:7px 7px 0;padding:7px;border-radius:8px;background:#f7f8fa}
+.compact-card .product-art{height:auto;block-size:auto;aspect-ratio:1.24;min-height:0;margin:9px 9px 0;padding:8px;border-radius:10px;background:#f6f8fa}
 .compact-card .product-art::before,.compact-card .product-art::after{content:none}
 .compact-card .product-visual{height:100%;min-height:0;overflow:hidden}
 .compact-card .product-visual>.product-photo{background:white;padding:4px;border-radius:6px}
 .compact-card .product-visual>.product-render{width:100%;height:100%;max-width:100%}
-.compact-card .card-body{display:flex;flex:1;flex-direction:column;gap:8px;padding:10px 11px;min-height:0}
-.compact-card .card-body h3{margin:0;min-height:3.2em;font-size:13px;font-weight:600;line-height:1.6}
+.compact-card .card-body{display:flex;flex:1;flex-direction:column;gap:10px;padding:12px;min-height:0}
+.compact-card .card-body h3{margin:0;min-height:3.2em;font-size:13px;font-weight:650;line-height:1.6}
 .compact-card .card-body h3 a{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.compact-card .card-price{min-height:0;height:auto;margin:auto 0 0;padding:0;gap:4px;flex-wrap:wrap;align-items:baseline}
-.compact-card .card-price strong{font-size:17px;font-weight:780;letter-spacing:-.45px;color:var(--ink)}
+.compact-card .card-price{min-height:0;height:auto;margin:auto 0 0;padding:2px 0;gap:4px;flex-wrap:wrap;align-items:baseline}
+.compact-card .card-price strong{font-size:18px;font-weight:800;letter-spacing:-.45px;color:var(--ink)}
 .compact-card .card-price small{font-size:10px}
-.compact-card .observed-price-status{flex-basis:100%;margin:0;gap:1px;font-size:10px;line-height:1.6}
-.compact-card-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 9px;padding-top:7px;border-top:1px solid #edf0f2;color:var(--muted);font-size:10px;line-height:1.6}
-.compact-card-meta a{color:#426176;min-width:0;overflow-wrap:anywhere}
-.compact-card-meta a:hover{color:var(--red-dark)}
-.compact-card-meta .compare-choice{margin-inline-start:auto;font-size:10px;min-height:24px;white-space:nowrap}
-.compact-card-meta .compare-choice input{width:15px;height:15px}
+.compact-card .card-price-notice{color:var(--muted);font-weight:450;flex-basis:100%;line-height:1.4}
+.compact-card-meta{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding-top:9px;border-top:1px solid #edf0f2;color:var(--muted);font-size:11px;line-height:1.5;min-height:31px}
+.card-seller-count{font-weight:550;white-space:nowrap}
+.compact-card-meta .compare-choice{margin-inline-start:auto;font-size:10px;min-height:24px;white-space:nowrap;gap:5px;color:var(--muted)}
+.compact-card-meta .compare-choice input{width:15px;height:15px;flex:none}
 
 @media(max-width:1240px) and (min-width:761px){
   .container{padding-inline:24px}

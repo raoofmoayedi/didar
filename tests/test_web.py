@@ -101,8 +101,8 @@ def test_unknown_registration_seller_is_visible_without_lowering_comparable_pric
     assert list(response.context["other_registration_offers"]) == [offer]
     assert "فروشگاه دوم" in response.content.decode()
     category = client.get(reverse("category", args=["phone"]))
-    assert "قیمت ۲ فروشنده" in category.content.decode()
-    assert f'href="/product/{market["product"].pk}/#offers"' in category.content.decode()
+    assert "از ۲ فروشنده" in category.content.decode()
+    assert f'href="/product/{market["product"].pk}/"' in category.content.decode()
     all_offers = client.get(
         reverse("product", args=[market["product"].pk]), {"registration": "any"}
     )
@@ -796,10 +796,7 @@ def test_source_link_belongs_to_the_displayed_price_and_registration(
     category_url = "https://store.example/p1" if available else "https://other.example/same-product"
     assert item.min_price == (20000000 if available else 10000000)
     assert item.price_source["url"] == category_url
-    assert (
-        f'href="{category_url}" target="_blank" rel="noopener noreferrer"'
-        in response.content.decode()
-    )
+    assert f'href="{category_url}"' not in response.content.decode()
     detail = client.get(reverse("product", args=[product.pk]), filters)
     assert detail.context["price_source"]["url"] == expected_url
     assert detail.context["display_summary"]["min_price"] == amount
@@ -822,8 +819,13 @@ def test_unavailable_product_shows_observed_price_and_source_without_comparison_
     assert item.display_offer.availability == "out_of_stock"
     assert item.price_source["url"] == "https://store.example/p1"
     assert item.price_source["checked_at"] == market["offer"].last_seen_at
-    assert "موجودی هنگام دریافت: ناموجود" in response.content.decode()
-    assert 'href="https://store.example/p1"' in response.content.decode()
+    html = BeautifulSoup(response.content, "html.parser")
+    card = html.select_one(".compact-card")
+    assert card.select_one(".card-seller-count").get_text(strip=True) == "از ۱ فروشنده"
+    assert not card.select_one(".observed-price-status")
+    assert not card.select_one(".compact-card-meta a")
+    assert "منبع قیمت" not in card.get_text()
+    assert 'href="https://store.example/p1"' not in str(card)
 
 
 def test_source_link_never_exposes_an_unrelated_origin(client, market):

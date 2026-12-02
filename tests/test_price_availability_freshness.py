@@ -90,7 +90,7 @@ def test_stock_claim_requires_recent_nonfuture_observation(
         assert item.display_price == offer.price_toman
         assert money(offer.price_toman) in response.content.decode()
         assert item.display_offer.is_stale == (offset_minutes < -360)
-        assert "موجودی هنگام دریافت" in response.content.decode()
+        assert "موجودی هنگام دریافت" not in response.content.decode()
     else:
         assert item.display_price is None
         assert expected in response.content.decode()

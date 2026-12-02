@@ -4,12 +4,12 @@
   {% include 'web/components/card_art.html' with visual_product=offer.variant category_slug=offer.variant.category.slug card_url=card_url only %}
   <div class="card-body">
     <h3><a href="{{ card_url }}" dir="auto">{{ offer.variant.title }}</a></h3>
-    <div class="card-price">{% include 'web/components/price.html' with price=offer.price_toman only %}</div>
+    <div class="card-price">
+      {% include 'web/components/price.html' with price=offer.price_toman only %}
+      {% if offer.price_kind == 'installment' %}<small class="card-price-notice">اقساطی</small>{% elif offer.price_kind != 'cash' %}<small class="card-price-notice">نوع قیمت نامشخص</small>{% elif offer.is_stale %}<small class="card-price-notice">قیمت قدیمی</small>{% endif %}
+    </div>
     <div class="compact-card-meta">
-      <a href="{% url 'store' offer.seller.slug %}">{{ offer.display_seller }}</a>
-      {% if offer.availability != 'in_stock' %}<span>{{ offer.availability|display }}</span>{% endif %}
-      {% if offer.price_kind == 'installment' %}<span>اقساطی</span>{% elif offer.price_kind != 'cash' %}<span>نوع قیمت نامشخص</span>{% endif %}
-      {% if offer.is_stale %}<span>قیمت قدیمی</span>{% endif %}
+      <span class="card-seller-count">از ۱ فروشنده</span>
     </div>
   </div>
 </article>
