@@ -342,12 +342,14 @@ def request_structured_json(
         IndexError,
         OverflowError,
         RecursionError,
-    ):
-        reason = (
-            "llm_rate_limited"
-            if response is not None and response.status_code == 429
-            else "llm_provider_error_or_invalid_schema"
-        )
+    ) as exc:
+        reason = "llm_provider_error_or_invalid_schema"
+        if response is not None and response.status_code == 429:
+            reason = "llm_rate_limited"
+        elif paid_search and response is not None and response.status_code in (401, 403):
+            reason = "llm_access_denied"
+        elif paid_search and isinstance(exc, requests.RequestException) and response is None:
+            reason = "llm_connection_failed"
         raise AdjudicationUnavailable(reason) from None
     finally:
         if response is not None:

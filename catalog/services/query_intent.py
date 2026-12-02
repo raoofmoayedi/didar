@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from threading import BoundedSemaphore
 
@@ -20,6 +21,7 @@ from catalog.services.search_registry import (
     compact_schema,
     search_registry,
 )
+from catalog.services.search_relay import relay_request, reserve_paid
 from matching.llm import AdjudicationUnavailable, _configuration, request_structured_json
 
 APPEARANCE = re.compile(
@@ -400,7 +402,8 @@ def _search_inference(payload, system, validate, schema, *, name, max_tokens):
         return cached
     if not _SLOTS.acquire(blocking=False):
         return {}
-    if paid:
+    relay_enabled = settings.SEARCH_LLM_RELAY_ENABLED and provider == "openrouter"
+    if paid and not relay_enabled:
         quota_key = f"didar:paid-search-requests:{timezone.localdate().isoformat()}"
         _paid_usage_cache.add(quota_key, 0, 48 * 3600)
         if _paid_usage_cache.incr(quota_key) > settings.SEARCH_LLM_PAID_DAILY_LIMIT:
@@ -408,23 +411,54 @@ def _search_inference(payload, system, validate, schema, *, name, max_tokens):
             return {}
 
     def request():
+        deadline = time.monotonic() + timeout
+        cooldown = "didar:search-direct-cooldown:" + hashlib.sha256(model.encode()).hexdigest()
+        result = None
         try:
-            result, _ = request_structured_json(
-                (key, model, url, provider, response_format, timeout),
-                payload,
-                system,
-                validate,
-                schema,
-                max_tokens=max_tokens
-                if provider == "openrouter"
-                else min(max_tokens, 600 if name == "search_controls" else 160),
-                context_size=1024,
-                schema_name=name,
-                connect_timeout=min(2.0 if paid else 1.0, timeout),
-                paid_search=paid,
+            if not relay_enabled or not cache.get(cooldown):
+                if relay_enabled and paid and not reserve_paid():
+                    return {}
+                direct_timeout = min(timeout, 3) if relay_enabled else timeout
+                result, _ = request_structured_json(
+                    (key, model, url, provider, response_format, direct_timeout),
+                    payload,
+                    system,
+                    validate,
+                    schema,
+                    max_tokens=max_tokens
+                    if provider == "openrouter"
+                    else min(max_tokens, 600 if name == "search_controls" else 160),
+                    context_size=1024,
+                    schema_name=name,
+                    connect_timeout=min(2.0 if paid else 1.0, direct_timeout),
+                    paid_search=paid,
+                )
+        except AdjudicationUnavailable as exc:
+            if relay_enabled and str(exc) in {
+                "llm_access_denied",
+                "llm_connection_failed",
+                "llm_rate_limited",
+            }:
+                cache.set(cooldown, True, 300)
+        if result is None and relay_enabled:
+            remaining = deadline - time.monotonic()
+            raw = relay_request(
+                payload=payload,
+                system=system,
+                schema=schema,
+                name=name,
+                model=model,
+                max_tokens=max_tokens,
+                timeout=remaining,
+                paid=paid,
             )
-        except AdjudicationUnavailable:
-            cache.set(cache_key, {}, 20)
+            if raw is not None:
+                try:
+                    result = validate(raw)
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    pass
+        if result is None:
+            cache.set(cache_key, {}, 10)
             return {}
         cache.set(cache_key, result, 900)
         return result

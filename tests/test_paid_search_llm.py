@@ -89,3 +89,53 @@ def test_paid_search_quota_blocks_new_requests_but_allows_cached_result(paid_set
     finally:
         cache.clear()
         query_intent._paid_usage_cache.clear()
+
+
+def test_unavailable_direct_search_uses_private_worker_and_validates(paid_settings, monkeypatch):
+    paid_settings.SEARCH_LLM_RELAY_ENABLED = True
+    paid_settings.SEARCH_LLM_TIMEOUT = 5
+    cache.clear()
+    reserve = Mock(return_value=True)
+    direct = Mock(side_effect=AdjudicationUnavailable("llm_access_denied"))
+    relay = Mock(return_value={"example": "ok"})
+    monkeypatch.setattr(query_intent, "reserve_paid", reserve)
+    monkeypatch.setattr(query_intent, "request_structured_json", direct)
+    monkeypatch.setattr(query_intent, "relay_request", relay)
+    validate = Mock(return_value={"checked": True})
+    try:
+        for query in ("first", "second"):
+            assert query_intent._search_inference(
+                {"query": query}, "prompt", validate, {}, name="search_controls", max_tokens=100
+            ) == {"checked": True}
+        assert direct.call_count == 1
+        assert reserve.call_count == 1
+        assert relay.call_count == 2
+        assert validate.call_count == 2
+    finally:
+        cache.clear()
+
+
+def test_private_worker_invalid_result_returns_normal_fallback(paid_settings, monkeypatch):
+    paid_settings.SEARCH_LLM_RELAY_ENABLED = True
+    cache.clear()
+    monkeypatch.setattr(query_intent, "reserve_paid", Mock(return_value=True))
+    monkeypatch.setattr(
+        query_intent,
+        "request_structured_json",
+        Mock(side_effect=AdjudicationUnavailable("offline")),
+    )
+    monkeypatch.setattr(query_intent, "relay_request", Mock(return_value={"invalid": 1}))
+    try:
+        assert (
+            query_intent._search_inference(
+                {"query": "example"},
+                "prompt",
+                Mock(side_effect=ValueError),
+                {},
+                name="search_controls",
+                max_tokens=100,
+            )
+            == {}
+        )
+    finally:
+        cache.clear()
