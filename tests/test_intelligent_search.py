@@ -678,6 +678,9 @@ def test_search_preferences_rank_catalog_evidence_within_the_same_offer_scope(
                             "inclusive": False,
                         },
                     },
+                    "filters": [{"field": "category", "value": "audio", "phrase": "هدفون"}],
+                    "purpose": "که صدای محیط رو کم کنه",
+                    "preference_ids": [5],
                 }
             ), 30
         return validate({"ids": [5]}), 30
@@ -687,10 +690,10 @@ def test_search_preferences_rank_catalog_evidence_within_the_same_offer_scope(
     url = reverse("api_search")
     response = client.get(url, {"q": query}).json()
     assert [row["id"] for row in response["source_offers"]] == [eligible.pk]
-    assert calls[1]["criteria"]["5"] == "active noise cancellation (ANC)"
-    assert len(calls) == 2
+    assert calls[0]["criteria"]["audio"]["5"] == "active noise cancellation (ANC)"
+    assert len(calls) == 1
     client.get(url, {"q": "آیفون 17 پرو 256 گیگ برای عکس"})
-    assert len(calls) == 3  # Controls, but no preference inference for an exact model.
+    assert len(calls) == 2  # One complete interpretation for each query.
 
 
 def test_search_preferences_unavailable_and_invalid_responses_keep_existing_search(
@@ -703,14 +706,6 @@ def test_search_preferences_unavailable_and_invalid_responses_keep_existing_sear
     calls = []
 
     def request(configuration, payload, system, validate, schema, **options):
-        if options["schema_name"] == "search_controls":
-            return validate(
-                {
-                    "sort": "",
-                    "sort_phrase": "",
-                    "budget": {"phrase": "", "lower": None, "upper": None},
-                }
-            ), 20
         calls.append(payload)
         try:
             if "دویدن" in payload["query"]:

@@ -92,7 +92,7 @@ def _one_edit(word, candidate):
     )
 
 
-def repair_spelling(text, *, category="", use_llm=True):
+def repair_spelling(text, *, category="", use_llm=True, suggestion=None):
     for token in _TOKEN.finditer(text):
         word = token[0]
         if word in _PREFIXES:
@@ -122,6 +122,13 @@ def repair_spelling(text, *, category="", use_llm=True):
         if not choices:
             break
         options = list(choices)[:4]
+        proposed = (
+            normalize_search_text(suggestion["replacement"])
+            if suggestion and suggestion.get("original") == word
+            else ""
+        )
+        if proposed in options:
+            return text[: token.start()] + proposed + text[token.end() :], True
         selected = (
             choose_spelling(text, word, [f"{choices[name]} ({name})" for name in options])
             if use_llm

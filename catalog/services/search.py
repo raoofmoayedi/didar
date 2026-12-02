@@ -20,6 +20,7 @@ from catalog.profiles import (
     normalize_attributes,
     normalize_text,
 )
+from catalog.services.llm_search_fields import literal_match
 from catalog.services.model_search import (
     SearchResults,
     model_expansion_candidates,
@@ -34,7 +35,6 @@ from catalog.services.query_intent import (
     APPEARANCE,
     choose_model_expansion,
     interpret_budget,
-    interpret_query,
     interpret_search_controls,
 )
 from catalog.services.search_aliases import (
@@ -99,7 +99,7 @@ _SMARTPHONE_QUERY = re.compile(
     r"(?<!\w)(?:گوشی(?: موبایل)? هوشمند|تلفن(?: همراه)? هوشمند|smartphone|smart phone)(?!\w)"
 )
 _RAM = re.compile(
-    r"(?<!\d)(\d+)\s*(?:گیگ(?:ابایت)?|gb)?\s*رم\b"
+    r"(?<!\d)(\d+)\s*(?:گیگ(?:ابایت)?|gb)?\s*رم\b(?!\s*\d)"
     r"|\bرم\s*(\d+)(?:\s*(?:گیگ(?:ابایت)?|gb))?"
 )
 _CLOTHING_SIZE = re.compile(r"(?<!\w)سایز\s*[:\-]?\s*(xs|s|m|l|xl|xxl|xxxl|[2-9]xl|\d{1,3})(?!\w)")
@@ -389,11 +389,18 @@ def search_products(
 ):
     overrides = frozenset(query_overrides)
     normalized_query = normalize_display_query(query, category=category)
-    controls = interpret_search_controls(normalized_query) if mode == "hybrid" else {}
+    controls = (
+        interpret_search_controls(normalized_query, category=category) if mode == "hybrid" else {}
+    )
+    model_filters = controls.get("filters", {})
+    model_phrases = controls.get("filter_phrases", {})
     normalized_query, inferred_sort = extract_sort(normalized_query, controls)
     sort = sort or (inferred_sort if "sort" not in overrides else "") or "relevance"
-    corrected, checked_spelling = repair_spelling(
-        normalized_query, category=category, use_llm=mode == "hybrid"
+    corrected, _ = repair_spelling(
+        normalized_query,
+        category=category or model_filters.get("category", ""),
+        use_llm=False,
+        suggestion=controls.get("correction"),
     )
     if corrected != normalized_query:
         normalized_query = normalize_display_query(corrected, category=category)
@@ -416,11 +423,16 @@ def search_products(
     query_without_budget = (
         normalized_query if price_intent and (lower is not None or upper is not None) else None
     )
-    inferred = _parse_query(
-        normalized_query, category=category, include_budget=price_intent is None
-    )
+    # Validated literal model claims are primary. The older parser recovers
+    # omitted/rejected claims, including when no model is configured.
+    inferred = {
+        **_parse_query(normalized_query, category=category, include_budget=price_intent is None),
+        **model_filters,
+    }
     inferred_category = inferred.get("category", "")
     category = category or (inferred_category if "category" not in overrides else "")
+    if not brand and "brand" not in overrides:
+        brand = model_filters.get("brand", "")
     if "category" in overrides and category != inferred_category:
         for word, slug in CATEGORY_TERMS.items():
             if slug == inferred_category:
@@ -434,10 +446,16 @@ def search_products(
     smartphone = category == "phone" and bool(_SMARTPHONE_QUERY.search(normalize_text(query)))
     if not category and any(filters.get(key) for key in CLOTHING_ATTRIBUTES):
         category = "clothing"
-    appearance = APPEARANCE.search(normalized_query)
+    appearance = literal_match(
+        normalized_query, controls.get("visual_description")
+    ) or APPEARANCE.search(normalized_query)
     inferred_color, color_span = query_color(
         normalized_query, category or inferred_category or ("visual" if appearance else "")
     )
+    if not inferred_color and model_filters.get("color"):
+        span = literal_match(normalized_query, model_phrases.get("color"))
+        if span:
+            inferred_color, color_span = model_filters["color"], span.span()
     intent_query = query
     if overrides & {"category", "brand", "color"}:
         intent_query = normalized_query
@@ -468,7 +486,7 @@ def search_products(
             p for p in products if normalize_search_brand(p.brand) == normalize_search_brand(brand)
         ]
     requested = {
-        key: filters[key]
+        key: filters.get(key) if filters.get(key) not in (None, "") else inferred[key]
         for key in (
             "ram_gb",
             "storage_gb",
@@ -478,6 +496,7 @@ def search_products(
             *CLOTHING_ATTRIBUTES,
         )
         if filters.get(key) not in (None, "")
+        or (key not in overrides and inferred.get(key) not in (None, ""))
     }
     if (
         category != "clothing"
@@ -489,7 +508,33 @@ def search_products(
     if "screen_inches" in inferred and "screen_inches" not in overrides:
         requested.setdefault("screen_inches", inferred["screen_inches"])
     remove_screen = "screen_inches" in inferred
-    terms = _query_terms(normalized_query, color_span=color_span, remove_screen=remove_screen)
+    term_text = normalized_query
+    if color_span:
+        start, end = color_span
+        term_text = term_text[:start] + " " + term_text[end:]
+    # An already-applied filter need not be repeated as a title keyword.
+    # Preserve model-family evidence and every explicit model identifier.
+    for field, phrase in model_phrases.items():
+        if field == "color" or (
+            controls.get("model_phrase") and phrase in controls["model_phrase"]
+        ):
+            continue
+        if field in {"category", "brand"}:
+            applied = category if field == "category" else brand
+            if not applied or (
+                re.search(r"\d", phrase)
+                or any(
+                    re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", phrase)
+                    for name in FAMILY_CATEGORIES
+                )
+            ):
+                continue
+        elif field not in requested and field != "in_stock" and field not in overrides:
+            continue
+        match = literal_match(term_text, phrase)
+        if match:
+            term_text = term_text[: match.start()] + " " + term_text[match.end() :]
+    terms = _query_terms(term_text, remove_screen=remove_screen)
     storage = query_storage(terms) if category != "clothing" else None
     if "storage_gb" not in requested and "storage_gb" not in overrides and storage is not None:
         requested["storage_gb"] = storage
@@ -523,7 +568,23 @@ def search_products(
         if category != "clothing"
         else None
     )
-    purpose = _PURPOSE.search(normalized_query)
+    if requested_model is None and controls.get("model_phrase"):
+        match = literal_match(term_text, controls["model_phrase"])
+        residual = (
+            term_text[: match.start()] + " " + term_text[match.end() :] if match else term_text
+        )
+        if (
+            match
+            and not re.search(r"\d", residual)
+            and not re.match(
+                r"\s*(?:pro|max|plus|ultra|mini|lite|پرو|مکس|پلاس|اولترا)(?!\w)",
+                term_text[match.end() :],
+            )
+        ):
+            requested_model = model_query(_query_terms(controls["model_phrase"]), category=category)
+    purpose = literal_match(normalized_query, controls.get("purpose")) or _PURPOSE.search(
+        normalized_query
+    )
     if requested_model and purpose:
         model_phrase = normalized_query[: purpose.start()]
         _, phrase_color_span = query_color(model_phrase, category)
@@ -550,10 +611,10 @@ def search_products(
     if requested_model and requested_model.macbook and not category and "category" not in overrides:
         category = "laptop"
         products = [product for product in products if product.category.slug == category]
-    intent = {}
+    intent = controls
     criteria = ()
     preference_family = None
-    if mode == "hybrid" and sort == "relevance" and not requested_model and not checked_spelling:
+    if mode == "hybrid" and sort == "relevance" and not requested_model:
         if (
             purpose
             and category in PREFERENCES
@@ -564,9 +625,12 @@ def search_products(
             if len(brands) <= 1 and (
                 brand or brands == set(_BRAND_QUERY.findall(normalized_query))
             ):
-                intent = interpret_query(intent_query, category=category)
                 options = PREFERENCES[category]
-                criteria = tuple(options[i - 1] for i in intent.get("preference_ids", []))
+                criteria = tuple(
+                    options[i - 1]
+                    for i in intent.get("preference_ids", [])
+                    if 1 <= i <= len(options)
+                )
                 if criteria:
                     brand = brand or next(iter(brands), "")
                     families = [
@@ -581,8 +645,6 @@ def search_products(
                     )
                     if family:
                         preference_family = re.compile(r"(?<!\w)" + re.escape(family) + r"(?!\w)")
-        elif appearance and settings.SEARCH_VISUAL_ENABLED:
-            intent = interpret_query(intent_query)
     description = intent.get("visual_description", "")
     visual = (
         visual_search(intent_query, description)
@@ -629,7 +691,7 @@ def search_products(
                 )
             expansions = model_expansion_candidates(requested_model, model_names)
             choice = 1 if len(expansions) == 1 else None
-            if 2 <= len(expansions) <= 6 and mode == "hybrid":
+            if 2 <= len(expansions) <= 6 and mode == "hybrid" and controls:
                 choice = choose_model_expansion(
                     query, [f"{item.brand}: {' '.join(item.tokens)}" for item in expansions]
                 )

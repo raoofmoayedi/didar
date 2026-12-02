@@ -194,6 +194,88 @@ def test_sort_and_budget_are_extracted_from_one_model_response(market):
     assert list(result) == [cheap, middle]
 
 
+def test_complete_model_intent_applies_typed_filters_and_budget_once(market):
+    costly, middle, cheap = market
+    for product in market:
+        product.attributes = {
+            "storage_gb": 512 if product == cheap else 256,
+            "ram_gb": 8,
+        }
+        product.save(update_fields=["attributes"])
+        product.variants.update(attributes=product.attributes)
+        Offer.objects.filter(variant__product=product).update(color="بنفش")
+    query = "گوشیی example بنفش 256 گیگ رم 8 گیگ تا 25 میلیون ارزون"
+    value = {
+        **model_controls(
+            "price_asc",
+            "ارزون",
+            {
+                "phrase": "تا 25 میلیون",
+                "lower": None,
+                "upper": {
+                    "number": "25",
+                    "scale": 1_000_000,
+                    "currency": "toman",
+                    "inclusive": True,
+                },
+            },
+        ),
+        "filters": [
+            {"field": "category", "value": "phone", "phrase": "گوشیی"},
+            {"field": "brand", "value": "example", "phrase": "example"},
+            {"field": "color", "value": "بنفش", "phrase": "بنفش"},
+            {"field": "storage_gb", "value": 256, "phrase": "256 گیگ"},
+            {"field": "ram_gb", "value": 8, "phrase": "رم 8 گیگ"},
+        ],
+        "product_terms": "گوشیی example",
+        "model_phrase": "",
+        "visual_description": "",
+        "purpose": "",
+        "preference_ids": [],
+        "correction": None,
+    }
+    with patch(
+        "catalog.services.query_intent._search_inference",
+        side_effect=validated_controls(value),
+    ) as model:
+        result = search_products(query)
+    model.assert_called_once()
+    assert list(result) == [middle]
+    assert result.search_filters == {
+        "category": "phone",
+        "brand": "example",
+        "color": "بنفش",
+        "storage_gb": 256,
+        "ram_gb": 8,
+        "max_price": 25_000_000,
+        "sort": "price_asc",
+    }
+
+
+def test_unified_intent_rejects_hallucinated_or_ambiguous_attributes():
+    query = "iphone 17 pro max 256 گیگ آبی یا قرمز"
+    value = {
+        **model_controls(),
+        "filters": [
+            {"field": "storage_gb", "value": 512, "phrase": "256 گیگ"},
+            {"field": "brand", "value": "samsung", "phrase": "iphone"},
+            {"field": "ram_gb", "value": 17, "phrase": "17"},
+            {"field": "color", "value": "آبی", "phrase": "آبی"},
+            {"field": "category", "value": "made-up", "phrase": "iphone"},
+        ],
+        "model_phrase": "iphone 17 pro max",
+        "visual_description": "iphone 17 pro max 256 گیگ",
+    }
+    with patch(
+        "catalog.services.query_intent._search_inference",
+        side_effect=validated_controls(value),
+    ):
+        result = interpret_search_controls(query)
+    assert result["filters"] == {}
+    assert result["model_phrase"] == "iphone 17 pro max"
+    assert result["visual_description"] == ""
+
+
 def test_rating_requires_login_and_updates_one_vote(client, market, django_user_model):
     url = reverse("rate_product", args=[market[0].pk])
     assert client.post(url, {"score": 5}).status_code == 302
