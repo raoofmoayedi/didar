@@ -5,7 +5,7 @@ import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpResponse
 
-from web.browse_cache import _browse_cache, public_browse_cache
+from web.browse_cache import _browse_cache, public_browse_cache, warm_public_home_once
 
 
 @pytest.fixture
@@ -103,5 +103,27 @@ def test_home_cache_does_not_leak_anonymous_markup_to_signed_in_user(
         assert signed_in.status_code == 200
         assert b"csrfmiddlewaretoken" in signed_in.content
         assert signed_in.content != cached.content
+    finally:
+        _browse_cache.clear()
+
+
+@pytest.mark.django_db
+def test_home_is_prepared_before_the_first_browser_visit(client, settings, monkeypatch):
+    from web import views
+
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
+    _browse_cache.clear()
+    original = views.render
+    render = Mock(wraps=original)
+    monkeypatch.setattr(views, "render", render)
+    try:
+        assert warm_public_home_once("testserver", secure=False).status_code == 200
+        # A second refresh rebuilds the public page even before its cache
+        # expires; the real visitor never triggers this work.
+        assert warm_public_home_once("testserver", secure=False).status_code == 200
+        assert render.call_count == 2
+        response = client.get("/")
+        assert response.status_code == 200
+        assert response.context is None and render.call_count == 2
     finally:
         _browse_cache.clear()

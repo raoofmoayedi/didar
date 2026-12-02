@@ -1,13 +1,24 @@
 """Short-lived shared HTML for anonymous catalog browsing and exact search URLs."""
 
 import hashlib
+import ipaddress
+import logging
+import threading
+from contextvars import ContextVar
 from functools import wraps
+from importlib import import_module
+from io import BytesIO
 
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser
 from django.core.cache.backends.locmem import LocMemCache
+from django.core.handlers.wsgi import WSGIRequest
+from django.db import connections
 from django.http import HttpResponse
 
 _browse_cache = LocMemCache("anonymous-catalog-pages", {"OPTIONS": {"MAX_ENTRIES": 64}})
+_force_refresh = ContextVar("public_home_refresh", default=False)
+logger = logging.getLogger(__name__)
 
 
 def public_browse_cache(view=None, *, include_queries=False):
@@ -47,7 +58,7 @@ def public_browse_cache(view=None, *, include_queries=False):
                 )
             ).encode()
         ).hexdigest()
-        cached = _browse_cache.get(key)
+        cached = None if _force_refresh.get() else _browse_cache.get(key)
         if cached is not None:
             content, content_type = cached
             return HttpResponse(content, content_type=content_type)
@@ -68,3 +79,85 @@ def public_browse_cache(view=None, *, include_queries=False):
         return response
 
     return wrapped
+
+
+def warm_public_home_once(host, *, secure=True):
+    """Build the anonymous homepage before a visitor asks for it.
+
+    This flag is process-local, not a header or a public URL option. Use
+    exactly the same cache validation and fresh catalog reads as normal GETs.
+    """
+    from catalog.services.visibility import public_visibility_scope
+    from web.views import home
+
+    request = WSGIRequest(
+        {
+            "REQUEST_METHOD": "GET",
+            "PATH_INFO": "/",
+            "SCRIPT_NAME": "",
+            "QUERY_STRING": "",
+            "SERVER_NAME": host,
+            "SERVER_PORT": "443" if secure else "80",
+            "SERVER_PROTOCOL": "HTTP/1.1",
+            "HTTP_HOST": host,
+            "wsgi.url_scheme": "https" if secure else "http",
+            "wsgi.input": BytesIO(),
+        }
+    )
+    request.user = AnonymousUser()
+    request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+    token = _force_refresh.set(True)
+    try:
+        with public_visibility_scope():
+            return home(request)
+    finally:
+        _force_refresh.reset(token)
+
+
+def _public_home_hosts():
+    domains = []
+    for value in settings.ALLOWED_HOSTS:
+        host = value.strip().lower()
+        if not host or host.startswith((".", "*")) or "." not in host:
+            continue
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            domains.append(host)
+    return tuple(dict.fromkeys(domains))[:2]
+
+
+def start_public_home_prewarm():
+    """The first visitor need not be the worker that builds the public page."""
+    timeout = settings.CATALOG_PUBLIC_CACHE_SECONDS
+    if settings.DEBUG or not settings.CATALOG_PREWARM_HOME or timeout < 10:
+        return
+    hosts = _public_home_hosts()
+    if not hosts:
+        return
+
+    def refresh():
+        rendered = 0
+        try:
+            for host in hosts:
+                response = warm_public_home_once(host)
+                if response.status_code != 200:
+                    logger.warning("Public homepage prewarm returned %s", response.status_code)
+                else:
+                    rendered += 1
+        except Exception:
+            logger.warning("Public homepage prewarm failed; normal requests remain available")
+        finally:
+            # The timer has its own DB connection; don't hold idle connections.
+            connections.close_all()
+        return rendered
+
+    # Populate before the WSGI application begins accepting traffic.
+    logger.info("Public homepage prepared before traffic: %d host(s)", refresh())
+
+    def periodic():
+        pause = threading.Event()
+        while not pause.wait(max(5, timeout // 2)):
+            refresh()
+
+    threading.Thread(target=periodic, name="public-home-prewarm", daemon=True).start()
