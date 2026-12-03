@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.cache.backends.locmem import LocMemCache
 from django.db import connection
 from django.db.models import Min, Q, Subquery
 from django.utils import timezone
@@ -12,21 +13,39 @@ from django.utils import timezone
 from catalog.profiles import REPLICA_PATTERN
 
 _request_visibility = ContextVar("public_catalog_visibility", default=None)
+_prepared_visibility = LocMemCache("prepared-public-membership", {"OPTIONS": {"MAX_ENTRIES": 4}})
 MAX_INLINE_PRODUCT_IDS = 10_000
 
 
-@contextmanager
-def public_visibility_scope():
-    """Reuse fresh visibility decisions only inside one read-only HTTP request.
+def _prepared_key():
+    return repr((
+        connection.alias,
+        settings.CATALOG_DEMO_ENABLED,
+        settings.CATALOG_CLOTHING_ENABLED,
+        settings.CATALOG_NETWORK_ENABLED,
+        settings.CATALOG_CAMERA_ENABLED,
+        settings.CATALOG_HIDE_UNPRICED,
+        tuple(sorted(category_price_floors().items())),
+    ))
 
-    Planning a large joined subquery repeatedly is expensive on PostgreSQL,
-    even when the underlying catalog is small. Fetch small membership cohorts
-    with separate, simpler queries and use those IDs throughout this response.
-    Nothing is shared with another visitor or retained after the request.
-    """
-    token = _request_visibility.set({"now": timezone.now()})
+
+@contextmanager
+def public_visibility_scope(*, use_prepared=False, prepare=False):
+    """Reuse bounded public membership; administrative callers always read fresh."""
+    timeout = settings.CATALOG_PUBLIC_CACHE_SECONDS
+    key = _prepared_key() if timeout and (use_prepared or prepare) else None
+    prepared = _prepared_visibility.get(key) if key and use_prepared and not prepare else None
+    scope = dict(prepared or {})
+    scope["now"] = timezone.now()
+    scope["prepare"] = bool(key and prepare)
+    token = _request_visibility.set(scope)
     try:
         yield
+        if scope["prepare"]:
+            _prepared_visibility.set(
+                key, {k: v for k, v in scope.items() if k not in {"now", "prepare"}},
+                timeout=timeout,
+            )
     finally:
         _request_visibility.reset(token)
 
@@ -100,6 +119,34 @@ def scoped_compatible_variants(product_ids, *, visible_categories=False):
         return None
     if not product_ids:
         return ()
+    from catalog.models import BaseProduct
+
+    scope = _request_visibility.get()
+    if scope.get("prepare") and "compatible" not in scope:
+        all_ids = _inline_ids(tuple(BaseProduct.objects.order_by().values_list("pk", flat=True)))
+        if all_ids is not None:
+            all_rows = _compatible_variant_rows(all_ids, origins)
+            if all_rows is not None:
+                scope["compatible"] = all_rows
+    if "compatible" in scope:
+        selected = set(product_ids)
+        excluded = set()
+        if visible_categories:
+            if not settings.CATALOG_CLOTHING_ENABLED:
+                excluded.add("clothing")
+            if not settings.CATALOG_NETWORK_ENABLED:
+                excluded.add("network")
+            if not settings.CATALOG_CAMERA_ENABLED:
+                excluded.add("camera")
+        return _inline_ids(tuple(
+            (variant, product) for variant, product, category in scope["compatible"]
+            if product in selected and category not in excluded
+        ))
+    rows = _compatible_variant_rows(product_ids, origins, visible_categories=visible_categories)
+    return None if rows is None else tuple((pk, product) for pk, product, _ in rows)
+
+
+def _compatible_variant_rows(product_ids, origins, *, visible_categories=False):
     from catalog.models import BaseProduct, SourceVariant
 
     replicas = tuple(
@@ -117,7 +164,7 @@ def scoped_compatible_variants(product_ids, *, visible_categories=False):
     )
     if visible_categories:
         variants = variants.filter(catalog_categories("category__"))
-    return _inline_ids(tuple(variants.order_by().values_list("pk", "product_id")))
+    return _inline_ids(tuple(variants.order_by().values_list("pk", "product_id", "category__slug")))
 
 
 def live_data(*prefixes):

@@ -7,7 +7,11 @@ def catalog_visibility_middleware(get_response):
     def middleware(request):
         if request.method not in {"GET", "HEAD"}:
             return get_response(request)
-        with public_visibility_scope():
+        path = request.path_info
+        public = path == "/" or path.startswith(
+            ("/category/", "/search/", "/product/", "/offer/", "/store/", "/compare/")
+        )
+        with public_visibility_scope(use_prepared=public):
             return get_response(request)
 
     return middleware

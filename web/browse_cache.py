@@ -131,7 +131,7 @@ def warm_public_home_once(host, *, secure=True):
     request.session = import_module(settings.SESSION_ENGINE).SessionStore()
     token = _force_refresh.set(True)
     try:
-        with public_visibility_scope():
+        with public_visibility_scope(prepare=True):
             return home(request)
     finally:
         _force_refresh.reset(token)

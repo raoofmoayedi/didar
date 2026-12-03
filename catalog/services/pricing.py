@@ -367,18 +367,21 @@ def price_history(product, *, color="", condition="new", registration=None):
     scope = exact_registration(product)
     if scope and filters["registration"] != scope:
         return []
+    offers = Offer.objects.filter(
+        live_offers(),
+        compatible_authenticity(),
+        variant__product=product,
+    )
+    if product.attributes.get("identity_contract") == "exact-v2":
+        offers = offers.filter(
+            variant_id__in=_exact_member_ids({product.pk: product}, current_only=False)
+        )
     observations = PriceObservation.objects.filter(
-        live_offers("offer__"),
-        compatible_authenticity("offer__"),
-        offer__variant__product=product,
+        offer_id__in=list(offers.order_by().values_list("pk", flat=True)),
         price_toman__gt=0,
         availability="in_stock",
         observed_at__lte=timezone.now() + timedelta(minutes=5),
     ).order_by()
-    if product.attributes.get("identity_contract") == "exact-v2":
-        observations = observations.filter(
-            offer__variant_id__in=_exact_member_ids({product.pk: product}, current_only=False)
-        )
     days = {}
     for observed_at, price, conditions in observations.values_list(
         "observed_at", "price_toman", "conditions"

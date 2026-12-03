@@ -8,9 +8,11 @@ from django.utils import timezone
 from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
 from catalog.services.observed_pricing import observed_price_quotes, public_observed_offers
 from catalog.services.visibility import (
+    _prepared_visibility,
     live_products,
     public_catalog_products,
     public_visibility_scope,
+    scoped_compatible_variants,
 )
 from ingestion.digital_evidence import digital_property_claims
 from ingestion.identity_evidence import PUBLIC_IDENTITY_SCOPE
@@ -98,6 +100,42 @@ def test_request_visibility_matches_original_policy_and_refreshes_for_each_visit
     add_offer(watch_market, "new-cheap", 8_000_000, product=products["valid"])
     with public_visibility_scope():
         assert not BaseProduct.objects.filter(public_catalog_products()).exists()
+
+
+def test_prepared_membership_reuses_public_checks_but_admin_reads_fresh(
+    watch_market, settings, django_assert_num_queries
+):
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
+    settings.CATALOG_HIDE_UNPRICED = True
+    category, _, _ = watch_market
+    product = BaseProduct.objects.create(
+        category=category, title="Watch valid", brand="test", model="valid", identity_key="valid"
+    )
+    offer = add_offer(watch_market, "valid", 15_000_000, product=product)
+    replica = add_offer(watch_market, "copy", 8_000_000, product=product)
+    replica.variant.title = "Watch replica"
+    replica.variant.save(update_fields=["title"])
+    _prepared_visibility.clear()
+    try:
+        with public_visibility_scope():
+            expected = scoped_compatible_variants([product.pk], visible_categories=True)
+        with public_visibility_scope(prepare=True):
+            assert BaseProduct.objects.filter(public_catalog_products()).exists()
+            assert scoped_compatible_variants([product.pk], visible_categories=True) == expected
+        with public_visibility_scope(use_prepared=True), django_assert_num_queries(0):
+            public_catalog_products()
+            assert scoped_compatible_variants([product.pk], visible_categories=True) == (
+                (offer.variant_id, product.pk),
+            )
+        add_offer(watch_market, "new-cheap", 8_000_000, product=product)
+        with public_visibility_scope():
+            assert not BaseProduct.objects.filter(public_catalog_products()).exists()
+        with public_visibility_scope(prepare=True):
+            assert not BaseProduct.objects.filter(public_catalog_products()).exists()
+        with public_visibility_scope(use_prepared=True):
+            assert not BaseProduct.objects.filter(public_catalog_products()).exists()
+    finally:
+        _prepared_visibility.clear()
 
 
 def test_home_watch_count_matches_public_catalog_and_hides_low_prices(client, watch_market):
