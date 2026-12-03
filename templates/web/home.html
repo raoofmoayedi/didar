@@ -11,21 +11,26 @@
     <p>نام، مدل یا ویژگی‌های محصول موردنظرت را بنویس.</p>
     <form class="home-search-form" action="{% url 'search' %}" method="get" role="search" aria-label="جست‌وجوی محصولات در صفحهٔ اصلی">
       <label class="sr-only" for="home-category">دسته‌بندی</label>
-      <select id="home-category" class="home-category-select" name="category">
-        <option value="">همهٔ دسته‌ها</option>
-        {% for category in categories %}<option value="{{ category.slug }}">{{ category.name }}</option>{% endfor %}
-      </select>
+      <div class="home-category-control">
+        <span class="home-category-select-wrap">
+          <select id="home-category" class="home-category-select" name="category">
+            <option value="">همهٔ دسته‌ها</option>
+            {% for category in categories %}<option value="{{ category.slug }}">{{ category.name }}</option>{% endfor %}
+          </select>
+          <svg class="home-chevron" aria-hidden="true"><use href="#icon-chevron-down"></use></svg>
+        </span>
+      </div>
       <div class="home-query-field">
         <svg aria-hidden="true"><use href="#icon-search"></use></svg>
         <label class="sr-only" for="home-query">نام یا مشخصات محصول</label>
         <input id="home-query" name="q" type="search" maxlength="200" placeholder="مثلاً لپ‌تاپ با رم ۱۶ گیگ" autocomplete="off">
       </div>
-      <button class="home-search-submit" type="submit">جست‌وجو <span aria-hidden="true">←</span></button>
+      <button class="home-search-submit" type="submit">جست‌وجو <svg class="home-arrow" aria-hidden="true"><use href="#icon-arrow-left"></use></svg></button>
     </form>
     {% if quick_categories %}
     <div class="home-quick-links" aria-label="دسته‌های قابل مرور">
       <span>جست‌وجوی سریع</span>
-      {% for category in quick_categories %}<a href="{% url 'category' category.slug %}">{{ category.name }} <span aria-hidden="true">↗</span></a>{% endfor %}
+      {% for category in quick_categories %}<a href="{% url 'category' category.slug %}">{{ category.name }} <svg class="home-arrow" aria-hidden="true"><use href="#icon-arrow-left"></use></svg></a>{% endfor %}
     </div>
     {% endif %}
   </div>
@@ -46,17 +51,16 @@
 <section class="home-category-section" aria-labelledby="categories-heading">
   <div class="home-section-heading">
     <h2 id="categories-heading">دسته‌بندی محصولات</h2>
-    <a class="home-section-link" href="{% url 'search' %}">همهٔ محصولات <span aria-hidden="true">←</span></a>
+    <a class="home-section-link" href="{% url 'search' %}">همهٔ محصولات <svg class="home-arrow" aria-hidden="true"><use href="#icon-arrow-left"></use></svg></a>
   </div>
   <div class="home-category-grid">
     {% for category in categories %}
     <a class="home-category-card" href="{% url 'category' category.slug %}">
       <span class="home-category-art art-{{ category.slug }}">{% include 'web/product_visual.html' with category_slug=category.slug %}</span>
       <span class="home-category-label">
-        <strong>{{ category.name }}</strong>
+        <span class="home-category-title"><strong>{{ category.name }}</strong><svg class="home-arrow home-category-arrow" aria-hidden="true"><use href="#icon-arrow-left"></use></svg></span>
         {% if category.display_count %}<small>{{ category.display_count|fa }} نتیجه</small>{% else %}<small>مشاهدهٔ دسته</small>{% endif %}
       </span>
-      <span class="home-category-arrow" aria-hidden="true">←</span>
     </a>
     {% empty %}<p class="empty-inline">هنوز دسته‌ای ثبت نشده است.</p>{% endfor %}
   </div>
@@ -67,10 +71,10 @@
     <h2 id="products-heading">محصولات منتخب</h2>
     <div class="home-featured-actions">
       <div class="home-rail-controls" data-home-rail-controls hidden>
-        <button type="button" data-home-previous aria-label="محصولات قبلی">→</button>
-        <button type="button" data-home-next aria-label="محصولات بعدی">←</button>
+        <button type="button" data-home-previous aria-label="محصولات قبلی"><svg class="home-arrow" aria-hidden="true"><use href="#icon-arrow-right"></use></svg></button>
+        <button type="button" data-home-next aria-label="محصولات بعدی"><svg class="home-arrow" aria-hidden="true"><use href="#icon-arrow-left"></use></svg></button>
       </div>
-      <a class="home-section-link" href="{% url 'search' %}?sort=popular">مشاهدهٔ بیشتر <span aria-hidden="true">←</span></a>
+      <a class="home-section-link" href="{% url 'search' %}?sort=popular">مشاهدهٔ بیشتر <svg class="home-arrow" aria-hidden="true"><use href="#icon-arrow-left"></use></svg></a>
     </div>
   </div>
   {% if home_featured_items %}

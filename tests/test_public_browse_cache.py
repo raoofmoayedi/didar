@@ -5,7 +5,12 @@ import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpResponse
 
-from web.browse_cache import _browse_cache, public_browse_cache, warm_public_home_once
+from web.browse_cache import (
+    _browse_cache,
+    cached_home_catalog,
+    public_browse_cache,
+    warm_public_home_once,
+)
 
 
 @pytest.fixture
@@ -88,21 +93,42 @@ def test_search_cache_keys_include_every_query_parameter(rf, settings):
 
 @pytest.mark.django_db
 def test_home_cache_does_not_leak_anonymous_markup_to_signed_in_user(
-    client, settings, django_user_model
+    client, settings, django_user_model, monkeypatch
 ):
+    from web import views
+
     settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
     _browse_cache.clear()
     try:
-        first = client.get("/")
+        first = warm_public_home_once("testserver", secure=False)
         cached = client.get("/")
         assert first.status_code == cached.status_code == 200
         assert first.content == cached.content and cached.context is None
+        builder = Mock(side_effect=AssertionError("Public catalog was already prepared"))
+        monkeypatch.setattr(views, "_build_home_catalog_context", builder)
         user = django_user_model.objects.create_user(username="cache-user")
         client.force_login(user)
         signed_in = client.get("/")
         assert signed_in.status_code == 200
         assert b"csrfmiddlewaretoken" in signed_in.content
         assert signed_in.content != cached.content
+        builder.assert_not_called()
+    finally:
+        _browse_cache.clear()
+
+
+def test_home_catalog_data_cache_is_scoped_to_policy_and_copies_values(settings):
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
+    _browse_cache.clear()
+    builder = Mock(side_effect=lambda: {"products": [builder.call_count]})
+    try:
+        first = cached_home_catalog(builder)
+        first["products"].append("local mutation")
+        assert cached_home_catalog(builder) == {"products": [1]}
+        settings.CATALOG_PHONE_MIN_PRICE_TOMAN += 1
+        assert cached_home_catalog(builder) == {"products": [2]}
+        settings.CATALOG_PUBLIC_CACHE_SECONDS = 0
+        assert cached_home_catalog(builder) == {"products": [3]}
     finally:
         _browse_cache.clear()
 

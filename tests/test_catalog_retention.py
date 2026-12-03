@@ -35,6 +35,7 @@ def market(settings):
     settings.CATALOG_AUDIO_MIN_PRICE_TOMAN = 1_000_000
     settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 10_000_000
     settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN = 20_000_000
+    settings.CATALOG_ADMISSION_ENABLED = True
     settings.CATALOG_PRUNE_HIDDEN_ENABLED = True
     settings.CATALOG_HIDE_UNPRICED = True
     settings.CATALOG_NETWORK_ENABLED = False
@@ -186,6 +187,25 @@ def test_background_prune_skips_active_crawl(market):
     )
     assert prune_hidden_catalog_task()["status"] == "busy"
     assert Offer.objects.filter(pk=hidden.pk).exists()
+
+
+def test_new_hidden_skus_are_rejected_even_without_automatic_pruning(market, settings):
+    settings.CATALOG_PRUNE_HIDDEN_ENABLED = False
+    Category.objects.create(slug="phone", name="Phone")
+    existing = listing(market, "phone", "existing", 5_000_000)
+    record = {
+        "external_id": "new",
+        "url": "https://shop.example/new",
+        "title": "Samsung Galaxy A25",
+        "category": "phone",
+        "brand": "Samsung",
+        "model": "Galaxy A25",
+        "attributes": {"storage_gb": 128, "ram_gb": 8},
+        "currency": "IRR",
+        "price": 50_000_000,
+    }
+    assert ingest_record(market, record) == []
+    assert list(Offer.objects.values_list("pk", flat=True)) == [existing.pk]
 
 
 def test_audio_price_floor_removes_only_ineligible_headphone_listings(market):

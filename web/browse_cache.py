@@ -1,4 +1,4 @@
-"""Short-lived shared HTML for anonymous catalog browsing and exact search URLs."""
+"""Short-lived public catalog data and anonymous HTML caches."""
 
 import hashlib
 import ipaddress
@@ -19,6 +19,36 @@ from django.http import HttpResponse
 _browse_cache = LocMemCache("anonymous-catalog-pages", {"OPTIONS": {"MAX_ENTRIES": 64}})
 _force_refresh = ContextVar("public_home_refresh", default=False)
 logger = logging.getLogger(__name__)
+
+
+def _catalog_policy_key():
+    return (
+        settings.CATALOG_DEMO_ENABLED,
+        settings.CATALOG_CLOTHING_ENABLED,
+        settings.CATALOG_NETWORK_ENABLED,
+        settings.CATALOG_CAMERA_ENABLED,
+        settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
+        settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN,
+        settings.CATALOG_PHONE_MIN_PRICE_TOMAN,
+        settings.CATALOG_AUDIO_MIN_PRICE_TOMAN,
+        settings.CATALOG_HIDE_UNPRICED,
+        settings.CATALOG_NON_APPLE_REGISTRY_DEFAULT,
+        settings.PRICE_MAX_AGE_HOURS,
+    )
+
+
+def cached_home_catalog(build):
+    """Share only the request-independent homepage catalog, not user markup."""
+    timeout = settings.CATALOG_PUBLIC_CACHE_SECONDS
+    if timeout <= 0:
+        return build()
+    key = "home-data:" + hashlib.sha256(repr(_catalog_policy_key()).encode()).hexdigest()
+    cached = None if _force_refresh.get() else _browse_cache.get(key)
+    if cached is not None:
+        return cached
+    data = build()
+    _browse_cache.set(key, data, timeout=timeout)
+    return data
 
 
 def public_browse_cache(view=None, *, include_queries=False):
@@ -47,16 +77,7 @@ def public_browse_cache(view=None, *, include_queries=False):
                     request.scheme,
                     request.path,
                     request.META.get("QUERY_STRING", "") if include_queries else "",
-                    settings.CATALOG_DEMO_ENABLED,
-                    settings.CATALOG_CLOTHING_ENABLED,
-                    settings.CATALOG_NETWORK_ENABLED,
-                    settings.CATALOG_CAMERA_ENABLED,
-                    settings.CATALOG_WATCH_MIN_PRICE_TOMAN,
-                    settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN,
-                    settings.CATALOG_PHONE_MIN_PRICE_TOMAN,
-                    settings.CATALOG_AUDIO_MIN_PRICE_TOMAN,
-                    settings.CATALOG_HIDE_UNPRICED,
-                    settings.CATALOG_NON_APPLE_REGISTRY_DEFAULT,
+                    _catalog_policy_key(),
                 )
             ).encode()
         ).hexdigest()

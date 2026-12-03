@@ -145,7 +145,7 @@ def _prepare(source, record):
         if category_slug == "camera" and not settings.CATALOG_CAMERA_ENABLED:
             continue
         if (
-            settings.CATALOG_PRUNE_HIDDEN_ENABLED
+            settings.CATALOG_ADMISSION_ENABLED
             and category_slug == "network"
             and not settings.CATALOG_NETWORK_ENABLED
         ):
@@ -376,7 +376,7 @@ def _check_observation(current, existing_offer, variant_data, offer_data, observ
 
 
 def _admit_catalog_variants(source, page_data, prepared):
-    if not settings.CATALOG_PRUNE_HIDDEN_ENABLED:
+    if not settings.CATALOG_ADMISSION_ENABLED:
         return prepared
     if not source.enabled or not source.store.is_active or (
         source.store.is_demo and not settings.CATALOG_DEMO_ENABLED

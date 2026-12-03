@@ -1020,7 +1020,38 @@ def test_home_uses_real_unmatched_category_cards_and_omits_global_stats(client, 
     assert form["action"] == reverse("search")
     assert form.select_one('select[name="category"] option[value="monitor"]')
     assert form.select_one('input[name="q"]')
+    assert form.select_one(".home-category-select-wrap .home-chevron")
+    assert all(
+        card.select_one(".home-category-title > strong + .home-category-arrow")
+        for card in soup.select(".home-category-card")
+    )
     assert soup.select_one("[data-home-product-rail]")
+
+
+def test_signed_in_home_reuses_prepared_featured_cards(
+    client, market, settings, django_user_model, monkeypatch
+):
+    from web import views
+    from web.browse_cache import _browse_cache, warm_public_home_once
+
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
+    _browse_cache.clear()
+    try:
+        url = reverse("product", args=[market["product"].pk])
+        first = warm_public_home_once("testserver", secure=False)
+        assert url in first.content.decode()
+
+        def unexpected_rebuild():
+            pytest.fail("The featured catalog is already warmed")
+
+        monkeypatch.setattr(views, "_build_home_catalog_context", unexpected_rebuild)
+        client.force_login(django_user_model.objects.create_user(username="featured-visitor"))
+        response = client.get(reverse("home"))
+        assert response.status_code == 200
+        assert url in response.content.decode()
+        assert "حساب من" in response.content.decode()
+    finally:
+        _browse_cache.clear()
 
 
 def test_home_limits_price_verification_to_featured_candidates(client, market, monkeypatch):

@@ -84,7 +84,7 @@ from catalog.services.visibility import (
 )
 from ingestion.monitoring import crawl_health
 from ingestion.product_images import CONTENT_TYPES, image_file
-from web.browse_cache import public_browse_cache
+from web.browse_cache import cached_home_catalog, public_browse_cache
 from web.forms import QUERY_FILTER_FIELDS, OfferFilterForm, ReportForm, ReviewQueueForm, SearchForm
 from web.url_safety import display_image_url, safe_http_url, source_product_url
 
@@ -266,9 +266,7 @@ def product_image(request, key, extension):
     return response
 
 
-@require_GET
-@public_browse_cache
-def home(request):
+def _build_home_catalog_context():
     categories = list(Category.objects.filter(catalog_categories()).order_by("order", "pk"))
     active_products = BaseProduct.objects.filter(public_catalog_products(), is_active=True)
     # The shortlist already reads the lightweight membership of all products.
@@ -393,17 +391,19 @@ def home(request):
         elif category.pk in source_by_category:
             featured_items.append({"offer": source_by_category[category.pk]})
     available_categories = [category for category in categories if category.display_count]
-    return render(
-        request,
-        "web/home.html",
-        {
-            "products": products,
-            "categories": categories,
-            "home_featured_items": featured_items,
-            "quick_categories": available_categories[:4],
-            "hero_categories": (available_categories or categories)[:3],
-        },
-    )
+    return {
+        "products": products,
+        "categories": categories,
+        "home_featured_items": featured_items,
+        "quick_categories": available_categories[:4],
+        "hero_categories": (available_categories or categories)[:3],
+    }
+
+
+@require_GET
+@public_browse_cache
+def home(request):
+    return render(request, "web/home.html", cached_home_catalog(_build_home_catalog_context))
 
 
 def _plain_digital_browse(query, data):
