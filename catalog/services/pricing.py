@@ -16,13 +16,14 @@ from django.utils import timezone
 from catalog.colors import color_matches, filter_color, normalize_color
 from catalog.comparison_identity import NON_IPHONE_PHONE_COMPARISON_CONTRACT, is_non_iphone_phone
 from catalog.condition import public_condition, public_condition_filter
-from catalog.models import Offer, PriceObservation, SourceVariant
-from catalog.profiles import normalize_text
+from catalog.models import BaseProduct, Offer, PriceObservation, SourceVariant
+from catalog.profiles import REPLICA_PATTERN, normalize_text
 from catalog.registration import assumes_registration, public_registration_filter
 from catalog.services.visibility import (
     compatible_authenticity,
     live_offers,
     public_offer_price_scope,
+    replica_entity,
 )
 
 
@@ -371,16 +372,32 @@ def price_history(product, *, color="", condition="new", registration=None, know
     scope = exact_registration(product)
     if scope and filters["registration"] != scope:
         return []
+    # Resolve the authenticity predicate on this product's variants first.
+    # Joining the two sides of its regex/JSON OR to the entire Offer table
+    # produces an expensive plan on PostgreSQL, even for a single product.
+    # Include historical revisions: the chart must not lose valid old prices.
+    variants = SourceVariant.objects.filter(product_id=product.pk)
+    if product.attributes.get("identity_contract") == "exact-v2":
+        variants = variants.filter(
+            pk__in=_exact_member_ids({product.pk: product}, current_only=False)
+        )
+    product_is_replica = BaseProduct.objects.filter(
+        replica_entity(""), pk=product.pk
+    ).exists()
+    variant_claim = replica_entity("") | Q(page__title__iregex=REPLICA_PATTERN)
+    variant_ids = list(
+        variants.filter(variant_claim if product_is_replica else ~variant_claim)
+        .order_by()
+        .values_list("pk", flat=True)
+    )
+    if not variant_ids:
+        return []
     offers = Offer.objects.filter(
         live_offers(apply_price_floor=not known_visible),
         public_offer_price_scope() if known_visible else Q(),
-        compatible_authenticity(),
+        variant_id__in=variant_ids,
         variant__product=product,
     )
-    if product.attributes.get("identity_contract") == "exact-v2":
-        offers = offers.filter(
-            variant_id__in=_exact_member_ids({product.pk: product}, current_only=False)
-        )
     observations = PriceObservation.objects.filter(
         offer_id__in=list(offers.order_by().values_list("pk", flat=True)),
         price_toman__gt=0,

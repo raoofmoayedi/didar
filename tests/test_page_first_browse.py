@@ -139,3 +139,26 @@ def test_text_search_skips_price_validation_for_rejected_products(browse_market,
         "searchmarker", category="phone", mode="lexical", include_source_offers=False
     )
     assert [product.pk for product in result] == checked == [target.pk]
+
+
+def test_api_browse_paginates_without_full_catalog_ranking(client, browse_market, monkeypatch):
+    from web import views
+
+    reference = search_products("", category="phone")
+    monkeypatch.setattr(
+        views, "search_products",
+        lambda *args, **kwargs: pytest.fail("Plain digital API browse ranked the entire catalog"),
+    )
+    payload = client.get("/api/search/", {
+        "category": "phone", "page": 2, "offer_page": 2, "source_group_page": 3,
+    }).json()
+    assert payload["count"] == len(reference)
+    assert payload["total_count"] == len(reference) + len(reference.source_offers)
+    assert payload["source_offer_count"] == payload["source_group_count"] == len(reference.source_offers)
+    assert [row["id"] for row in payload["results"]] == [p.pk for p in reference[12:24]]
+    assert [row["id"] for row in payload["source_offers"]] == [
+        o.pk for o in reference.source_offers[12:24]
+    ]
+    assert [row["representative"]["id"] for row in payload["source_groups"]] == [
+        o.pk for o in reference.source_offers[24:36]
+    ]

@@ -1524,7 +1524,7 @@ def serialize_source_group(item):
 
 @require_GET
 def api_search(request):
-    form, products, page = search_data(request)
+    form, products, page = search_data(request, page_first=True)
     if page is None:
         return JsonResponse(
             {"error": "invalid_filters", "details": form.errors.get_json_data()}, status=400
@@ -1539,18 +1539,18 @@ def api_search(request):
     prefetch_related_objects(source_items, "variant__page__source__store")
     return JsonResponse(
         {
-            "count": len(products),
+            "count": page.paginator.count,
             "sort": products.effective_sort,
             "page": page.number,
             "pages": page.paginator.num_pages,
             "results": [serialize_product(product) for product in items],
             "model_query": products.model_query,
-            "total_count": len(products) + len(products.source_offers),
-            "source_offer_count": len(products.source_offers),
+            "total_count": page.paginator.count + products.source_offer_page.paginator.count,
+            "source_offer_count": products.source_offer_page.paginator.count,
             "source_offer_page": products.source_offer_page.number,
             "source_offer_pages": products.source_offer_page.paginator.num_pages,
             "source_offers": [serialize_observed_offer(o) for o in products.source_offer_page],
-            "source_group_count": len(products.source_display_groups),
+            "source_group_count": products.source_display_page.paginator.count,
             "source_group_page": products.source_display_page.number,
             "source_group_pages": products.source_display_page.paginator.num_pages,
             "source_groups": [serialize_source_group(g) for g in products.source_display_page],

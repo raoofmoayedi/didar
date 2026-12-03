@@ -9,7 +9,8 @@ def catalog_visibility_middleware(get_response):
             return get_response(request)
         path = request.path_info
         public = path == "/" or path.startswith(
-            ("/category/", "/search/", "/product/", "/offer/", "/store/", "/compare/")
+            ("/category/", "/search/", "/product/", "/offer/", "/store/", "/compare/",
+             "/api/search/", "/api/products/")
         )
         with public_visibility_scope(use_prepared=public):
             return get_response(request)
