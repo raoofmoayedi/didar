@@ -14,6 +14,7 @@ from catalog.services.model_search import model_fragment_matches, model_tokens, 
 from catalog.services.observed_pricing import public_observed_offers
 from catalog.services.search_aliases import (
     clothing_search_text,
+    filter_search_brand,
     normalize_search_brand,
     normalize_search_text,
     supplementary_search_text,
@@ -127,6 +128,8 @@ def search_source_offers(
                 if key == "condition"
                 else offers.filter(**{key: value})
             )
+    if brand:
+        offers = filter_search_brand(offers, "variant__brand", brand)
     if requested is not None:
         # Exact/partial model matching only needs identity fields. Read a
         # narrow projection first, then construct full Offer objects for
@@ -162,8 +165,6 @@ def search_source_offers(
         variant = offer.variant
         form_factor = smartphone_relevance(variant) if smartphone else 0
         if form_factor is None:
-            continue
-        if brand and normalize_search_brand(variant.brand) != normalize_search_brand(brand):
             continue
         if requested is not None and not listing_matches(requested, variant):
             continue

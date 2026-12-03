@@ -51,6 +51,7 @@ from catalog.services.search_aliases import (
     FAMILY_CATEGORIES,
     SCREEN_MEASUREMENT,
     clothing_search_text,
+    filter_search_brand,
     normalize_display_query,
     normalize_search_brand,
     normalize_search_text,
@@ -574,11 +575,9 @@ def search_products(
     )
     if category:
         qs = qs.filter(category__slug=category)
-    products = list(qs.order_by("pk"))
     if brand:
-        products = [
-            p for p in products if normalize_search_brand(p.brand) == normalize_search_brand(brand)
-        ]
+        qs = filter_search_brand(qs, "brand", brand)
+    products = list(qs.order_by("pk"))
     requested = {
         key: filters.get(key) if filters.get(key) not in (None, "") else inferred[key]
         for key in SPEC_FIELDS
@@ -866,6 +865,7 @@ def search_products(
     quotes = observed_price_quotes(
         products,
         include_provisional=not (query or budgeted or in_stock),
+        ranking_only=True,
         **offer_filters,
     )
     summaries = catalog_summaries_from_quotes(

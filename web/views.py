@@ -225,6 +225,17 @@ def decorate(products):
         .select_related("seller", "variant__page__source")
         .defer("variant__page__source__config")
     }
+    # Search's ranking scan does not hydrate merchant pages for rejected
+    # products. Fetch the small displayed cohort in bulk before card rendering.
+    prefetch_related_objects(
+        [
+            offer
+            for product in products
+            if (offer := product.display_offer
+                or offers_by_id.get(getattr(product, "price_offer_id", None)))
+        ],
+        "variant__page__source__store",
+    )
     for product in products:
         offer = product.display_offer or offers_by_id.get(getattr(product, "price_offer_id", None))
         attach_product_color_display(

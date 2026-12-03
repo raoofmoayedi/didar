@@ -162,3 +162,35 @@ def test_api_browse_paginates_without_full_catalog_ranking(client, browse_market
     assert [row["representative"]["id"] for row in payload["source_groups"]] == [
         o.pk for o in reference.source_offers[24:36]
     ]
+
+def test_ranking_uses_lean_linked_offers_without_changing_prices(browse_market):
+    from catalog.services.observed_pricing import observed_price_quotes
+
+    products = list(BaseProduct.objects.filter(is_active=True).select_related("category")[:10])
+    full = observed_price_quotes(products)
+    lean = observed_price_quotes(products, ranking_only=True)
+    assert any(lean.values())
+    for pk in full:
+        assert [(o.pk, o.price_toman, o.comparison_eligible) for o in lean[pk]] == [
+            (o.pk, o.price_toman, o.comparison_eligible) for o in full[pk]
+        ]
+        for offer in lean[pk]:
+            assert offer.variant.product_id == pk
+            assert "page" not in offer.variant._state.fields_cache
+            assert "product" in offer.variant._state.fields_cache
+
+
+def test_brand_prefilter_keeps_all_normalized_aliases(client, browse_market):
+    BaseProduct.objects.filter(is_active=True).update(brand="other")
+    products = list(BaseProduct.objects.filter(is_active=True).order_by("pk")[:2])
+    BaseProduct.objects.filter(pk=products[0].pk).update(brand="Apple")
+    BaseProduct.objects.filter(pk=products[1].pk).update(brand="اپل")
+    unlinked = list(SourceVariant.objects.filter(product__isnull=True).order_by("pk")[:2])
+    SourceVariant.objects.filter(pk=unlinked[0].pk).update(brand="APPLE")
+    SourceVariant.objects.filter(pk=unlinked[1].pk).update(brand="اپل")
+    result = search_products("", category="phone", brand="apple")
+    assert {p.pk for p in result} == {p.pk for p in products}
+    assert {o.variant_id for o in result.source_offers} == {v.pk for v in unlinked}
+    payload = client.get("/api/search/", {"category": "phone", "brand": "apple"}).json()
+    assert {p["id"] for p in payload["results"]} == {p.pk for p in products}
+    assert all(o["source_url"] for o in payload["source_offers"])

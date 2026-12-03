@@ -254,6 +254,7 @@ def observed_price_quotes(
     now=None,
     members=None,
     include_provisional=True,
+    ranking_only=False,
 ):
     """Return ``{product_id: [Offer, ...]}`` with observation metadata.
 
@@ -294,6 +295,14 @@ def observed_price_quotes(
     if confirmed_offers is None:
         confirmed_offers = public_observed_offers(now=now, linked_only=True).filter(
             variant__product_id__in=visible
+        )
+
+    if ranking_only:
+        # Ranking needs seller, SKU evidence and prices, not a new copy of the
+        # canonical product, merchant page, source and store for every offer.
+        # The public view hydrates the displayed offers after pagination.
+        confirmed_offers = confirmed_offers.defer(None).select_related(None).select_related(
+            "seller", "variant__category"
         )
 
     def filtered(offers):
@@ -354,6 +363,9 @@ def observed_price_quotes(
         confirmed = variant.product_id is not None
         product_id = variant.product_id if confirmed else offer._observed_previous_product_id
         product = visible[product_id]
+        if ranking_only and confirmed:
+            # Reuse the already loaded canonical product, without a lazy query.
+            variant.product = product
         if not source_scope_offer_matches(product, offer):
             continue
         category_slug = category_slugs[product.category_id]

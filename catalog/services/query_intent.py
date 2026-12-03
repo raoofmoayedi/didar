@@ -443,7 +443,12 @@ def _search_inference(payload, system, validate, schema, *, name, max_tokens):
                 "llm_connection_failed",
                 "llm_rate_limited",
             }:
-                cache.set(cooldown, True, 300)
+                # Explicit access denials generally persist longer than transient
+                # network errors. Avoid retrying an unusable route every five
+                # minutes; the direct provider is still retried periodically.
+                cache.set(
+                    cooldown, True, 1800 if str(exc) == "llm_access_denied" else 300
+                )
         if result is None and relay_enabled:
             remaining = deadline - time.monotonic()
             raw = relay_request(

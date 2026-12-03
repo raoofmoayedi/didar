@@ -452,6 +452,14 @@ def normalize_search_brand(value):
     return SEARCH_BRAND_ALIASES.get(value, BRAND_ALIASES.get(value, value))
 
 
+def filter_search_brand(queryset, field, requested):
+    """Match the existing brand aliases before constructing heavy model rows."""
+    normalized = normalize_search_brand(requested)
+    values = queryset.order_by().values_list(field, flat=True).distinct()
+    matching = [value for value in values if normalize_search_brand(value) == normalized]
+    return queryset.filter(**{f"{field}__in": matching})
+
+
 def clothing_search_text(attributes, *, color=""):
     """Include observed clothing specifications and the selected offer color in discovery."""
     parts = [
