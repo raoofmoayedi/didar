@@ -134,6 +134,18 @@ def test_legacy_mislink_never_leaks_into_price_history_sellers_or_offer_urls(
     assert price_summary(original)["min_price"] == 3500000
     assert [r["price"] for r in price_history(original)] == [3500000]
     assert len(catalog_sellers([original])[original.pk]) == 1
+    # The optimized store list must enforce the same replica boundary.
+    store_page = client.get(reverse("store", args=[source.store.slug]))
+    assert store_page.status_code == 200
+    assert offer.pk not in {row.pk for row in store_page.context["page_obj"]}
+    from catalog.services.observed_pricing import public_observed_offers, store_observed_offer_ids
+    from catalog.services.visibility import public_visibility_scope
+
+    with public_visibility_scope():
+        reference = public_observed_offers().filter(seller=source.store).order_by("-last_seen_at", "pk")
+        assert store_observed_offer_ids(source.store) == list(
+            reference.values_list("pk", flat=True)
+        )
     assert client.get(reverse("offer", args=[offer.pk])).status_code == 404
     assert client.post(reverse("visit_offer", args=[offer.pk])).status_code == 404
     data = client.get(reverse("api_product", args=[original.pk])).json()

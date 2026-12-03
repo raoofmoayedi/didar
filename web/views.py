@@ -1203,24 +1203,17 @@ def compare(request):
 
 @require_GET
 def store_detail(request, slug):
-    from catalog.services.observed_pricing import public_observed_offers
+    from catalog.services.observed_pricing import store_observed_offer_page
 
     store = get_object_or_404(Store.objects.filter(live_data()), slug=slug, is_active=True)
     # All public offers already include linked and unlinked variants. Listing
     # a second set of BaseProducts repeats the same items and may show another
     # merchant's cheaper price on this store's page.
     now = timezone.now()
-    observed_offers = (
-        public_observed_offers(now=now)
-        .filter(Q(seller=store) | Q(variant__page__source__store=store))
-        .order_by("-last_seen_at", "pk")
+    page = store_observed_offer_page(
+        store, request.GET.get("page"), legacy_page=request.GET.get("offer_page"),
+        page_size=PAGE_SIZE, now=now,
     )
-    paginator = Paginator(observed_offers, PAGE_SIZE)
-    number = request.GET.get("page")
-    if number is None and request.GET.get("offer_page") is not None:
-        legacy = Paginator(range(paginator.count), 24).get_page(request.GET["offer_page"])
-        number = max(0, legacy.start_index() - 1) // PAGE_SIZE + 1
-    page = paginator.get_page(number)
     qualify_offer_images(page.object_list)
     stale_before = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
     for offer in page:

@@ -107,7 +107,7 @@ def public_offer_origin_scope(prefix=""):
     )
 
 
-def scoped_compatible_variants(product_ids, *, visible_categories=False):
+def scoped_compatible_variants(product_ids, *, visible_categories=False, fresh=False):
     """Certify selected variants with simple SQL, before joining their offers.
 
     Keep the identical database regex/explicit replica policy. Test canonical
@@ -130,7 +130,7 @@ def scoped_compatible_variants(product_ids, *, visible_categories=False):
             all_rows = _compatible_variant_rows(all_ids, origins)
             if all_rows is not None:
                 scope["compatible"] = all_rows
-    if "compatible" in scope:
+    if "compatible" in scope and not fresh:
         selected = set(product_ids)
         excluded = set()
         if visible_categories:

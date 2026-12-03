@@ -10,12 +10,13 @@ from datetime import timedelta
 from itertools import chain
 
 from django.conf import settings
+from django.core.paginator import Paginator
 from django.db.models import Exists, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color
 from catalog.condition import public_condition_filter
-from catalog.models import Category, MatchLabel, Offer, SourceVariant
+from catalog.models import BaseProduct, Category, MatchLabel, Offer, SourceVariant
 from catalog.profiles import (
     UNKNOWN,
     authenticity_attributes,
@@ -59,14 +60,7 @@ def public_observed_offers(
         )
         product_visible = linked if linked_only else product_visible | linked
     offers = (
-        Offer.objects.filter(
-            public_offer_origin_scope(),
-            catalog_categories("variant__category__"),
-            public_offer_price_scope(),
-            product_visible,
-            variant__is_current=True,
-            last_seen_at__lte=now + timedelta(minutes=5),
-        )
+        _public_observed_candidates(now).filter(product_visible)
         .select_related(
             "seller",
             "variant__category",
@@ -81,13 +75,80 @@ def public_observed_offers(
     return offers if include_unpriced else offers.filter(price_toman__gt=0)
 
 
+def _public_observed_candidates(now):
+    return Offer.objects.filter(
+        public_offer_origin_scope(),
+        catalog_categories("variant__category__"),
+        public_offer_price_scope(),
+        variant__is_current=True,
+        last_seen_at__lte=now + timedelta(minutes=5),
+    )
+
+
+def _store_scope(store):
+    return Q(seller_id=store.pk) | Q(variant__page__source__store_id=store.pk)
+
+
+def store_observed_offer_ids(store, *, now=None):
+    """Certify the ordered store IDs once, without joining replica regex to offers."""
+    now = now or timezone.now()
+    candidates = _public_observed_candidates(now).filter(_store_scope(store), price_toman__gt=0)
+    rows = list(
+        candidates.order_by("-last_seen_at", "pk")
+        .values_list("pk", "variant_id", "variant__product_id")[:20001]
+    )
+    if len(rows) > 20000:
+        return None
+    if not any(product_id is not None for _, _, product_id in rows):
+        return [pk for pk, _, _ in rows]
+    product_ids = candidates.filter(variant__product_id__isnull=False).order_by().values(
+        "variant__product_id"
+    ).distinct()
+    visible_ids = tuple(
+        BaseProduct.objects.filter(
+            live_products(), is_active=True, pk__in=Subquery(product_ids)
+        ).order_by().values_list("pk", flat=True)
+    )
+    members = scoped_compatible_variants(visible_ids, visible_categories=True, fresh=True)
+    if members is None:
+        return None
+    valid = set(members)
+    return [
+        pk for pk, variant_id, product_id in rows
+        if product_id is None or (variant_id, product_id) in valid
+    ]
+
+
+def store_observed_offer_page(store, number, *, legacy_page=None, page_size=12, now=None):
+    now = now or timezone.now()
+    ids = store_observed_offer_ids(store, now=now)
+    offers = (
+        public_observed_offers(now=now)
+        .filter(_store_scope(store))
+        .defer(None)
+        .select_related(None)
+        .select_related("seller", "variant__category")
+        .order_by("-last_seen_at", "pk")
+    )
+    paginator = Paginator(offers if ids is None else ids, page_size)
+    if number is None and legacy_page is not None:
+        legacy = Paginator(range(paginator.count), 24).get_page(legacy_page)
+        number = max(0, legacy.start_index() - 1) // page_size + 1
+    page = paginator.get_page(number)
+    if ids is not None:
+        # Hydrate only the visible rows. Recheck original visibility and
+        # authenticity against current evidence in case ingestion changed them.
+        selected = list(page.object_list)
+        by_id = {offer.pk: offer for offer in offers.filter(pk__in=selected)}
+        page.object_list = [by_id[pk] for pk in selected if pk in by_id]
+    return page
+
+
 def _scoped_linked_quotes(product_ids, now):
     """Separate exact variant membership from hydration of the small offer set."""
     origins = scoped_offer_origins()
     if origins is None:
         return None
-    from catalog.models import BaseProduct
-
     visible_ids = tuple(
         BaseProduct.objects.filter(live_products(), pk__in=product_ids, is_active=True)
         .order_by()
