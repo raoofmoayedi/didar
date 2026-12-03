@@ -12,14 +12,14 @@ register.filter("source_product_url", source_product_url)
 register.filter("display_image_url", display_image_url)
 
 
-def _read_home_css(font_url):
+def _read_catalog_css(font_url, include_home):
     # These are trusted repository assets, never database or user content.
     try:
         root = settings.BASE_DIR / "static" / "css"
-        css = "\n".join(
-            (root / name).read_text(encoding="utf-8")
-            for name in ("site.css", "redesign.css", "home.css")
+        names = ("site.css", "redesign.css", "home.css") if include_home else (
+            "site.css", "redesign.css"
         )
+        css = "\n".join((root / name).read_text(encoding="utf-8") for name in names)
     except OSError:
         return ""
     if "</style" in css.lower():
@@ -27,14 +27,21 @@ def _read_home_css(font_url):
     return css.replace("../fonts/Vazirmatn.woff2", font_url)
 
 
-_cached_home_css = lru_cache(maxsize=2)(_read_home_css)
+_cached_catalog_css = lru_cache(maxsize=4)(_read_catalog_css)
 
 
 @register.simple_tag
 def home_critical_css():
     """Remove cold-home stylesheet round trips; keep ordinary page caching."""
-    read = _read_home_css if settings.DEBUG else _cached_home_css
-    return read(static("fonts/Vazirmatn.woff2"))
+    read = _read_catalog_css if settings.DEBUG else _cached_catalog_css
+    return read(static("fonts/Vazirmatn.woff2"), True)
+
+
+@register.simple_tag
+def catalog_critical_css():
+    """The cold listing can paint without waiting on shared stylesheets."""
+    read = _read_catalog_css if settings.DEBUG else _cached_catalog_css
+    return read(static("fonts/Vazirmatn.woff2"), False)
 
 
 @register.filter

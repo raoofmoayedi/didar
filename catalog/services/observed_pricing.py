@@ -109,7 +109,10 @@ def store_observed_offer_ids(store, *, now=None):
             live_products(), is_active=True, pk__in=Subquery(product_ids)
         ).order_by().values_list("pk", flat=True)
     )
-    members = scoped_compatible_variants(visible_ids, visible_categories=True, fresh=True)
+    # The background catalog refresh prepares this same membership independently
+    # of visitor traffic. The page hydration below still checks current evidence.
+    # With no prepared snapshot (including on a cold process), calculate it fresh.
+    members = scoped_compatible_variants(visible_ids, visible_categories=True)
     if members is None:
         return None
     valid = set(members)

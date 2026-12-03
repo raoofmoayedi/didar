@@ -7,9 +7,16 @@
   <title>{% block title %}دیدار · مقایسهٔ قیمت محصولات{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="{% static 'img/favicon.svg' %}">
   {% block stylesheets %}
+  {% if request.resolver_match.url_name == 'category' or request.resolver_match.url_name == 'search' or request.resolver_match.url_name == 'store' %}
+    {% catalog_critical_css as catalog_css %}
+  {% endif %}
+  {% if catalog_css %}
+  <style id="catalog-critical-css">{{ catalog_css|safe }}</style>
+  {% else %}
   <link rel="stylesheet" href="{% static 'css/site.css' %}">
   <link rel="preload" href="{% static 'fonts/Vazirmatn.woff2' %}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{% static 'css/redesign.css' %}?v=4">
+  {% endif %}
   {% endblock %}
   <script src="{% static 'js/main.js' %}" defer></script>
   {% block extra_head %}{% endblock %}

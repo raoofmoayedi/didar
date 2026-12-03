@@ -177,3 +177,27 @@ def test_unmarked_identity_keys_remain_compatible():
     attrs = {"connection": "bluetooth", "package": "standard"}
     normal = identity_key("audio", "anker", "r50i", attrs)
     assert normal != identity_key("audio", "anker", "r50i", {**attrs, "authenticity": "replica"})
+
+def test_store_rechecks_selected_offer_after_prepared_membership_changes(catalog, settings):
+    from catalog.services.observed_pricing import store_observed_offer_page
+    from catalog.services.visibility import (
+        _prepared_visibility,
+        public_visibility_scope,
+        scoped_compatible_variants,
+    )
+
+    source, _, _, product = catalog
+    variant = product.variants.first()
+    offer = variant.offers.first()
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
+    _prepared_visibility.clear()
+    try:
+        with public_visibility_scope(prepare=True):
+            assert (variant.pk, product.pk) in scoped_compatible_variants([product.pk])
+        variant.attributes = {**variant.attributes, "authenticity": "replica"}
+        variant.save(update_fields=["attributes"])
+        with public_visibility_scope(use_prepared=True):
+            page = store_observed_offer_page(source.store, 1)
+            assert offer.pk not in {row.pk for row in page}
+    finally:
+        _prepared_visibility.clear()

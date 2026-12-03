@@ -171,4 +171,8 @@ def test_first_home_response_contains_all_styles_without_extra_stylesheet_reques
     assert static("fonts/Vazirmatn.woff2") in css
     assert "../fonts/Vazirmatn.woff2" not in css
     assert ".home-hero" in css and ".product-grid" in css
-    assert BeautifulSoup(client.get("/search/").content, "html.parser").select('link[rel="stylesheet"]')
+    listing = BeautifulSoup(client.get("/search/").content, "html.parser")
+    assert listing.select_one("#catalog-critical-css")
+    assert not listing.select('link[rel="stylesheet"]')
+    account = BeautifulSoup(client.get("/accounts/login/").content, "html.parser")
+    assert account.select('link[rel="stylesheet"]')
