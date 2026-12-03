@@ -205,7 +205,7 @@ def test_retired_same_source_item_shows_price_without_review_approval(
     item = list(response.context["page_obj"])[0]
     assert item.empty_price_label == UNVERIFIED
     assert REPLACEMENT_REVIEW not in response.content.decode()
-    assert "تطبیق مشخصات بررسی نشده" in response.content.decode()
+    assert "تطبیق مشخصات بررسی نشده" not in response.content.decode()
     assert money(19_000_000) in response.content.decode()
     assert review.reason not in response.content.decode()
     assert item.min_price is None and item.store_count == 0
@@ -267,7 +267,7 @@ def test_product_detail_explains_only_its_own_pending_replacement(
     assert response.status_code == 200
     assert REPLACEMENT_REVIEW not in response.content.decode()
     if same_item:
-        assert "تطبیق مشخصات بررسی نشده" in response.content.decode()
+        assert "تطبیق مشخصات بررسی نشده" not in response.content.decode()
         assert money(19_000_000) in response.content.decode()
         assert response.context["observed_headline"].price_toman == 19_000_000
         assert response.context["price_source"]["url"] == replacement.page.url

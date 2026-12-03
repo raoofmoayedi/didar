@@ -689,10 +689,6 @@ def search(request, category_slug=None):
             "model_query": getattr(products, "model_query", False),
             "alternatives": getattr(products, "alternatives", []),
             "current_category": current_category,
-            "monitor_results": (
-                bool(current_category and current_category.slug == "monitor")
-                or getattr(products, "search_filters", {}).get("category") == "monitor"
-            ),
             "brands": brands,
             "brand_options": brand_options,
             "selected_brand": selected_brand,

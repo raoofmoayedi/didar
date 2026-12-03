@@ -68,7 +68,7 @@ def test_unmatched_offer_price_is_visible_without_changing_review_or_match(
     assert detail.context["offer"].is_stale is True
     html = detail.content.decode()
     assert "۲۰,۰۰۰,۰۰۰" in html
-    assert "تطبیق مشخصات بررسی نشده" in html
+    assert "تطبیق مشخصات بررسی نشده" not in html
     assert "نیازمند به‌روزرسانی" in html
     assert "مقایسه با دیگر فروشگاه‌ها" not in html
     assert pending_offer.variant.title in html
@@ -117,7 +117,8 @@ def test_home_displays_pending_category_fallback_without_confirming_match(client
         html = response.content.decode()
         assert pending_offer.variant.title in html
         assert "۲۰,۰۰۰,۰۰۰" in html
-        assert "تطبیق مشخصات بررسی نشده" in html
+        assert "تطبیق مشخصات بررسی نشده" not in html
+        assert "پیشنهادهای فروشگاه‌ها" not in html
     assert not BaseProduct.objects.exists()
     pending_offer.variant.refresh_from_db()
     assert pending_offer.variant.status == "review"

@@ -1,6 +1,5 @@
 {% load market %}
 <span class="observed-price-status">
-  {% if not offer.match_confirmed and offer.variant.category.slug != 'monitor' %}<span>تطبیق مشخصات بررسی نشده</span>{% endif %}
   {% if offer.is_stale %}<span>آخرین قیمت ثبت‌شده؛ نیازمند به‌روزرسانی</span>{% endif %}
   <span>موجودی هنگام دریافت: {{ offer.availability|display }}</span>
   {% if offer.price_kind == 'installment' %}<span>مبلغ اعلام‌شدهٔ اقساط؛ قیمت کل نقدی تأیید نشده</span>{% endif %}

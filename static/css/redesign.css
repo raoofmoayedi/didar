@@ -237,7 +237,7 @@ a.source-quote-title{color:#284861;text-decoration:underline;text-underline-offs
 .catalog-page .filter-heading h2{font-size:16px}
 .catalog-page .search-grid{grid-template-columns:repeat(auto-fill,minmax(184px,1fr));gap:12px}
 .catalog-page .results-bar{margin:0 0 10px;padding:0;min-height:18px;font-size:11px;color:var(--muted)}
-.catalog-page #source-results{margin-top:24px}
+.catalog-page #source-results{margin-top:12px}
 .brand-options{gap:5px;max-height:205px}
 .brand-option>span{min-height:36px;padding:5px 8px;font-size:11px;line-height:1.4}
 .brand-option-all>span{padding-inline:10px 24px}
