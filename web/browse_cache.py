@@ -178,9 +178,29 @@ def start_public_home_prewarm():
     # Populate before the WSGI application begins accepting traffic.
     logger.info("Public homepage prepared before traffic: %d host(s)", refresh())
 
+    def prepare_search():
+        from catalog.services.search import warm_search_catalog
+        from catalog.services.visibility import public_visibility_scope
+
+        try:
+            with public_visibility_scope(use_prepared=True):
+                warm_search_catalog()
+        except Exception:
+            logger.warning("Search prewarm failed; normal searches remain available")
+        finally:
+            connections.close_all()
+
+    prepare_search()
+
     def periodic():
         pause = threading.Event()
-        while not pause.wait(max(5, timeout // 2)):
+        elapsed = 0
+        interval = max(5, timeout // 2)
+        while not pause.wait(interval):
             refresh()
+            elapsed += interval
+            if elapsed >= 60:
+                prepare_search()
+                elapsed = 0
 
     threading.Thread(target=periodic, name="public-home-prewarm", daemon=True).start()

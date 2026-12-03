@@ -1,5 +1,6 @@
 """Public catalog policy, independent of activity flags and DEBUG."""
 
+import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import timedelta
@@ -18,7 +19,7 @@ MAX_INLINE_PRODUCT_IDS = 10_000
 
 
 def _prepared_key():
-    return repr((
+    policy = (
         connection.alias,
         settings.CATALOG_DEMO_ENABLED,
         settings.CATALOG_CLOTHING_ENABLED,
@@ -26,7 +27,8 @@ def _prepared_key():
         settings.CATALOG_CAMERA_ENABLED,
         settings.CATALOG_HIDE_UNPRICED,
         tuple(sorted(category_price_floors().items())),
-    ))
+    )
+    return hashlib.sha256(repr(policy).encode()).hexdigest()
 
 
 @contextmanager

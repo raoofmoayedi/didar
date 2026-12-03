@@ -4,7 +4,12 @@ import pytest
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
-from catalog.services.search import _corpus_index, search_products
+from catalog.services.search import (
+    SEARCH_INDEX_CACHE_SIZE,
+    _corpus_index,
+    search_products,
+    warm_search_catalog,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -133,9 +138,18 @@ def test_index_cache_has_small_lru_bound_and_read_only_arrays():
         vectorizer.vocabulary_["new"] = 0
     with pytest.raises(ValueError):
         matrix.data[0] = 1
-    for number in range(4):
+    for number in range(SEARCH_INDEX_CACHE_SIZE):
         _corpus_index((f"new corpus {number}",))
-    assert _corpus_index.cache_info().currsize == 4
+    assert _corpus_index.cache_info().currsize == SEARCH_INDEX_CACHE_SIZE
     misses = _corpus_index.cache_info().misses
     _corpus_index(original_corpus)
     assert _corpus_index.cache_info().misses == misses + 1
+
+
+def test_first_query_reuses_prepared_category_index(catalog):
+    warm_search_catalog()
+    prepared = _corpus_index.cache_info()
+    assert prepared.misses > 0
+    results = search_products("Orion", category="phone", mode="vector")
+    assert {p.pk for p in results} == {p.pk for p, _ in catalog}
+    assert _corpus_index.cache_info().misses == prepared.misses

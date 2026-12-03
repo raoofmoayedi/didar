@@ -1,3 +1,4 @@
+import hashlib
 from collections import Counter
 from datetime import timedelta
 from functools import wraps
@@ -81,6 +82,8 @@ from catalog.services.visibility import (
     live_offers,
     live_products,
     public_catalog_products,
+    public_offer_price_scope,
+    scoped_compatible_variants,
 )
 from ingestion.monitoring import crawl_health
 from ingestion.product_images import CONTENT_TYPES, image_file
@@ -579,7 +582,7 @@ def search_filter_chips(form, products):
 def _search_facets(current_category):
     # Facets depend on catalog visibility, not the user's query. Reuse the
     # same public metadata briefly across different searches.
-    key = "didar:search-facets:" + repr(
+    policy = (
         (
             current_category.pk if current_category else None,
             settings.CATALOG_DEMO_ENABLED,
@@ -593,6 +596,7 @@ def _search_facets(current_category):
             settings.CATALOG_HIDE_UNPRICED,
         )
     )
+    key = "didar:search-facets:" + hashlib.sha256(repr(policy).encode()).hexdigest()
     timeout = settings.CATALOG_PUBLIC_CACHE_SECONDS
     if timeout and (facets := cache.get(key)) is not None:
         return facets
@@ -795,13 +799,19 @@ def product_detail(request, pk):
     attach_product_color_display(
         product, quotes, requested_color=filters.get("color", ""), priced_offer=headline_offer
     )
-    history = price_history(product, **filters) if valid else []
+    history = price_history(product, known_visible=True, **filters) if valid else []
     if valid:
         record_interaction(request, product, "view")
+    color_members = scoped_compatible_variants([product.pk], visible_categories=True)
+    color_membership = (
+        compatible_authenticity()
+        if color_members is None else Q(variant_id__in=[pk for pk, _ in color_members])
+    )
     colors = list(
         Offer.objects.filter(
-            live_offers(),
-            compatible_authenticity(),
+            live_offers(apply_price_floor=False),
+            public_offer_price_scope(),
+            color_membership,
             variant__product=product,
             variant__is_current=True,
             variant__page__source__enabled=True,
@@ -1610,7 +1620,7 @@ def api_history(request, pk):
             "product_id": product.pk,
             "currency": "IRT",
             "is_demo": product.is_demo,
-            "history": price_history(product, **filters),
+            "history": price_history(product, known_visible=True, **filters),
         },
         json_dumps_params={"ensure_ascii": False},
     )

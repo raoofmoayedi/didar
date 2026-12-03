@@ -34,6 +34,7 @@ from catalog.services.numeric_ranges import (
 )
 from catalog.services.observed_pricing import catalog_summaries_from_quotes, observed_price_quotes
 from catalog.services.price_display import attach_price_display
+from catalog.services.pricing import current_exact_members
 from catalog.services.query_intent import (
     APPEARANCE,
     choose_model_expansion,
@@ -120,13 +121,16 @@ def _clothing_size(text):
     return ""
 
 
-@lru_cache(maxsize=4)
+SEARCH_INDEX_CACHE_SIZE = 16
+
+
+@lru_cache(maxsize=SEARCH_INDEX_CACHE_SIZE)
 def _corpus_index(corpus):
     """Reuse only immutable text/index data, never products or offer results.
 
     Ordered document text is the entire key, so every searchable metadata or
-    membership change gets its own index. Four recent corpora bound retention
-    when callers use different categories and technical filters.
+    membership change gets its own index. Retain a bounded set of category
+    corpora and recent filtered corpora.
     """
     vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), max_features=20000)
     matrix = vectorizer.fit_transform(corpus)
@@ -135,6 +139,36 @@ def _corpus_index(corpus):
     for values in (matrix.data, matrix.indices, matrix.indptr):
         values.setflags(write=False)
     return vectorizer, matrix
+
+
+def _search_corpus(products):
+    return tuple(
+        normalize_search_text(
+            " ".join([p.title, p.brand, p.model, p.category.name, str(p.attributes)])
+        )
+        for p in products
+    )
+
+
+def warm_search_catalog():
+    """Prepare content-keyed identity and vector indexes without any user query."""
+    products = list(
+        BaseProduct.objects.filter(public_catalog_products(), is_active=True)
+        .select_related("category")
+        .only("pk", "title", "brand", "model", "attributes", "identity_key",
+              "category__slug", "category__name")
+        .order_by("pk")[:5001]
+    )
+    if not products or len(products) > 5000:
+        return
+    current_exact_members(products)
+    by_category = {}
+    for product in products:
+        by_category.setdefault(product.category_id, []).append(product)
+    for cohort in [products, *sorted(by_category.values(), key=len, reverse=True)[:8]]:
+        corpus = _search_corpus(cohort)
+        if any(corpus):
+            _corpus_index(corpus)
 
 
 def _price_number_value(number):
@@ -733,12 +767,7 @@ def search_products(
         exact_model_ids = set()
     vector_scores = np.zeros(len(products))
     if products and terms and mode != "lexical":
-        corpus = tuple(
-            normalize_search_text(
-                " ".join([p.title, p.brand, p.model, p.category.name, str(p.attributes)])
-            )
-            for p in products
-        )
+        corpus = _search_corpus(products)
         vectorizer, matrix = _corpus_index(corpus)
         vector_scores = cosine_similarity(vectorizer.transform([terms]), matrix).ravel()
     # Lexical/model relevance does not depend on the offers. Reject products

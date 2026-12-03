@@ -19,7 +19,11 @@ from catalog.condition import public_condition, public_condition_filter
 from catalog.models import Offer, PriceObservation, SourceVariant
 from catalog.profiles import normalize_text
 from catalog.registration import assumes_registration, public_registration_filter
-from catalog.services.visibility import compatible_authenticity, live_offers
+from catalog.services.visibility import (
+    compatible_authenticity,
+    live_offers,
+    public_offer_price_scope,
+)
 
 
 def requires_registration(product, *, category_slug=None):
@@ -362,13 +366,14 @@ def catalog_price_summaries(products, **filters):
     return summaries
 
 
-def price_history(product, *, color="", condition="new", registration=None):
+def price_history(product, *, color="", condition="new", registration=None, known_visible=False):
     filters = _filters(product, color, condition, registration)
     scope = exact_registration(product)
     if scope and filters["registration"] != scope:
         return []
     offers = Offer.objects.filter(
-        live_offers(),
+        live_offers(apply_price_floor=not known_visible),
+        public_offer_price_scope() if known_visible else Q(),
         compatible_authenticity(),
         variant__product=product,
     )
