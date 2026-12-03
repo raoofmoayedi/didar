@@ -58,7 +58,7 @@
     <a class="home-category-card" href="{% url 'category' category.slug %}">
       <span class="home-category-art art-{{ category.slug }}">{% include 'web/product_visual.html' with category_slug=category.slug %}</span>
       <span class="home-category-label">
-        <span class="home-category-title"><strong>{{ category.name }}</strong><svg class="home-arrow home-category-arrow" aria-hidden="true"><use href="#icon-arrow-left"></use></svg></span>
+        <strong>{{ category.name }}</strong>
         {% if category.display_count %}<small>{{ category.display_count|fa }} نتیجه</small>{% else %}<small>مشاهدهٔ دسته</small>{% endif %}
       </span>
     </a>

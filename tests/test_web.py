@@ -1022,7 +1022,8 @@ def test_home_uses_real_unmatched_category_cards_and_omits_global_stats(client, 
     assert form.select_one('input[name="q"]')
     assert form.select_one(".home-category-select-wrap .home-chevron")
     assert all(
-        card.select_one(".home-category-title > strong + .home-category-arrow")
+        card.select_one(".home-category-label > strong")
+        and not card.select_one(".home-arrow")
         for card in soup.select(".home-category-card")
     )
     assert soup.select_one("[data-home-product-rail]")
