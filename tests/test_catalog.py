@@ -15,6 +15,7 @@ from catalog.models import (
     PriceObservation,
     ReviewTask,
     Source,
+    SourceVariant,
     Store,
 )
 from catalog.profiles import (
@@ -258,6 +259,7 @@ def test_complete_seed_is_repeatable_and_web_api_has_configured_categories(setti
     settings.CATALOG_WATCH_MIN_PRICE_TOMAN = 0  # Synthetic demo prices, not merchandising policy.
     settings.CATALOG_CONSOLE_MIN_PRICE_TOMAN = 0
     settings.CATALOG_NETWORK_ENABLED = True
+    settings.CATALOG_CAMERA_ENABLED = True
     output = StringIO()
     call_command("seed_demo", demo_user=True, stdout=output)
     assert Category.objects.count() == len(PROFILES) == 11
@@ -396,6 +398,8 @@ def test_anomaly_cannot_use_a_different_historical_offer_cohort(phone):
 @pytest.mark.django_db
 def test_next_day_reseed_preserves_historical_events_and_corrected_review(settings, tmp_path):
     settings.DATA_DIR = tmp_path
+    settings.CATALOG_NETWORK_ENABLED = True
+    settings.CATALOG_CAMERA_ENABLED = True
     first_time = timezone.now() - timedelta(days=1)
     with patch("django.utils.timezone.now", return_value=first_time):
         call_command("seed_demo", stdout=StringIO())
@@ -425,3 +429,12 @@ def test_next_day_reseed_preserves_historical_events_and_corrected_review(settin
     corrected.refresh_from_db()
     assert corrected.is_current and corrected.pk == corrected_id
     assert corrected.attributes["storage_gb"] == 128
+
+
+@pytest.mark.django_db
+def test_seed_respects_disabled_categories(settings):
+    settings.CATALOG_CAMERA_ENABLED = False
+    settings.CATALOG_NETWORK_ENABLED = False
+    call_command("seed_demo", stdout=StringIO())
+    assert BaseProduct.objects.filter(category__slug="phone").exists()
+    assert not SourceVariant.objects.filter(category__slug__in=["camera", "network"]).exists()

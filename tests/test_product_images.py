@@ -106,7 +106,7 @@ def test_crawl_caches_original_photo_and_serves_it_to_shoppers(
     offer = Offer.objects.get()
     home = client.get(reverse("home"))
     assert home.status_code == 200
-    assert local_url not in home.content.decode()
+    assert local_url in home.content.decode()
     for url in (
         reverse("store", args=[store.slug]),
         reverse("offer", args=[offer.pk]),

@@ -18,6 +18,7 @@ from catalog.models import (
     Store,
 )
 from catalog.profiles import PROFILES, identity_key
+from catalog.services.visibility import catalog_categories
 from ingestion.services import ingest_record
 from matching.services import create_product_from_variant, match_variant
 
@@ -50,6 +51,9 @@ class Command(BaseCommand):
                     "schema_version": profile["version"],
                 },
             )
+        visible_categories = set(
+            Category.objects.filter(catalog_categories()).values_list("slug", flat=True)
+        )
         today = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
         sources = []
         for store_index, (slug, name) in enumerate(STORES):
@@ -73,6 +77,8 @@ class Command(BaseCommand):
             latest_records = []
             for index in range(len(CATALOG)):
                 latest_record = demo_record(index, slug, store_index, 0)
+                if latest_record["category"] not in visible_categories:
+                    continue
                 current = SourceVariant.objects.filter(
                     page__source=source,
                     page__external_id=latest_record["external_id"],
@@ -103,7 +109,10 @@ class Command(BaseCommand):
                     record = demo_record(index, slug, store_index, days_ago)
                     ingest_record(source, record, observed_at=timestamp)
                 # Refresh freshness without duplicating today's already-recorded state.
-                variant = ingest_record(source, latest_record)[0]
+                variants = ingest_record(source, latest_record)
+                if not variants:
+                    continue
+                variant = variants[0]
                 if variant.product_id is None and not variant.human_verified:
                     product = create_product_from_variant(variant)
                     if not product.is_demo:
@@ -134,7 +143,10 @@ class Command(BaseCommand):
             if missing_key:
                 record["attributes"].pop(missing_key)
                 record["title"] = f"{record['brand']} {record['model']} — مشخصات ناقص نمونه"
-            variant = ingest_record(sources[0], record, observed_at=today)[0]
+            variants = ingest_record(sources[0], record, observed_at=today)
+            if not variants:
+                continue
+            variant = variants[0]
             if not variant.product_id and not variant.human_verified:
                 if missing_key:
                     match_variant(variant, use_llm=False)

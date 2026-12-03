@@ -76,7 +76,8 @@ def test_live_is_the_default_even_in_local_development():
 def test_active_demo_hidden_everywhere_with_real_catalog_preserved(client, mixed_catalog):
     (product, store, _, offer), (demo, demo_store, _, demo_offer) = mixed_catalog
     home = client.get(reverse("home"))
-    assert home.context["product_count"] == home.context["store_count"] == 1
+    assert [p.pk for p in home.context["products"]] == [product.pk]
+    assert "product_count" not in home.context and "store_count" not in home.context
     assert list(home.context["categories"])[0].product_count == 1
     for url in (reverse("search"), reverse("category", args=["phone"])):
         response = client.get(url)

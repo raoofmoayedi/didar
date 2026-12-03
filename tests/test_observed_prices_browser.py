@@ -126,9 +126,13 @@ def test_unapproved_observation_is_visible_across_public_pages_without_overflow(
             response = page.goto(live_server.url + url)
             assert response.status == 200
             expect(page.locator(selector).first).to_contain_text(observed_browser_catalog["amount"])
-            expect(page.locator(".observed-price-status").first).to_contain_text(
-                "تطبیق مشخصات بررسی نشده"
-            )
+            if name in {"category", "store"}:
+                # Listing cards intentionally omit the detailed status badge.
+                expect(page.locator(".product-card .observed-price-status")).to_have_count(0)
+            else:
+                expect(page.locator(".observed-price-status").first).to_contain_text(
+                    "تطبیق مشخصات بررسی نشده"
+                )
             page.evaluate("() => document.fonts.ready")
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), (
                 name
