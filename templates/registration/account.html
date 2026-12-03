@@ -1,6 +1,6 @@
 {% extends 'web/base.html' %}{% load static market %}
 {% block title %}حساب من · دیدار{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}">{% endblock %}
+{% block extra_head %}{% if not catalog_css %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}">{% endif %}{% endblock %}
 {% block content %}
 <div id="account-page" class="account-page">
   <div class="account-heading"><div><span class="eyebrow red">حساب کاربری</span><h1>حساب من</h1><p class="muted">اطلاعات حساب کاربری</p></div>{% if user.has_usable_password %}<a class="button secondary" href="{% url 'password_change' %}">تغییر رمز عبور</a>{% endif %}</div>

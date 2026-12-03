@@ -127,7 +127,7 @@ def test_product_displays_unspecified_condition_as_new_without_status_label(clie
     assert "۲ فروشنده از ۲ سایت" in html.select_one("#offers .item-section-heading").get_text()
     assert len(html.select("#offers .seller-offer-name")) == 2
     assert html.select_one('#offers a[href="/store/second/"]')
-    assert "offer-condition" not in response.content.decode()
+    assert not html.select(".offer-condition, .offer-conditions")
 
     filtered = client.get(path, {"condition": "new"})
     assert "۲ فروشنده از ۲ سایت" in filtered.content.decode()

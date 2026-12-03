@@ -12,13 +12,11 @@ register.filter("source_product_url", source_product_url)
 register.filter("display_image_url", display_image_url)
 
 
-def _read_catalog_css(font_url, include_home):
+def _read_catalog_css(font_url, extra):
     # These are trusted repository assets, never database or user content.
     try:
         root = settings.BASE_DIR / "static" / "css"
-        names = ("site.css", "redesign.css", "home.css") if include_home else (
-            "site.css", "redesign.css"
-        )
+        names = ("site.css", "redesign.css", *extra)
         css = "\n".join((root / name).read_text(encoding="utf-8") for name in names)
     except OSError:
         return ""
@@ -27,21 +25,32 @@ def _read_catalog_css(font_url, include_home):
     return css.replace("../fonts/Vazirmatn.woff2", font_url)
 
 
-_cached_catalog_css = lru_cache(maxsize=4)(_read_catalog_css)
+_cached_catalog_css = lru_cache(maxsize=8)(_read_catalog_css)
 
 
 @register.simple_tag
 def home_critical_css():
     """Remove cold-home stylesheet round trips; keep ordinary page caching."""
     read = _read_catalog_css if settings.DEBUG else _cached_catalog_css
-    return read(static("fonts/Vazirmatn.woff2"), True)
+    return read(static("fonts/Vazirmatn.woff2"), ("home.css",))
 
 
 @register.simple_tag
-def catalog_critical_css():
-    """The cold listing can paint without waiting on shared stylesheets."""
+def catalog_critical_css(route_name="search"):
+    """Inline only known public page assets in exactly the original cascade order."""
+    routes = {
+        "category": (), "search": (), "store": (),
+        "product": ("item-detail.css",), "offer": ("item-detail.css",),
+        "compare": ("compare.css",),
+        "login": ("accounts.css",), "signup": ("accounts.css",),
+        "account": ("accounts.css",), "sms_login": ("accounts.css",),
+        "sms_verify": ("accounts.css",), "password_change": ("accounts.css",),
+        "password_change_done": ("accounts.css",),
+    }
+    if route_name not in routes:
+        return ""
     read = _read_catalog_css if settings.DEBUG else _cached_catalog_css
-    return read(static("fonts/Vazirmatn.woff2"), False)
+    return read(static("fonts/Vazirmatn.woff2"), routes[route_name])
 
 
 @register.filter

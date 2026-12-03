@@ -1,6 +1,6 @@
 {% extends 'web/base.html' %}{% load static %}
 {% block title %}ورود به دیدار{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}?v=2">{% endblock %}
+{% block extra_head %}{% if not catalog_css %}<link rel="stylesheet" href="{% static 'css/accounts.css' %}?v=2">{% endif %}{% endblock %}
 {% block content %}
 <section class="panel form-page login-page">
   <div class="login-mark brand-mark" aria-hidden="true"></div>

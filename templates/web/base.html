@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#f4f6f8">
   <title>{% block title %}دیدار · مقایسهٔ قیمت محصولات{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="{% static 'img/favicon.svg' %}">
-  {% block stylesheets %}
-  {% if request.resolver_match.url_name == 'category' or request.resolver_match.url_name == 'search' or request.resolver_match.url_name == 'store' %}
-    {% catalog_critical_css as catalog_css %}
+  {% if request.resolver_match.url_name %}
+    {% catalog_critical_css request.resolver_match.url_name as catalog_css %}
   {% endif %}
+  {% block stylesheets %}
   {% if catalog_css %}
   <style id="catalog-critical-css">{{ catalog_css|safe }}</style>
   {% else %}

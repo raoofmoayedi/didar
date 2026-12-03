@@ -1,7 +1,7 @@
 {% extends 'web/base.html' %}{% load market static %}
 {% block title %}مقایسهٔ محصولات · دیدار{% endblock %}
 {% block body_class %}comparison-page{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/compare.css' %}">{% endblock %}
+{% block extra_head %}{% if not catalog_css %}<link rel="stylesheet" href="{% static 'css/compare.css' %}">{% endif %}{% endblock %}
 {% block content %}
 <nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span><span>مقایسهٔ محصولات</span></nav>
 <div class="compare-heading">
