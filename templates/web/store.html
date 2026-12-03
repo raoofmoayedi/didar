@@ -5,19 +5,19 @@
 <section class="panel store-header">
   <div class="store-avatar">{{ store.name|first }}</div>
   <div><h1>{{ store.name }} {% if store.is_demo %}<span class="demo-badge inline">فروشگاه نمونه</span>{% endif %}</h1>
-    <p>{{ offer_page_obj.paginator.count|fa }} پیشنهاد قیمت ثبت‌شده · {{ page_obj.paginator.count|fa }} محصول مرتبط در کاتالوگ</p>
+    <p>{{ page_obj.paginator.count|fa }} محصول</p>
     {% if store.website|safe_http_url and not store.is_demo %}<a href="{{ store.website|safe_http_url }}" rel="noopener noreferrer" target="_blank">وب‌سایت فروشگاه ↗</a>{% endif %}
   </div>
 </section>
 {% if store.is_demo %}<p class="demo-notice">نام فروشگاه و پیشنهادهای آن دادهٔ نمونهٔ سامانه هستند.</p>{% endif %}
-
-<section class="panel section-panel" aria-labelledby="store-observed-prices" id="source-offers">
-  <div class="section-heading"><div><h2 id="store-observed-prices">قیمت‌های ثبت‌شدهٔ فروشگاه</h2><p class="muted">قیمت هر صفحه با زمان مشاهده نمایش داده می‌شود؛ موجودی و قیمت نهایی را در فروشگاه بررسی کنید.</p></div></div>
-  {% if pending_count %}<p class="notice">{{ pending_count|fa }} صفحه در حال بررسی مشخصات است؛ قیمت ثبت‌شدهٔ آن‌ها برای مشاهده به تأیید تطبیق نیاز ندارد.</p>{% endif %}
-  {% if offer_page_obj.paginator.count %}{% include 'web/observed_offer_table.html' with offers=offer_page_obj %}{% else %}<div class="empty-state"><h3>قیمت ثبت‌شده‌ای وجود ندارد</h3><p>هنوز پیشنهاد دارای قیمت از نسخه‌های فعلی این فروشگاه دریافت نشده است.</p></div>{% endif %}
-  {% if offer_page_obj.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی قیمت‌های فروشگاه">{% if offer_page_obj.has_previous %}<a href="?{% querystring offer_page=offer_page_obj.previous_page_number %}#source-offers">→ قبلی</a>{% endif %}<span>صفحهٔ {{ offer_page_obj.number|fa }} از {{ offer_page_obj.paginator.num_pages|fa }}</span>{% if offer_page_obj.has_next %}<a href="?{% querystring offer_page=offer_page_obj.next_page_number %}#source-offers">بعدی ←</a>{% endif %}</nav>{% endif %}
+<section aria-labelledby="store-products-heading" id="source-offers">
+  <div class="section-heading"><h2 id="store-products-heading">محصولات فروشگاه</h2>{% if page_obj.paginator.count %}<span class="muted">نمایش {{ page_obj.start_index|fa }} تا {{ page_obj.end_index|fa }} از {{ page_obj.paginator.count|fa }} محصول</span>{% endif %}</div>
+  <div class="product-grid search-grid">
+  {% for offer in page_obj %}{% include 'web/source_offer_card.html' with offer=offer %}{% empty %}
+    <div class="empty-state"><h3>محصولی پیدا نشد</h3></div>
+  {% endfor %}
+  </div>
+  {% if page_obj.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی محصولات">{% if page_obj.has_previous %}<a href="?{% querystring page=page_obj.previous_page_number offer_page=None %}">→ قبلی</a>{% endif %}<span>صفحهٔ {{ page_obj.number|fa }} از {{ page_obj.paginator.num_pages|fa }}</span>{% if page_obj.has_next %}<a href="?{% querystring page=page_obj.next_page_number offer_page=None %}">بعدی ←</a>{% endif %}</nav>{% endif %}
 </section>
-
-{% if page_obj.paginator.count %}<section><div class="section-heading"><h2>محصولات مرتبط در کاتالوگ</h2><span class="muted">قیمت روی کارت از فروشندگان مرتبط با محصول است.</span></div><div class="product-grid">{% for item in page_obj %}{% include 'web/product_card.html' %}{% endfor %}</div>{% include 'web/pagination.html' %}</section>{% endif %}
 <section class="panel section-panel report-panel"><div><h2>گزارش دربارهٔ فروشگاه</h2><p class="muted">برای بررسی، موضوع و جزئیات را بنویسید.</p></div><details><summary class="button secondary">ثبت گزارش</summary><form class="stack-form report-form" method="post" action="{% url 'report' %}">{% csrf_token %}{{ report_form.as_p }}<button class="button" type="submit">ارسال گزارش</button></form></details></section>
 {% endblock %}

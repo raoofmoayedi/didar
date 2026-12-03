@@ -82,14 +82,15 @@ def test_unmatched_offer_price_is_visible_without_changing_review_or_match(
     assert page.select_one(".item-detail-side details.spec-disclosure")
     store = client.get(reverse("store", args=[pending_offer.seller.slug]))
     assert store.status_code == 200
-    assert store.context["page_obj"].paginator.count == 0
-    assert store.context["offer_page_obj"].paginator.count == 1
+    assert store.context["page_obj"].paginator.count == 1
+    assert list(store.context["page_obj"]) == [pending_offer]
     assert "۲۰,۰۰۰,۰۰۰" in store.content.decode()
     listing = BeautifulSoup(store.content, "html.parser")
-    title = listing.select_one("a.source-quote-title")
+    title = listing.select_one("article.product-card h3 a")
     assert title.get_text(strip=True) == pending_offer.variant.title
     assert title["href"] == reverse("offer", args=[pending_offer.pk])
-    assert listing.select_one(".source-quote-item .store-name").name == "span"
+    assert len(listing.select(".product-grid")) == 1
+    assert not listing.select(".observed-offer-table")
     pending_offer.refresh_from_db()
     pending_offer.variant.refresh_from_db()
     assert pending_offer.last_seen_at == before_seen
@@ -377,7 +378,7 @@ def test_raw_offer_visibility_retains_source_seller_and_observation_guards(
     assert not InteractionEvent.objects.exists()
 
 
-def test_store_raw_offer_list_has_independent_pagination(client, pending_offer):
+def test_store_uses_single_catalog_pagination(client, pending_offer):
     for index in range(24):
         page = ProductPage.objects.create(
             source=pending_offer.variant.page.source,
@@ -397,14 +398,22 @@ def test_store_raw_offer_list_has_independent_pagination(client, pending_offer):
             status="review",
         )
         Offer.objects.create(variant=variant, seller=pending_offer.seller, price_toman=1000 + index)
-    first = client.get(reverse("store", args=[pending_offer.seller.slug]))
-    second = client.get(reverse("store", args=[pending_offer.seller.slug]), {"offer_page": 2})
-    first_page, second_page = first.context["offer_page_obj"], second.context["offer_page_obj"]
-    assert first_page.paginator.count == second_page.paginator.count == 25
-    assert len(first_page) == 24 and len(second_page) == 1
-    assert set(row.pk for row in first_page).isdisjoint(row.pk for row in second_page)
-    assert second.context["page_obj"].number == 1
-    assert "offer_page=2" in first.content.decode()
+    path = reverse("store", args=[pending_offer.seller.slug])
+    all_ids = []
+    for number, expected_count in ((1, 12), (2, 12), (3, 1)):
+        response = client.get(path, {"page": number})
+        page = response.context["page_obj"]
+        assert page.paginator.count == 25 and len(page) == expected_count
+        html = BeautifulSoup(response.content, "html.parser")
+        assert len(html.select(".product-grid")) == 1
+        assert len(html.select("nav.pagination")) == 1
+        assert len(html.select("article.product-card")) == expected_count
+        assert all("offer_page=" not in a["href"] for a in html.select("nav.pagination a"))
+        all_ids.extend(row.pk for row in page)
+    assert len(all_ids) == len(set(all_ids)) == 25
+    legacy = client.get(path, {"offer_page": 2})
+    assert legacy.context["page_obj"].number == 3
+    assert len(legacy.context["page_obj"]) == 1
 
 
 def test_offer_specs_escape_source_text_and_hide_internal_extraction_fields(client, pending_offer):
@@ -464,4 +473,4 @@ def test_store_without_prices_has_an_explicit_empty_state(client, pending_offer)
     pending_offer.save(update_fields=["price_toman"])
     response = client.get(reverse("store", args=[pending_offer.seller.slug]))
     assert response.status_code == 200
-    assert "قیمت ثبت‌شده‌ای وجود ندارد" in response.content.decode()
+    assert BeautifulSoup(response.content, "html.parser").select_one(".empty-state h3")

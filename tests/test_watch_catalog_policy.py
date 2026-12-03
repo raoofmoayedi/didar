@@ -213,7 +213,7 @@ def test_hidden_network_and_console_minimum_cover_public_routes(client, watch_ma
     assert client.get(reverse("offer", args=[linked.pk])).status_code == 404
     assert client.get(reverse("api_product", args=[product.pk])).status_code == 404
     assert {o.pk for o in public_observed_offers()} == {equal.pk}
-    assert client.get(reverse("store", args=[store.slug])).context["pending_count"] == 1
+    assert list(client.get(reverse("store", args=[store.slug])).context["page_obj"]) == [equal]
     assert Offer.objects.filter(pk__in=[low.pk, router_offer.pk]).count() == 2
 
 

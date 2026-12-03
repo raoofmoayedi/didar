@@ -1206,40 +1206,24 @@ def store_detail(request, slug):
     from catalog.services.observed_pricing import public_observed_offers
 
     store = get_object_or_404(Store.objects.filter(live_data()), slug=slug, is_active=True)
-    products = (
-        BaseProduct.objects.filter(
-            public_catalog_products(),
-            variants__category__in=Category.objects.filter(catalog_categories()),
-            is_active=True,
-            variants__is_current=True,
-            variants__offers__seller=store,
-        )
-        .select_related("category")
-        .distinct()
-        .order_by("title")
-    )
-    page = Paginator(products, 12).get_page(request.GET.get("page"))
-    decorate(page.object_list)
-    pending_count = (
-        public_observed_offers(unlinked_only=True, include_unpriced=True)
-        .filter(
-            variant__page__source__store=store,
-            variant__status__in=["review", "unmatched"],
-        )
-        .values("variant__page_id")
-        .order_by()
-        .distinct()
-        .count()
-    )
+    # All public offers already include linked and unlinked variants. Listing
+    # a second set of BaseProducts repeats the same items and may show another
+    # merchant's cheaper price on this store's page.
+    now = timezone.now()
     observed_offers = (
-        public_observed_offers()
+        public_observed_offers(now=now)
         .filter(Q(seller=store) | Q(variant__page__source__store=store))
         .order_by("-last_seen_at", "pk")
     )
-    offer_page = Paginator(observed_offers, 24).get_page(request.GET.get("offer_page"))
-    qualify_offer_images(offer_page.object_list)
-    stale_before = timezone.now() - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
-    for offer in offer_page:
+    paginator = Paginator(observed_offers, PAGE_SIZE)
+    number = request.GET.get("page")
+    if number is None and request.GET.get("offer_page") is not None:
+        legacy = Paginator(range(paginator.count), 24).get_page(request.GET["offer_page"])
+        number = max(0, legacy.start_index() - 1) // PAGE_SIZE + 1
+    page = paginator.get_page(number)
+    qualify_offer_images(page.object_list)
+    stale_before = now - timedelta(hours=settings.PRICE_MAX_AGE_HOURS)
+    for offer in page:
         offer.is_stale = offer.last_seen_at < stale_before
         offer.match_confirmed = bool(offer.variant.product_id)
     return render(
@@ -1248,9 +1232,7 @@ def store_detail(request, slug):
         {
             "store": store,
             "page_obj": page,
-            "offer_page_obj": offer_page,
             "report_form": ReportForm(initial={"store": store.pk}),
-            "pending_count": pending_count,
         },
     )
 

@@ -135,7 +135,7 @@ def test_product_displays_unspecified_condition_as_new_without_status_label(clie
     assert "وضعیت کالا: نامشخص" not in filtered.content.decode()
 
 
-def test_discovered_store_with_incomplete_products_is_visible_and_explained(client, market):
+def test_discovered_store_with_incomplete_products_is_visible(client, market):
     variant = market["variant"]
     variant.product = None
     variant.status = "review"
@@ -143,9 +143,9 @@ def test_discovered_store_with_incomplete_products_is_visible_and_explained(clie
     response = client.get(reverse("category", args=["phone"]))
     assert market["store"] in response.context["category_stores"]
     response = client.get(reverse("store", args=[market["store"].slug]))
-    assert response.context["pending_count"] == 1
-    assert "در حال بررسی مشخصات" in response.content.decode()
-    assert market["variant"].page.title in response.content.decode()
+    assert list(response.context["page_obj"]) == [market["offer"]]
+    assert market["variant"].title in response.content.decode()
+    assert len(BeautifulSoup(response.content, "html.parser").select("article.product-card")) == 1
 
 
 @pytest.mark.parametrize("route", ["home", "search", "product"])
@@ -1132,3 +1132,27 @@ def test_home_preserves_configured_order_across_all_categories(client, market, s
     response = client.get(reverse("home"))
     assert [category.slug for category in response.context["categories"]] == expected
     assert [product.category.slug for product in response.context["products"]] == expected
+
+def test_store_linked_offer_is_not_duplicated_by_canonical_product(client, market):
+    other = Store.objects.create(name="Other", slug="other-listing")
+    other_source = Source.objects.create(
+        store=other, key="other-listing", base_url="https://other.example"
+    )
+    other_page = ProductPage.objects.create(
+        source=other_source, external_id="other", url="https://other.example/phone"
+    )
+    variant = market["variant"]
+    other_variant = SourceVariant.objects.create(
+        page=other_page, external_id="other", category=variant.category,
+        title=variant.title, brand=variant.brand, model=variant.model,
+        attributes=variant.attributes, identity_hash="other-linked",
+        product=market["product"],
+    )
+    Offer.objects.create(variant=other_variant, seller=other, price_toman=1)
+    response = client.get(reverse("store", args=[market["store"].slug]))
+    assert response.status_code == 200
+    assert list(response.context["page_obj"]) == [market["offer"]]
+    soup = BeautifulSoup(response.content, "html.parser")
+    cards = soup.select("article.product-card")
+    assert len(cards) == 1
+    assert cards[0].select_one("h3 a")["href"] == reverse("offer", args=[market["offer"].pk])
