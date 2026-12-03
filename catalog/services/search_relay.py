@@ -14,6 +14,8 @@ from django.utils import timezone
 
 CHANNEL = "didar:search-relay:jobs"
 REPLY = "didar:search-relay:result:"
+HEARTBEAT = "didar:search-relay:heartbeat"
+HEARTBEAT_TTL = 12
 NAMES = {"search_controls", "search_intent", "search_spelling", "search_compare"}
 MAX_BYTES = 64_000
 
@@ -61,7 +63,7 @@ def relay_request(*, payload, system, schema, name, model, max_tokens, timeout, 
         return None
     try:
         with connection() as client, client.pubsub() as replies:
-            if not client.pubsub_numsub(CHANNEL)[0][1]:
+            if not client.pubsub_numsub(CHANNEL)[0][1] or not client.exists(HEARTBEAT):
                 return None
             replies.subscribe(REPLY + job_id)
             ack = replies.get_message(timeout=0.5)

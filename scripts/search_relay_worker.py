@@ -37,7 +37,7 @@ def main():
     django.setup()
 
     from catalog.services.search_relay import MAX_BYTES, NAMES
-    from matching.llm import _configuration, request_structured_json
+    from matching.llm import AdjudicationUnavailable, _configuration, request_structured_json
 
     key, model, url, provider, fmt, _ = _configuration(free_only=True, search=True)
     if provider != "openrouter" or model != settings.SEARCH_LLM_MODEL:
@@ -66,6 +66,19 @@ def main():
     write_lock = threading.Lock()
     slots = threading.BoundedSemaphore(2)
 
+    def send(proc, reply):
+        with write_lock:
+            proc.stdin.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+
+    def heartbeat(proc, stopped):
+        while not stopped.is_set():
+            try:
+                send(proc, {"heartbeat": True})
+            except (OSError, ValueError):
+                break
+            stopped.wait(3)
+
     def process(job, proc):
         job_id = job.get("id", "")
         reply = {"id": job_id, "result": None}
@@ -83,9 +96,11 @@ def main():
                 or not isinstance(job["payload"].get("query"), str)
                 or len(job["payload"]["query"]) > 200
             ):
+                print("Search relay rejected job metadata", flush=True)
                 return
             timeout = min(float(job["timeout"]), float(job["expires_at"]) - time.time(), 5)
             if timeout < 0.5:
+                print("Search relay job expired before inference", flush=True)
                 return
             result, _ = request_structured_json(
                 (key, model, url, provider, fmt, timeout),
@@ -101,14 +116,14 @@ def main():
             )
             reply["result"] = result
             print("Search request completed", flush=True)
+        except AdjudicationUnavailable as error:
+            print("Search inference unavailable:", str(error), flush=True)
         except Exception:
             # No query, provider response, or credential is written to logs.
             print("Search inference unavailable", flush=True)
         finally:
             try:
-                with write_lock:
-                    proc.stdin.write(json.dumps(reply, ensure_ascii=False) + "\n")
-                    proc.stdin.flush()
+                send(proc, reply)
             except (OSError, ValueError):
                 pass
             slots.release()
@@ -119,20 +134,35 @@ def main():
                 with subprocess.Popen(
                     cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"
                 ) as proc:
-                    for line in proc.stdout:
-                        if len(line.encode()) > MAX_BYTES:
-                            continue
-                        try:
-                            job = json.loads(line)
-                        except ValueError:
-                            continue
-                        if not isinstance(job, dict):
-                            continue
-                        if job.get("ready") is True:
-                            print("Private search worker connected", flush=True)
-                            continue
-                        if slots.acquire(blocking=False):
-                            pool.submit(process, job, proc)
+                    stopped = threading.Event()
+                    pulse = None
+                    try:
+                        for line in proc.stdout:
+                            if len(line.encode()) > MAX_BYTES:
+                                continue
+                            try:
+                                job = json.loads(line)
+                            except ValueError:
+                                continue
+                            if not isinstance(job, dict):
+                                continue
+                            if job.get("ready") is True:
+                                print("Private search worker connected", flush=True)
+                                if pulse is None:
+                                    pulse = threading.Thread(
+                                        target=heartbeat, args=(proc, stopped), daemon=True
+                                    )
+                                    pulse.start()
+                                continue
+                            if slots.acquire(blocking=False):
+                                pool.submit(process, job, proc)
+                            else:
+                                print("Search relay busy", flush=True)
+                                send(proc, {"id": job.get("id", ""), "result": None})
+                    finally:
+                        stopped.set()
+                        if pulse:
+                            pulse.join(timeout=1)
             except OSError:
                 print("Search worker connection unavailable", flush=True)
             time.sleep(3)

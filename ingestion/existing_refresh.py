@@ -17,6 +17,22 @@ def refresh_wire_limit(config):
     return max(1024, min(maximum, 1024 * 1024))
 
 
+def failed_refresh_delay(source, run_id):
+    """Reduce repeated unsuccessful downloads; never penalize a partial success."""
+    interval = max(source.interval_minutes, 1)
+    failures = 1
+    for status in (
+        CrawlRun.objects.filter(source=source, coverage__scope="existing_pages_refresh", pk__lt=run_id)
+        .exclude(status="running")
+        .order_by("-pk")
+        .values_list("status", flat=True)[:4]
+    ):
+        if status != "failed":
+            break
+        failures += 1
+    return max(interval, min(1440, interval * 2 ** failures))
+
+
 def existing_refresh_scope(source):
     previous = (
         CrawlRun.objects.filter(source=source, coverage__scope="existing_pages_refresh")

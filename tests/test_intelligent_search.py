@@ -17,6 +17,42 @@ from matching.llm import AdjudicationUnavailable
 pytestmark = pytest.mark.django_db
 
 
+@pytest.mark.parametrize("model_scale", [None, 1, 1000000])
+def test_short_colloquial_toman_uses_observed_category_price_band(
+    settings, monkeypatch, model_scale
+):
+    category = Category.objects.create(slug="phone", name="موبایل")
+    store = Store.objects.create(name="Shop", slug="short-budget")
+    source = Source.objects.create(store=store, key="short-budget", base_url="https://shop.example")
+    offers = []
+    for i, price in enumerate((90_000_000, 110_000_000)):
+        page = ProductPage.objects.create(
+            source=source, external_id=str(i), url=f"https://shop.example/{i}"
+        )
+        variant = SourceVariant.objects.create(
+            page=page, category=category, title=f"گوشی نمونه {i}",
+            model=f"sample {i}", identity_hash=str(i),
+        )
+        offers.append(Offer.objects.create(
+            variant=variant, seller=store, price_toman=price,
+            availability="in_stock", price_kind="cash",
+        ))
+    settings.SEARCH_LLM_ENABLED = model_scale is not None
+    controls = {
+        "filters": {"category": "phone"},
+        "budget": {
+            "phrase": "زیر 100 تومن", "lower": None,
+            "upper": {"number": "100", "scale": model_scale, "currency": "toman",
+                      "inclusive": False},
+        },
+    } if model_scale is not None else {}
+    monkeypatch.setattr(search_service, "interpret_search_controls", lambda *a, **k: controls)
+    result = search_products("گوشی زیر 100 تومن")
+    assert result.search_filters["max_price"] == 99_999_999
+    assert [offer.pk for offer in result.source_offers] == [offers[0].pk]
+    assert search_service._colloquial_scale("phone", "100", " تومان") == 1
+
+
 def test_budget_requires_the_same_current_offer_and_uses_integer_toman(client):
     category = Category.objects.create(slug="phone", name="موبایل")
     store = Store.objects.create(name="فروشگاه", slug="shop")

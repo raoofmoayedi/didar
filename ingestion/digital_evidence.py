@@ -137,7 +137,7 @@ _CATEGORY_TYPED = {
 def _console_editions(text):
     """Read explicit edition/drive claims, not a guessed edition from a model."""
     digital = r"فاقد درایو نوری|بدون درایو نوری|بدون دیسک درایو|without (?:an? )?(?:optical|disc) drive|no (?:optical|disc) drive|disc[ -]?less|digital(?: edition)?|دیجیتال"
-    disc = r"دارای درایو نوری|دارای دیسک درایو|with (?:an? )?(?:optical|disc) drive|disc edition|دیسک\s*خور|بلوری|blu[ -]?ray"
+    disc = r"دارای درایو نوری|دارای دیسک درایو|درایو\s*دار|with (?:an? )?(?:optical|disc) drive|disc edition|دیسک\s*خور|بلوری|blu[ -]?ray"
     values = []
     if re.search(rf"(?<!\w)(?:{digital})(?!\w)", text):
         values.append("digital")
@@ -675,6 +675,19 @@ def digital_text_claims(category, text, source):
         claims.extend(
             _claim("edition", edition, text, source) for edition in _console_editions(raw)
         )
+        # A selected console title with a single stated capacity is useful
+        # evidence. Never infer storage from a RAM/VRAM/USB capacity or a range.
+        capacities = list(re.finditer(rf"(?<![\d.])({_CAPACITY})", raw))
+        if len(capacities) == 1 and not re.search(
+            r"(?<!\w)(?:ram|vram|رم|usb|flash|فلش)(?!\w)", raw
+        ):
+            try:
+                amount = normalize_attributes(
+                    "console", {"storage_gb": capacities[0][1]}
+                )["storage_gb"]
+                claims.append(_claim("storage_gb", amount, text, source))
+            except (KeyError, TypeError, ValueError):
+                pass
     # Model/title values describe one generation. Unlike a support-table list,
     # multiple generations in a title can denote different selected options.
     if category in {"phone", "tablet"}:

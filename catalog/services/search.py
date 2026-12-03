@@ -7,7 +7,7 @@ from types import MappingProxyType
 
 import numpy as np
 from django.conf import settings
-from django.db.models import Avg, Count
+from django.db.models import Avg, Count, Max, Min
 from django.utils import timezone
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -32,7 +32,11 @@ from catalog.services.numeric_ranges import (
     RANGE_FIELDS,
     has_capacity_comparison,
 )
-from catalog.services.observed_pricing import catalog_summaries_from_quotes, observed_price_quotes
+from catalog.services.observed_pricing import (
+    catalog_summaries_from_quotes,
+    observed_price_quotes,
+    public_observed_offers,
+)
 from catalog.services.price_display import attach_price_display
 from catalog.services.pricing import current_exact_members
 from catalog.services.query_intent import (
@@ -245,7 +249,26 @@ def _price_boundary(amount, *, lower, inclusive):
     return int(amount.to_integral_value(rounding=ROUND_CEILING)) - 1
 
 
-def _price_intent(text, intent=None):
+def _colloquial_scale(category, number, suffix):
+    """Interpret short colloquial toman amounts only when catalog prices disambiguate them."""
+    amount = _price_number_value(number)
+    if (
+        not category or category == "clothing" or amount is None
+        or not 0 < amount < 1000
+        or not re.match(r"^\s*تومن(?!\w)", suffix)
+    ):
+        return 1
+    prices = public_observed_offers().filter(variant__category__slug=category).aggregate(
+        low=Min("price_toman"), high=Max("price_toman")
+    )
+    low, high = prices["low"], prices["high"]
+    if low is None or high is None or amount >= low:
+        return 1
+    plausible = [scale for scale in (1000, 1000000) if low <= amount * scale <= high]
+    return plausible[0] if len(plausible) == 1 else 1
+
+
+def _price_intent(text, intent=None, *, category=""):
     """The LLM chooses bounds; the backend verifies literal amounts and monetary units."""
     if not settings.SEARCH_LLM_ENABLED or not any(
         _monetary_unit(match["unit"], _MONEY_UNITS) for match in _MONEY_AMOUNT.finditer(text)
@@ -286,9 +309,13 @@ def _price_intent(text, intent=None):
     ):
         return None
     units = {}
+    colloquial = {}
     for index, match in enumerate(numbers):
         end = numbers[index + 1].start() if index + 1 < len(numbers) else len(phrase)
-        units[match[0]] = _price_units(phrase[match.end() : end])
+        suffix = phrase[match.end() : end]
+        units[match[0]] = _price_units(suffix)
+        if units[match[0]] == (1, "تومان"):
+            colloquial[match[0]] = _colloquial_scale(category, match[0], suffix)
     scales = {scale for scale, _ in units.values() if scale is not None}
     currencies = {currency for _, currency in units.values() if currency}
     if not scales:
@@ -307,11 +334,16 @@ def _price_intent(text, intent=None):
                 currency = "تومان"
             elif len(currencies) == 1:
                 currency = next(iter(currencies))
+        contextual_scale = colloquial.get(bound["number"], 1)
         if (
-            scale != bound["scale"]
+            (scale != bound["scale"] and not (
+                contextual_scale > 1 and contextual_scale == bound["scale"]
+            ))
             or {"تومان": "toman", "ریال": "rial"}.get(currency) != bound["currency"]
         ):
             return None
+        if contextual_scale > 1:
+            scale = contextual_scale
         amount = _price_number_value(bound["number"])
         if amount is None:
             return None
@@ -322,6 +354,7 @@ def _price_intent(text, intent=None):
             return None
         prices[name] = _price_boundary(amount, lower=name == "lower", inclusive=bound["inclusive"])
     if literal_amount is not None and literal_limit[0].strip() == phrase:
+        literal_amount *= colloquial.get(literal_limit["number"], 1)
         expected = _price_boundary(
             literal_amount, lower=False, inclusive=literal_limit["op"] in {"تا", "حداکثر"}
         )
@@ -450,8 +483,13 @@ def search_products(
     )
     if corrected != normalized_query:
         normalized_query = normalize_display_query(corrected, category=category)
+    budget_category = category or (
+        (model_filters.get("category") or _parse_query(
+            normalized_query, include_budget=False
+        ).get("category", "")) if "category" not in overrides else ""
+    )
     price_intent = (
-        _price_intent(normalized_query, controls.get("budget", {}))
+        _price_intent(normalized_query, controls.get("budget", {}), category=budget_category)
         if mode == "hybrid"
         and (
             min_price in (None, "")
@@ -521,6 +559,8 @@ def search_products(
     if max_price in (None, "") and "max_price" in inferred and "max_price" not in overrides:
         budget = _simple_budget_match(normalized_query)
         value = _budget_value(budget)
+        if budget["unit"] == "تومن" and not budget["scale"]:
+            value *= _colloquial_scale(category, budget["number"], budget["unit"])
         if budget["op"] in {"تا", "حداکثر"}:
             max_price = int(value.to_integral_value(rounding=ROUND_FLOOR))
         else:

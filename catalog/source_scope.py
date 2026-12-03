@@ -17,6 +17,12 @@ SOURCE_SCOPE = "source_scope"
 SOURCE_SCOPE_VERSION = "source-option-v1"
 
 
+def source_bundle_fingerprint(title, model):
+    return hashlib.sha256(
+        (normalize_text(title) + "\0" + normalize_text(model)).encode()
+    ).hexdigest()
+
+
 def source_scope_key(category, brand, model, attributes, scope):
     attrs = normalize_attributes(category, {**attributes, "identity_contract": EXACT_CONTRACT})
     known = {field: attrs[field] for field in EXACT_FIELDS[category] if field in attrs}
@@ -54,6 +60,12 @@ def compatible_source_member(product, variant):
     ):
         return False
     try:
+        bundle = scope.get("bundle_fingerprint")
+        if bundle and any(
+            source_bundle_fingerprint(entity.title, entity.model) != bundle
+            for entity in (variant, product)
+        ):
+            return False
         return all(
             source_scope_key(
                 entity.category.slug, entity.brand, entity.model, entity.attributes, scope

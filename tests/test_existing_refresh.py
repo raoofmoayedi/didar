@@ -1,6 +1,9 @@
+from datetime import timedelta
+
 import pytest
 
-from catalog.models import Category, ProductPage, Source, Store
+from catalog.models import Category, CrawlRun, ProductPage, Source, Store
+from ingestion.existing_refresh import failed_refresh_delay
 from ingestion.services import crawl_source, ingest_record
 from ingestion.tasks import discover_phone_merchants
 
@@ -105,3 +108,51 @@ def test_existing_refresh_pauses_before_reserving_unaffordable_page(
     )
     assert crawl_due_sources()["scheduled"] == []
     assert crawl_source_task(source.pk)["status"] == "traffic_paused"
+@pytest.mark.django_db
+def test_existing_refresh_failure_backoff_resets_after_success():
+    store = Store.objects.create(name="Backoff shop", slug="backoff")
+    source = Source.objects.create(store=store, key="backoff", interval_minutes=15)
+    scope = {"scope": "existing_pages_refresh"}
+    first = CrawlRun.objects.create(source=source, status="failed", coverage=scope)
+    second = CrawlRun.objects.create(source=source, status="failed", coverage=scope)
+    assert failed_refresh_delay(source, first.pk) == 30
+    assert failed_refresh_delay(source, second.pk) == 60
+    CrawlRun.objects.create(source=source, status="success", coverage=scope)
+    third = CrawlRun.objects.create(source=source, status="failed", coverage=scope)
+    assert failed_refresh_delay(source, third.pk) == 30
+
+
+@pytest.mark.django_db
+def test_failed_existing_refresh_records_backoff_without_new_downloads(settings, monkeypatch):
+    settings.CRAWL_EXISTING_ONLY = True
+    Category.objects.create(slug="phone", name="Phone")
+    store = Store.objects.create(name="Failure shop", slug="failure-shop")
+    source = Source.objects.create(
+        store=store, key="failure-shop", adapter="jsonld",
+        base_url="https://example.com", interval_minutes=15,
+    )
+    ingest_record(source, {
+        "external_id": "1", "url": "https://example.com/1", "title": "Phone 1",
+        "category": "phone", "brand": "samsung", "model": "1",
+        "variants": [{"external_id": "sku", "price": 100, "currency": "IRT"}],
+    })
+
+    class FailedCrawler:
+        coverage = {"complete_within_configured_scope": False}
+        errors = [{"error": "Source hostname cannot be resolved"}]
+
+        def __init__(self, scoped):
+            assert len(scoped.config["urls"]) == 1
+
+        def records(self):
+            return iter(())
+
+    monkeypatch.setattr("ingestion.services.CrawlerRegistry.get", lambda _: FailedCrawler)
+    result = crawl_source(source)
+    source.refresh_from_db()
+    run = CrawlRun.objects.get(pk=result["run_id"])
+    assert result["status"] == "failed"
+    assert run.coverage["failure_backoff_minutes"] == 30
+    assert source.next_crawl_at == run.finished_at + timedelta(minutes=30)
+
+

@@ -8,7 +8,14 @@ import time
 
 from django.core.management.base import BaseCommand, CommandError
 
-from catalog.services.search_relay import CHANNEL, MAX_BYTES, REPLY, connection
+from catalog.services.search_relay import (
+    CHANNEL,
+    HEARTBEAT,
+    HEARTBEAT_TTL,
+    MAX_BYTES,
+    REPLY,
+    connection,
+)
 
 
 class Command(BaseCommand):
@@ -16,8 +23,10 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         stopped = threading.Event()
+        last_heartbeat = time.monotonic()
 
         def read_replies():
+            nonlocal last_heartbeat
             try:
                 with connection() as client:
                     for line in sys.stdin:
@@ -25,6 +34,10 @@ class Command(BaseCommand):
                             continue
                         try:
                             reply = json.loads(line)
+                            if reply == {"heartbeat": True}:
+                                last_heartbeat = time.monotonic()
+                                client.set(HEARTBEAT, "1", ex=HEARTBEAT_TTL)
+                                continue
                             job_id = reply["id"]
                             if not isinstance(job_id, str) or not re.fullmatch(
                                 r"[0-9a-f]{32}", job_id
@@ -48,6 +61,8 @@ class Command(BaseCommand):
                 print('{"ready":true}', flush=True)
                 refresh = time.monotonic() + 5
                 while not stopped.is_set():
+                    if time.monotonic() - last_heartbeat >= HEARTBEAT_TTL:
+                        break
                     message = jobs.get_message(timeout=0.5)
                     if time.monotonic() >= refresh:
                         lock.reacquire()

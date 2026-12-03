@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from catalog.colors import normalize_color
 from catalog.condition import public_condition
 from catalog.profiles import UNKNOWN, normalize_brand, normalize_text
-from catalog.source_scope import SOURCE_SCOPE_VERSION, source_scope_key
+from catalog.source_scope import SOURCE_SCOPE_VERSION, source_bundle_fingerprint, source_scope_key
 from ingestion.identity_evidence import PUBLIC_IDENTITY_SCOPE
 from ingestion.retailer_claims import explicit_package
 
@@ -130,8 +130,40 @@ def source_scope_for_record(page, variant, offer, record, item):
             ):
                 return None
     _, package = explicit_package({}, variant["title"], model)
-    if package.get("status") in {"ambiguous", "conflict"}:
+    bundle_fingerprint = ""
+    if package.get("status") == "conflict":
         return None
+    if package.get("status") == "ambiguous":
+        # The package composition is not sufficient for a global identity.
+        # However, a fixed console bundle on one marketplace product page
+        # can be compared across its explicitly selected seller-only options.
+        # Keep the literal bundle title in the local identity fingerprint:
+        # changing accessories or the page must produce a different key.
+        title = normalize_text(variant["title"])
+        if (
+            category != "console"
+            or len(variant["title"]) > 255
+            or retailer.get("shared_color_entity") is not True
+            or not package.get("observations")
+            or any(row.get("source") != "title/model" for row in package["observations"])
+            or re.search(
+                r"(?<!\w)(?:یا|اختیاری|بنا به موجودی|بسته به|قابل انتخاب|"
+                r"or|optional|depending on|choose|varies)(?!\w)",
+                title + " " + model,
+            )
+            or any(
+                not isinstance(row.get("_selected_entity"), dict)
+                or row["_selected_entity"].get("scope") != "product_color_options"
+                or row["_selected_entity"].get("unresolved_options")
+                or normalize_brand(row["_selected_entity"].get("brand")) != brand
+                or normalize_text(row["_selected_entity"].get("model")) != model
+                or normalize_text(row.get("title", record.get("title"))) != title
+                or _color_option(row) != option
+                for row in items
+            )
+        ):
+            return None
+        bundle_fingerprint = source_bundle_fingerprint(title, model)
     # Registry/activation can be different seller terms on an Apple phone.
     # Never fill those missing distinctions merely because sellers share a page.
     registration = ""
@@ -152,6 +184,8 @@ def source_scope_for_record(page, variant, offer, record, item):
         "condition": public_condition(offer.get("condition")),
         "registration": registration,
     }
+    if bundle_fingerprint:
+        scope["bundle_fingerprint"] = bundle_fingerprint
     try:
         key = source_scope_key(category, brand, model, variant["attributes"], scope)
     except (TypeError, ValueError):

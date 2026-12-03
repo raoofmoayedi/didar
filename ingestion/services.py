@@ -36,7 +36,7 @@ from catalog.source_scope import SOURCE_SCOPE, is_source_scoped
 from .crawl_window import CrawlWindowClosed, crawl_window_open
 from .crawlers import CrawlerRegistry
 from .deterministic_claims import materialize_selected_claims
-from .existing_refresh import existing_refresh_scope
+from .existing_refresh import existing_refresh_scope, failed_refresh_delay
 from .http import CrawlError, validate_source_url
 from .identity_evidence import (
     PUBLIC_IDENTITY_SCOPE,
@@ -895,6 +895,10 @@ def crawl_source(source, *, dry_run=False):
     summary["new_variant_ids"] = list(dict.fromkeys(summary["new_variant_ids"]))
     if run:
         finished = timezone.now()
+        delay_minutes = max(source.interval_minutes, 1)
+        if refresh_coverage is not None and summary["status"] == "failed":
+            delay_minutes = failed_refresh_delay(source, run.pk)
+            coverage["failure_backoff_minutes"] = delay_minutes
         fields = {
             field: summary[field]
             for field in ("status", "discovered", "processed", "failed", "errors", "coverage")
@@ -906,7 +910,7 @@ def crawl_source(source, *, dry_run=False):
             "last_crawled_at": finished,
             "next_crawl_at": finished
             if paused
-            else finished + timedelta(minutes=max(source.interval_minutes, 1)),
+            else finished + timedelta(minutes=delay_minutes),
         }
         lease_token = getattr(source, "_crawl_lease_token", None)
         if lease_token:

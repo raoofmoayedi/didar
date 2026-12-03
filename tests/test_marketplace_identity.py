@@ -178,6 +178,49 @@ def test_conflicting_color_or_unverified_option_is_not_grouped(marketplace):
     a.refresh_from_db()
     b.refresh_from_db()
     assert a.product_id is None and b.product_id is None
+
+
+def fixed_console_bundle(code, *, conditional=False):
+    record = marketplace_record(code)
+    record["brand"] = "sony"
+    record["model"] = "playstation 5 slim with extra controller"
+    record["title"] = "پلی استیشن 5 اسلیم به همراه دسته اضافی"
+    if conditional:
+        record["title"] += " یا پایه شارژر"
+    record["_retailer_evidence"]["shared_color_entity"] = True
+    proof = record["_retailer_evidence"]["field_evidence"]["model"]
+    proof["value"] = record["model"]
+    proof["observations"] = [{"source": "model", "raw": record["model"]}]
+    for row in record["variants"]:
+        row["_selected_entity"] = {
+            "source": "retailer.product",
+            "scope": "product_color_options",
+            "brand": "sony",
+            "model": record["model"],
+        }
+    return record
+
+
+def test_verified_fixed_console_bundle_groups_only_the_same_selected_page(marketplace):
+    a, b = ingest_record(marketplace, fixed_console_bundle("90001"))
+    match_variant(a)
+    a.refresh_from_db()
+    b.refresh_from_db()
+    assert a.product_id and a.product_id == b.product_id
+    assert a.product.attributes["source_scope"]["bundle_fingerprint"]
+    c, d = ingest_record(marketplace, fixed_console_bundle("90002"))
+    match_variant(c)
+    c.refresh_from_db()
+    d.refresh_from_db()
+    assert c.product_id == d.product_id and c.product_id != a.product_id
+
+
+def test_conditional_console_bundle_remains_unmatched(marketplace):
+    a, b = ingest_record(marketplace, fixed_console_bundle("90003", conditional=True))
+    match_variant(a)
+    a.refresh_from_db()
+    b.refresh_from_db()
+    assert a.product_id is None and b.product_id is None
     assert not BaseProduct.objects.exists()
 
 
@@ -217,6 +260,14 @@ def test_edition_extraction_and_tab_icon(client):
     }
     assert values == {"digital", "disc"}
     assert not digital_text_claims("console", "Nintendo Switch 2", "title")
+    assert any(
+        c["field"] == "storage_gb" and c["value"] == 512
+        for c in digital_text_claims("console", "Xbox Series S Robot White 512GB", "title")
+    )
+    assert not any(
+        c["field"] == "storage_gb"
+        for c in digital_text_claims("console", "PS5 825GB / 1TB", "title")
+    )
     assert b"favicon.svg" in client.get(reverse("home")).content
 
 

@@ -1,10 +1,10 @@
 import json
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from django.core.cache import cache
 
-from catalog.services import query_intent
+from catalog.services import query_intent, search_relay
 from matching.llm import AdjudicationUnavailable, _configuration, request_structured_json
 
 
@@ -33,6 +33,19 @@ def test_paid_model_is_search_only_and_requires_explicit_opt_in(paid_settings):
     paid_settings.SEARCH_LLM_ALLOW_PAID = False
     with pytest.raises(AdjudicationUnavailable, match="llm_free_model_required"):
         _configuration(free_only=True, search=True)
+
+
+def test_orphan_relay_subscription_does_not_delay_search(monkeypatch):
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.pubsub_numsub.return_value = [(search_relay.CHANNEL, 1)]
+    client.exists.return_value = 0
+    monkeypatch.setattr(search_relay, "connection", lambda: client)
+    assert search_relay.relay_request(
+        payload={"query": "phone"}, system="test", schema={}, name="search_controls",
+        model="test", max_tokens=10, timeout=5, paid=True,
+    ) is None
+    client.publish.assert_not_called()
 
 
 def test_paid_search_has_provider_price_caps_and_nonreasoning(paid_settings, monkeypatch):
