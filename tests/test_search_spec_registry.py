@@ -188,3 +188,35 @@ def test_component_codes_do_not_merge_different_suffixes():
     assert not matches_specs(
         "laptop", {"cpu": "Intel Core i7-13700HX"}, {"cpu": "i7 13700h"}, {}, registry
     )
+
+def test_llm_gpu_family_query_matches_multiple_recorded_skus(client, market):
+    laptop, _, item = market
+    first = item("first", laptop, {"gpu": "NVIDIA GeForce RTX 4050 Laptop GPU"})
+    second = item("second", laptop, {"gpu": "RTX 4090 Ti"})
+    third = item("third", laptop, {"gpu": "NVIDIA GeForce RTX"})
+    raw = item("raw", laptop, {"gpu": "RTX4060"}, linked=False)
+    item("gtx", laptop, {"gpu": "GTX 1650"})
+    item("unknown", laptop, {})
+    item("ambiguous", laptop, {"gpu": "RTX 4060 / GTX 1650"})
+    query = "\u0644\u067e \u062a\u0627\u067e \u0628\u0627 \u06af\u0631\u0627\u0641\u06cc\u06a9 RTX"
+    value = intent([
+        claim("category", "laptop", "\u0644\u067e \u062a\u0627\u067e"),
+        claim("gpu", "rtx", "\u06af\u0631\u0627\u0641\u06cc\u06a9 rtx"),
+    ])
+    with patch("catalog.services.query_intent._search_inference", side_effect=inference(value)):
+        result = search_products(query)
+        response = client.get(reverse("search"), {"q": query})
+    assert {p.pk for p in result} == {first.pk, second.pk, third.pk}
+    assert [o.pk for o in result.source_offers] == [raw.pk]
+    assert result.search_filters["gpu"] == "rtx"
+    assert response.status_code == 200
+    assert response.context["display_total_result_count"] == 4
+
+
+def test_gpu_family_matching_does_not_weaken_exact_model_or_other_specs():
+    registry = search_registry()
+    for gpu in ("RTX 4050", "NVIDIA GeForce RTX 4090 Ti", "RTX4060", "NVIDIA GeForce RTX"):
+        assert matches_specs("laptop", {"gpu": gpu}, {"gpu": "rtx"}, {}, registry)
+    for gpu in ("GTX 1650", "Intel Iris Xe", "unknown", "RTX 4060 / GTX 1650"):
+        assert not matches_specs("laptop", {"gpu": gpu}, {"gpu": "rtx"}, {}, registry)
+    assert not matches_specs("laptop", {"gpu": "RTX 4090 Ti"}, {"gpu": "rtx 4090"}, {}, registry)

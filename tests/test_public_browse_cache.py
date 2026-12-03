@@ -153,3 +153,22 @@ def test_home_is_prepared_before_the_first_browser_visit(client, settings, monke
         assert response.context is None and render.call_count == 2
     finally:
         _browse_cache.clear()
+
+@pytest.mark.django_db
+def test_first_home_response_contains_all_styles_without_extra_stylesheet_requests(client, settings):
+    from bs4 import BeautifulSoup
+    from django.templatetags.static import static
+
+    from web.templatetags.market import home_critical_css
+
+    settings.CATALOG_PUBLIC_CACHE_SECONDS = 0
+    html = BeautifulSoup(client.get("/").content, "html.parser")
+    style = html.select_one("#home-critical-css")
+    assert style is not None
+    assert not html.select('link[rel="stylesheet"]')
+    css = style.get_text()
+    assert css == home_critical_css()
+    assert static("fonts/Vazirmatn.woff2") in css
+    assert "../fonts/Vazirmatn.woff2" not in css
+    assert ".home-hero" in css and ".product-grid" in css
+    assert BeautifulSoup(client.get("/search/").content, "html.parser").select('link[rel="stylesheet"]')

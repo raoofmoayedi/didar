@@ -1009,7 +1009,7 @@ def test_home_uses_real_unmatched_category_cards_and_omits_global_stats(client, 
     assert response.status_code == 200
     html = response.content.decode()
     assert "محصول تأییدشده" not in html
-    assert "hero-footnote" not in html
+    assert not BeautifulSoup(html, "html.parser").select(".hero-footnote")
     assert "product_count" not in response.context
     assert "store_count" not in response.context
     assert any(entry.get("offer") == offer for entry in response.context["home_featured_items"])

@@ -1,7 +1,15 @@
 {% extends 'web/base.html' %}{% load market static %}
 {% block body_class %}home-page{% endblock %}
-{% block extra_head %}
+{% block stylesheets %}
+{% home_critical_css as critical_css %}
+{% if critical_css %}
+<style id="home-critical-css">{{ critical_css|safe }}</style>
+{% else %}
+{{ block.super }}
 <link rel="stylesheet" href="{% static 'css/home.css' %}">
+{% endif %}
+{% endblock %}
+{% block extra_head %}
 <script src="{% static 'js/home.js' %}" defer></script>
 {% endblock %}
 {% block content %}

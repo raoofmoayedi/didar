@@ -104,6 +104,8 @@ _CONTROLS_PROMPT = (
     "every suffix and number. IMPORTANT: cpu and gpu identify components, not the product model. "
     "For لپ تاپ با رم 8 و گرافیم RTX 4090, extract ram_gb=8 and gpu=rtx 4090 "
     "with literal phrases; model_phrase is empty. Never place component codes in model_phrase. "
+    "If the user names a GPU family without a model number, extract only that family "
+    "(e.g. gpu=rtx), do not invent a SKU or treat the family as the device model. "
     "product_terms is the literal product/type/model phrase. "
     "visual_description is the entire visible appearance phrase unchanged. purpose is the "
     "literal user use-case phrase; preference_ids must come from its category criteria. "

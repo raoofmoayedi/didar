@@ -9,8 +9,9 @@ from catalog.services.search_registry import BOOLEAN_FIELDS, NUMERIC_SPEC_FIELDS
 
 # Vendor wrappers around a component SKU are not another product model.
 # Preserve suffixes (Ti/Super/XT/HX etc.) and reject multiple distinct codes.
+_GPU_FAMILIES = "rtx|gtx|mx|rx|adreno|arc"
 _GPU_CODE = re.compile(
-    r"(?<!\w)(rtx|gtx|mx|rx|adreno|arc)\s*[- ]?([a-z]?\d{3,4})"
+    rf"(?<!\w)({_GPU_FAMILIES})\s*[- ]?([a-z]?\d{{3,4}})"
     r"(?:\s*[- ]?(ti|super|xtx|xt|m|s)(?!\w))?"
     r"(?:\s+(super)(?!\w))?(?!\w)"
 )
@@ -54,6 +55,21 @@ def normalized_spec(category, field, value):
     return component_key(field, actual)
 
 
+def _gpu_family_match(actual, expected):
+    # Family-only queries are intentionally broad. A SKU with a suffix is still
+    # exact, and an unknown or conflicting GPU record is not a family match.
+    if actual == expected:
+        return True
+    code = _GPU_CODE.fullmatch(actual)
+    if code is not None:
+        return code.group(1) == expected
+    family = re.fullmatch(
+        rf"(?:(?:nvidia|geforce|amd|radeon|intel|qualcomm)\s+)*({_GPU_FAMILIES})",
+        actual,
+    )
+    return family is not None and family.group(1) == expected
+
+
 def matches_specs(category, attributes, exact, ranges, registry):
     return compile_spec_filters(exact, ranges, registry)(category, attributes)
 
@@ -71,7 +87,12 @@ def compile_spec_filters(exact, ranges, registry):
             expected = normalized_spec(category, field, value) if field in allowed else None
             if expected is None:
                 break
-            checks.append((field, operator.eq, expected))
+            compare = (
+                _gpu_family_match
+                if field == "gpu" and re.fullmatch(_GPU_FAMILIES, expected)
+                else operator.eq
+            )
+            checks.append((field, compare, expected))
         else:
             for key, boundary in (ranges or {}).items():
                 field, op = RANGE_FIELDS[key]

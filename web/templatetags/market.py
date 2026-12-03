@@ -1,4 +1,8 @@
+from functools import lru_cache
+
 from django import template
+from django.conf import settings
+from django.templatetags.static import static
 
 from web.url_safety import display_image_url, source_product_url
 from web.url_safety import safe_http_url as validate_http_url
@@ -6,6 +10,31 @@ from web.url_safety import safe_http_url as validate_http_url
 register = template.Library()
 register.filter("source_product_url", source_product_url)
 register.filter("display_image_url", display_image_url)
+
+
+def _read_home_css(font_url):
+    # These are trusted repository assets, never database or user content.
+    try:
+        root = settings.BASE_DIR / "static" / "css"
+        css = "\n".join(
+            (root / name).read_text(encoding="utf-8")
+            for name in ("site.css", "redesign.css", "home.css")
+        )
+    except OSError:
+        return ""
+    if "</style" in css.lower():
+        return ""
+    return css.replace("../fonts/Vazirmatn.woff2", font_url)
+
+
+_cached_home_css = lru_cache(maxsize=2)(_read_home_css)
+
+
+@register.simple_tag
+def home_critical_css():
+    """Remove cold-home stylesheet round trips; keep ordinary page caching."""
+    read = _read_home_css if settings.DEBUG else _cached_home_css
+    return read(static("fonts/Vazirmatn.woff2"))
 
 
 @register.filter

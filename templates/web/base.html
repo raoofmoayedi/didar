@@ -6,9 +6,11 @@
   <meta name="theme-color" content="#f4f6f8">
   <title>{% block title %}دیدار · مقایسهٔ قیمت محصولات{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="{% static 'img/favicon.svg' %}">
+  {% block stylesheets %}
   <link rel="stylesheet" href="{% static 'css/site.css' %}">
   <link rel="preload" href="{% static 'fonts/Vazirmatn.woff2' %}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{% static 'css/redesign.css' %}?v=4">
+  {% endblock %}
   <script src="{% static 'js/main.js' %}" defer></script>
   {% block extra_head %}{% endblock %}
 </head>
