@@ -85,6 +85,43 @@ def _public_observed_candidates(now):
     )
 
 
+def public_observed_offer_subset(*, now=None, **filters):
+    """Hydrate a small seller-page/offer cohort and validate its linked identities.
+
+    Split the expensive cross-join authenticity predicate into the same scoped
+    database checks used for canonical quotes. A larger or unsupported scope
+    keeps the original queryset path; no result is invented or merged.
+    """
+    now = now or timezone.now()
+    candidates = list(
+        _public_observed_candidates(now)
+        .filter(price_toman__gt=0, **filters)
+        .select_related("seller", "variant__category", "variant__page__source__store",
+                        "variant__product__category")
+        .defer("variant__page__source__config", "variant__product__description")
+        .order_by("pk")[:501]
+    )
+    if len(candidates) > 500:
+        return list(public_observed_offers(now=now).filter(**filters).order_by("pk"))
+    product_ids = {
+        row.variant.product_id for row in candidates if row.variant.product_id is not None
+    }
+    if not product_ids:
+        return candidates
+    visible_ids = tuple(
+        BaseProduct.objects.filter(live_products(), pk__in=product_ids, is_active=True)
+        .order_by().values_list("pk", flat=True)
+    )
+    members = scoped_compatible_variants(visible_ids, visible_categories=True, fresh=True)
+    if members is None:
+        return list(public_observed_offers(now=now).filter(**filters).order_by("pk"))
+    allowed = set(members)
+    return [
+        row for row in candidates
+        if row.variant.product_id is None or (row.variant_id, row.variant.product_id) in allowed
+    ]
+
+
 def _store_scope(store):
     return Q(seller_id=store.pk) | Q(variant__page__source__store_id=store.pk)
 
@@ -181,10 +218,9 @@ def _scoped_linked_quotes(product_ids, now):
 
 
 def public_observed_offer(pk):
-    offers = public_observed_offers()
-    offer = offers.filter(pk=pk).first()
-    if offer is not None:
-        return offer
+    found = public_observed_offer_subset(pk=pk)
+    if found:
+        return found[0]
     previous = (
         Offer.objects.filter(
             catalog_categories("variant__category__"), pk=pk, variant__is_current=False
@@ -194,13 +230,14 @@ def public_observed_offer(pk):
     )
     if not previous:
         return None
-    current = offers.filter(
+    found = public_observed_offer_subset(
         seller_id=previous["seller_id"],
         variant__page_id=previous["variant__page_id"],
         variant__external_id=previous["variant__external_id"],
-    ).first()
-    if not current:
+    )
+    if not found:
         return None
+    current = found[0]
     target = previous["variant_id"]
     revision = current.variant
     while True:

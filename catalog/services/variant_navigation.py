@@ -21,7 +21,7 @@ from catalog.profiles import (
     normalize_text,
 )
 from catalog.services.clothing_groups import clothing_family_key
-from catalog.services.observed_pricing import public_observed_offers
+from catalog.services.observed_pricing import public_observed_offer_subset
 from catalog.services.pricing import price_summaries
 from catalog.services.visibility import live_data
 
@@ -177,14 +177,10 @@ def source_variant_options(offer):
     variant = offer.variant
     if variant.category.slug == "clothing":
         return []
-    candidates = list(
-        public_observed_offers()
-        .filter(
-            variant__page_id=variant.page_id,
-            seller_id=offer.seller_id,
-            merchant_name=offer.merchant_name,
-        )
-        .order_by("pk")
+    candidates = public_observed_offer_subset(
+        variant__page_id=variant.page_id,
+        seller_id=offer.seller_id,
+        merchant_name=offer.merchant_name,
     )
     siblings = [row for row in candidates if _same_model(variant, row.variant)]
     if len(siblings) < 2:

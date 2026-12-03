@@ -138,7 +138,11 @@ def test_legacy_mislink_never_leaks_into_price_history_sellers_or_offer_urls(
     store_page = client.get(reverse("store", args=[source.store.slug]))
     assert store_page.status_code == 200
     assert offer.pk not in {row.pk for row in store_page.context["page_obj"]}
-    from catalog.services.observed_pricing import public_observed_offers, store_observed_offer_ids
+    from catalog.services.observed_pricing import (
+        public_observed_offer_subset,
+        public_observed_offers,
+        store_observed_offer_ids,
+    )
     from catalog.services.visibility import public_visibility_scope
 
     with public_visibility_scope():
@@ -146,6 +150,10 @@ def test_legacy_mislink_never_leaks_into_price_history_sellers_or_offer_urls(
         assert store_observed_offer_ids(source.store) == list(
             reference.values_list("pk", flat=True)
         )
+        assert [row.pk for row in public_observed_offer_subset(seller=source.store)] == list(
+            reference.order_by("pk").values_list("pk", flat=True)
+        )
+        assert not public_observed_offer_subset(pk=offer.pk)
     assert client.get(reverse("offer", args=[offer.pk])).status_code == 404
     assert client.post(reverse("visit_offer", args=[offer.pk])).status_code == 404
     data = client.get(reverse("api_product", args=[original.pk])).json()
