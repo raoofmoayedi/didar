@@ -3,7 +3,7 @@ from unittest.mock import patch
 import pytest
 from django.urls import reverse
 
-from catalog.models import BaseProduct, Category
+from catalog.models import CatalogProduct, Category
 from catalog.services.search import search_products
 
 pytestmark = pytest.mark.django_db
@@ -33,7 +33,7 @@ def models():
             ("redmi note 13 pro plus", "xiaomi"),
         ]
     ):
-        rows[model] = BaseProduct.objects.create(
+        rows[model] = CatalogProduct.objects.create(
             title=model,
             model=model,
             brand=brand,
@@ -145,7 +145,7 @@ def test_sort_does_not_mix_models(models, sort):
 
 def test_model_search_works_outside_phone_category(db):
     category = Category.objects.create(slug="laptop", name="لپ‌تاپ")
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         title="Dell XPS 13",
         model="XPS 13",
         brand="dell",
@@ -160,7 +160,7 @@ def test_model_search_works_outside_phone_category(db):
 def test_pagination_counts_only_exact_models(models, client):
     original = models["iphone 13"]
     for index in range(13):
-        BaseProduct.objects.create(
+        CatalogProduct.objects.create(
             title=f"iPhone 13 capacity {index}",
             model="iphone 13",
             brand="apple",

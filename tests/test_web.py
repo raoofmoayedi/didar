@@ -9,17 +9,17 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     InteractionEvent,
     MatchDecision,
     Offer,
-    PriceObservation,
-    ProductPage,
+    PriceRecord,
     Report,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import identity_key
@@ -61,7 +61,7 @@ def test_unavailable_catalog_items_follow_priced_products(client, market):
     product = market["product"]
     product.title = "ZZZ available"
     product.save()
-    unavailable = BaseProduct.objects.create(
+    unavailable = CatalogProduct.objects.create(
         category=product.category,
         title="AAA unavailable",
         brand="nova",
@@ -180,7 +180,7 @@ def market():
     store = Store.objects.create(name="فروشگاه نمونه", slug="sample-store", is_demo=True)
     source = Source.objects.create(store=store, key="sample", adapter="import")
     attrs = {"storage_gb": 256, "ram_gb": 8, "network": "5g", "package": "standard"}
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="گوشی NOVA مدل P1",
         brand="NOVA",
@@ -189,10 +189,10 @@ def market():
         identity_key=identity_key("phone", "NOVA", "P1", attrs),
         is_demo=True,
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="page1", url="https://store.example/p1"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="variant1",
         category=category,
@@ -212,7 +212,7 @@ def market():
         registration="registered",
         warranty="۱۸ ماه",
     )
-    PriceObservation.objects.create(
+    PriceRecord.objects.create(
         offer=offer,
         price_toman=21_000_000,
         availability="in_stock",
@@ -220,7 +220,7 @@ def market():
         event_key="first",
         observed_at=timezone.now() - timedelta(days=1),
     )
-    PriceObservation.objects.create(
+    PriceRecord.objects.create(
         offer=offer,
         price_toman=20_000_000,
         availability="in_stock",
@@ -239,7 +239,7 @@ def market():
 
 def sibling(market, *, category=None, model="P2", price=25_000_000):
     attrs = dict(market["product"].attributes)
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category or market["category"],
         title=f"گوشی NOVA مدل {model}",
         brand="NOVA",
@@ -248,10 +248,10 @@ def sibling(market, *, category=None, model="P2", price=25_000_000):
         identity_key=f"test-{model}",
         is_demo=True,
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=market["source"], external_id=model, url=f"https://store.example/{model}"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id=model,
         category=product.category,
@@ -617,7 +617,7 @@ def test_public_catalog_hides_unpriced_products_and_internal_identifiers(client,
     product = market["product"]
     product.attributes = {**product.attributes, "part_number": "INTERNAL-123", "gtin": "12345678"}
     product.save(update_fields=["attributes"])
-    empty = BaseProduct.objects.create(
+    empty = CatalogProduct.objects.create(
         category=product.category,
         title="Unpriced test item",
         brand="test",
@@ -809,10 +809,10 @@ def test_source_link_belongs_to_the_displayed_price_and_registration(
         market["offer"].save()
     other = Store.objects.create(name="Other merchant", slug="other")
     other_source = Source.objects.create(store=other, key="other", base_url="https://other.example")
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=other_source, external_id="other", url="https://other.example/same-product"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="other",
         category=product.category,
@@ -895,7 +895,7 @@ def test_invalid_product_filter_does_not_record_a_view(client, market):
 
 def test_history_api_validates_offer_filters_and_uses_historical_conditions(client, market):
     offer = market["offer"]
-    PriceObservation.objects.create(
+    PriceRecord.objects.create(
         offer=offer,
         price_toman=15_000_000,
         availability="in_stock",
@@ -992,12 +992,12 @@ def test_home_features_one_product_per_nonempty_category_in_category_order(clien
 
 def test_home_uses_real_unmatched_category_cards_and_omits_global_stats(client, market):
     category = Category.objects.create(slug="monitor", name="مانیتور", order=4)
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=market["offer"].variant.page.source,
         external_id="home-monitor",
         url="https://shop.example/home-monitor",
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page, category=category, external_id="home-monitor",
         title="مانیتور نمونه واقعی", brand="example", model="sample",
         identity_hash="home-monitor",
@@ -1014,7 +1014,7 @@ def test_home_uses_real_unmatched_category_cards_and_omits_global_stats(client, 
     assert "store_count" not in response.context
     assert any(entry.get("offer") == offer for entry in response.context["home_featured_items"])
     assert reverse("offer", args=[offer.pk]) in html
-    assert not BaseProduct.objects.filter(category=category).exists()
+    assert not CatalogProduct.objects.filter(category=category).exists()
     soup = BeautifulSoup(html, "html.parser")
     form = soup.select_one(".home-search-form")
     assert form["action"] == reverse("search")
@@ -1120,7 +1120,7 @@ def test_home_preserves_configured_order_across_all_categories(client, market, s
         )
         if slug == "phone":
             continue
-        BaseProduct.objects.create(
+        CatalogProduct.objects.create(
             category=category,
             title=f"Featured {20 - index}",
             brand="DEMO",
@@ -1138,11 +1138,11 @@ def test_store_linked_offer_is_not_duplicated_by_canonical_product(client, marke
     other_source = Source.objects.create(
         store=other, key="other-listing", base_url="https://other.example"
     )
-    other_page = ProductPage.objects.create(
+    other_page = RetailerProductPage.objects.create(
         source=other_source, external_id="other", url="https://other.example/phone"
     )
     variant = market["variant"]
-    other_variant = SourceVariant.objects.create(
+    other_variant = RetailerVariant.objects.create(
         page=other_page, external_id="other", category=variant.category,
         title=variant.title, brand=variant.brand, model=variant.model,
         attributes=variant.attributes, identity_hash="other-linked",

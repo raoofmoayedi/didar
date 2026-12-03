@@ -19,9 +19,9 @@ from catalog.models import (
     CrawlRun,
     Offer,
     PageSnapshot,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from ingestion.http import CrawlError, HTTPStatusError, SafeHTTPClient
@@ -125,7 +125,7 @@ def test_entire_known_fixture_is_discovered_once_and_idempotent(discovered_sourc
     preview = crawl_source(discovered_source, dry_run=True)
     assert preview["status"] == "success"
     assert preview["processed"] == preview["variants"] == 2
-    assert not CrawlRun.objects.exists() and not ProductPage.objects.exists()
+    assert not CrawlRun.objects.exists() and not RetailerProductPage.objects.exists()
     requests.clear()
     result = crawl_source(discovered_source)
     assert result["status"] == "success"
@@ -134,9 +134,9 @@ def test_entire_known_fixture_is_discovered_once_and_idempotent(discovered_sourc
     assert result["coverage"]["catalog_pages"] == 2
     assert result["coverage"]["fetched_product_pages"] == 2
     assert requests.count("/product/1") == requests.count("/product/2") == 1
-    assert set(ProductPage.objects.values_list("external_id", flat=True)) == {"sku-1", "sku-2"}
+    assert set(RetailerProductPage.objects.values_list("external_id", flat=True)) == {"sku-1", "sku-2"}
     assert (
-        SourceVariant.objects.count() == Offer.objects.count() == PageSnapshot.objects.count() == 2
+        RetailerVariant.objects.count() == Offer.objects.count() == PageSnapshot.objects.count() == 2
     )
     assert CrawlRun.objects.get().coverage == result["coverage"]
     second = crawl_source(discovered_source)
@@ -164,7 +164,7 @@ def test_broken_product_does_not_hide_valid_sibling_or_claim_complete(
     result = crawl_source(discovered_source)
     assert result["status"] == "partial" and result["processed"] == 1
     assert result["coverage"]["complete_within_configured_scope"] is False
-    assert result["failed"] > 0 and ProductPage.objects.count() == 1
+    assert result["failed"] > 0 and RetailerProductPage.objects.count() == 1
 
 
 def test_http_guard_blocks_redirect_and_supports_unicode_and_status(discovered_source, shop_server):
@@ -279,8 +279,8 @@ def test_redirected_product_uses_final_url_for_relative_metadata(discovered_sour
     }
     result = crawl_source(discovered_source)
     assert result["status"] == "success"
-    assert ProductPage.objects.get().url == origin + "/products/new/index"
-    assert SourceVariant.objects.get().image_url == origin + "/products/new/photo.jpg"
+    assert RetailerProductPage.objects.get().url == origin + "/products/new/index"
+    assert RetailerVariant.objects.get().image_url == origin + "/products/new/photo.jpg"
 
 
 def test_seed_metadata_merges_compatible_attributes_without_losing_defaults(discovered_source):
@@ -294,7 +294,7 @@ def test_seed_metadata_merges_compatible_attributes_without_losing_defaults(disc
     ]
     result = crawl_source(discovered_source)
     assert result["status"] == "success" and result["processed"] == 2
-    variant = SourceVariant.objects.get(page__external_id="sku-1")
+    variant = RetailerVariant.objects.get(page__external_id="sku-1")
     assert variant.attributes["region"] == "global"
     assert variant.attributes["network"] == "5g"
     assert "revision" not in variant.attributes
@@ -315,7 +315,7 @@ def test_conflicting_explicit_and_discovered_category_quarantines_url(discovered
     Category.objects.create(slug="tablet", name="Tablet")
     result = crawl_source(discovered_source)
     assert result["status"] == "partial" and result["processed"] == 1
-    assert not ProductPage.objects.filter(external_id="sku-1").exists()
+    assert not RetailerProductPage.objects.filter(external_id="sku-1").exists()
 
 
 def test_combined_explicit_discovery_urls_share_product_budget(discovered_source, shop_server):

@@ -8,13 +8,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from web.templatetags.market import money
@@ -34,7 +34,7 @@ def observed_browser_catalog(transactional_db, settings):
         store=store, key="observed-browser-source", base_url="https://browser-price.example"
     )
     attributes = {"storage_gb": 128, "ram_gb": 8, "package": "standard"}
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="گوشی آزمون قیمت ثبت‌شده",
         brand="Synthetic",
@@ -42,10 +42,10 @@ def observed_browser_catalog(transactional_db, settings):
         attributes=attributes,
         identity_key="observed-browser-product",
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="product", url=source.base_url + "/product"
     )
-    SourceVariant.objects.create(
+    RetailerVariant.objects.create(
         page=page,
         external_id="variant",
         revision=1,
@@ -59,7 +59,7 @@ def observed_browser_catalog(transactional_db, settings):
         is_current=False,
         status="matched",
     )
-    current = SourceVariant.objects.create(
+    current = RetailerVariant.objects.create(
         page=page,
         external_id="variant",
         revision=2,
@@ -100,7 +100,7 @@ def observed_browser(observed_browser_catalog):
         browser = runtime.chromium.launch(headless=True)
         yield browser
         browser.close()
-    current = SourceVariant.objects.get(pk=observed_browser_catalog["variant_id"])
+    current = RetailerVariant.objects.get(pk=observed_browser_catalog["variant_id"])
     assert current.product_id is None and not current.human_verified
     assert not ReviewTask.objects.exists()
 

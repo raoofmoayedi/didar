@@ -6,15 +6,15 @@ import pytest
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchDecision,
     MatchLabel,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.services.observed_pricing import (
@@ -44,7 +44,7 @@ def observed_market(settings):
     source = Source.objects.create(
         store=store, key="observed-source", base_url="https://shop.example"
     )
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="Samsung Test 128 GB",
         brand="samsung",
@@ -52,10 +52,10 @@ def observed_market(settings):
         attributes={"storage_gb": 128, "ram_gb": 8, "package": "standard"},
         identity_key="observed-product",
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="page", url="https://shop.example/p"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="sku",
         category=category,
@@ -90,7 +90,7 @@ def replacement(market, *, status="review", revision=2):
     previous = market["variant"]
     previous.is_current = False
     previous.save(update_fields=["is_current"])
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=previous.page,
         external_id=previous.external_id,
         revision=revision,
@@ -143,7 +143,7 @@ def test_validated_observation_cohort_matches_database_comparison_filters(observ
             {"price_kind": "installment"},
         )
     ):
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=observed_market["page"],
             external_id=f"cohort-{index}",
             category=product.category,
@@ -193,7 +193,7 @@ def test_reusing_live_quotes_preserves_comparison_summary_filters(observed_marke
             {"price_toman": 8_000_000, "condition": "used"},
         )
     ):
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=observed_market["page"],
             external_id=f"summary-{index}",
             category=product.category,
@@ -287,7 +287,7 @@ def test_rejecting_unrelated_candidate_does_not_hide_current_price(observed_mark
         if provisional
         else (observed_market["variant"], observed_market["offer"])
     )
-    other = BaseProduct.objects.create(
+    other = CatalogProduct.objects.create(
         category=observed_market["product"].category,
         title="Unrelated candidate",
         brand="other",
@@ -410,14 +410,14 @@ def test_price_requires_exact_source_item_and_an_earlier_assignment(observed_mar
         variant.external_id = "other-sku"
         variant.save(update_fields=["external_id"])
     elif mismatch == "page":
-        variant.page = ProductPage.objects.create(
+        variant.page = RetailerProductPage.objects.create(
             source=observed_market["source"],
             external_id="another-page",
             url="https://shop.example/q",
         )
         variant.save(update_fields=["page"])
     else:
-        SourceVariant.objects.filter(pk=observed_market["variant"].pk).update(revision=3)
+        RetailerVariant.objects.filter(pk=observed_market["variant"].pk).update(revision=3)
     assert quotes(observed_market) == []
 
 
@@ -426,7 +426,7 @@ def test_latest_prior_assignment_wins_without_falling_back_to_an_older_requested
 ):
     variant, _ = replacement(observed_market, revision=3)
     first = observed_market["product"]
-    latest = BaseProduct.objects.create(
+    latest = CatalogProduct.objects.create(
         category=first.category,
         title=first.title,
         brand=first.brand,
@@ -434,7 +434,7 @@ def test_latest_prior_assignment_wins_without_falling_back_to_an_older_requested
         attributes=first.attributes,
         identity_key="latest-assignment",
     )
-    SourceVariant.objects.create(
+    RetailerVariant.objects.create(
         page=variant.page,
         external_id=variant.external_id,
         revision=2,
@@ -544,14 +544,14 @@ def test_batch_lookup_has_constant_query_count_and_does_not_modify_any_rows(
     observed_market, django_assert_num_queries
 ):
     replacement(observed_market)
-    other = BaseProduct.objects.create(
+    other = CatalogProduct.objects.create(
         category=observed_market["product"].category,
         title="Unrelated",
         brand="other",
         model="unrelated",
         identity_key="unrelated-observed-product",
     )
-    before = list(SourceVariant.objects.values("id", "product_id", "status", "attributes"))
+    before = list(RetailerVariant.objects.values("id", "product_id", "status", "attributes"))
     # Linked and provisional observations use separate index-friendly queries.
     with django_assert_num_queries(3):
         result = observed_price_quotes(
@@ -561,4 +561,4 @@ def test_batch_lookup_has_constant_query_count_and_does_not_modify_any_rows(
         assert result[other.pk] == []
         for quote in result[observed_market["product"].pk]:
             assert quote.variant.page.source.store.name and quote.seller.name
-    assert list(SourceVariant.objects.values("id", "product_id", "status", "attributes")) == before
+    assert list(RetailerVariant.objects.values("id", "product_id", "status", "attributes")) == before

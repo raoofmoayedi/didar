@@ -3,7 +3,15 @@ from unittest.mock import patch
 import pytest
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    CatalogProduct,
+    Category,
+    Offer,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from catalog.services.search import (
     SEARCH_INDEX_CACHE_SIZE,
     _corpus_index,
@@ -26,7 +34,7 @@ def catalog(db):
     source = Source.objects.create(key="index-shop", store=store, base_url="https://shop.example")
     rows = []
     for number, model in enumerate(("Alpha", "Beta"), 1):
-        product = BaseProduct.objects.create(
+        product = CatalogProduct.objects.create(
             category=category,
             title=f"Orion {model} phone",
             brand="orion",
@@ -34,12 +42,12 @@ def catalog(db):
             attributes={"storage_gb": 128, "ram_gb": 8, "package": "standard"},
             identity_key=f"index-{number}",
         )
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source,
             external_id=str(number),
             url=f"https://shop.example/{number}",
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id="one",
             product=product,

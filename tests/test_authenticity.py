@@ -5,7 +5,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 
-from catalog.models import Category, Offer, PriceObservation, Source, Store
+from catalog.models import Category, Offer, PriceRecord, Source, Store
 from catalog.profiles import authenticity_attributes, identity_key
 from catalog.services.pricing import catalog_sellers, price_history, price_summary
 from ingestion.services import ingest_record
@@ -130,7 +130,7 @@ def test_legacy_mislink_never_leaks_into_price_history_sellers_or_offer_urls(
     variant.product = original
     variant.save()
     offer = variant.offers.get()
-    assert PriceObservation.objects.filter(offer=offer).exists()
+    assert PriceRecord.objects.filter(offer=offer).exists()
     assert price_summary(original)["min_price"] == 3500000
     assert [r["price"] for r in price_history(original)] == [3500000]
     assert len(catalog_sellers([original])[original.pk]) == 1
@@ -168,14 +168,14 @@ def test_reparse_versions_copy_identity_without_rewriting_price_evidence(catalog
     old = ingest_record(source, old_record)[0]
     old.product = original
     old.save()
-    evidence_ids = list(PriceObservation.objects.values_list("pk", flat=True))
+    evidence_ids = list(PriceRecord.objects.values_list("pk", flat=True))
     current = ingest_record(
         source, replica, observed_at=old.offers.get().last_seen_at + timedelta(microseconds=1)
     )[0]
     old.refresh_from_db()
     assert not old.is_current and current.revision == old.revision + 1
     assert current.product_id is None
-    assert PriceObservation.objects.filter(pk__in=evidence_ids).count() == len(evidence_ids)
+    assert PriceRecord.objects.filter(pk__in=evidence_ids).count() == len(evidence_ids)
     assert Offer.objects.get(variant=old).availability == "discontinued"
     assert price_summary(original)["min_price"] == 3500000
     assert [r["price"] for r in price_history(original)] == [3500000]

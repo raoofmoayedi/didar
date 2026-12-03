@@ -2,7 +2,15 @@ import pytest
 from django.core.cache import cache
 from django.urls import reverse
 
-from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    CatalogProduct,
+    Category,
+    Offer,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from catalog.services import query_intent
 from catalog.services.search import parse_query, search_products
 from catalog.services.search_aliases import normalize_search_text
@@ -85,7 +93,7 @@ def catalog(db):
         ]
     ):
         result.append(
-            BaseProduct.objects.create(
+            CatalogProduct.objects.create(
                 category=category,
                 title=f"{brand} {model}",
                 model=model,
@@ -132,7 +140,7 @@ def test_tv_typo_uses_screen_specs_in_web_and_merchant_results(catalog, client):
     tv = catalog[-1]
     tv.attributes = {"screen_inches": 32}
     tv.save(update_fields=["attributes"])
-    BaseProduct.objects.create(
+    CatalogProduct.objects.create(
         category=tv.category,
         title="تلویزیون 43 اینچ",
         model="43c",
@@ -143,10 +151,10 @@ def test_tv_typo_uses_screen_specs_in_web_and_merchant_results(catalog, client):
     store = Store.objects.create(slug="screen-store", name="Shop")
     source = Source.objects.create(key="screen-store", store=store, base_url="https://shop.example")
     for inches in (32, 43):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(inches), url=f"https://shop.example/{inches}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=tv.category,
             title=f"تلویزیون رده {inches}",
@@ -219,10 +227,10 @@ def test_llm_spelling_uses_catalog_choices_and_keeps_the_rest_of_the_query(
 def test_aliases_also_find_unlinked_merchant_offers(catalog):
     store = Store.objects.create(slug="alias-store", name="Shop")
     source = Source.objects.create(key="alias-store", store=store, base_url="https://shop.example")
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="13", url="https://shop.example/13"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="13",
         category=catalog[0].category,

@@ -11,7 +11,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.db import OperationalError, transaction
 from django.utils import timezone
 
-from catalog.models import BaseProduct, MatchDecision, ReviewTask, SourceVariant
+from catalog.models import CatalogProduct, MatchDecision, RetailerVariant, ReviewTask
 from matching.services import (
     _locked,
     _signature,
@@ -186,7 +186,7 @@ def submit_review(
     evidence_reference = _text(evidence_reference, "ارجاع شاهد", minimum=3)
     with transaction.atomic():
         variant_id = ReviewTask.objects.values_list("variant_id", flat=True).get(pk=task_id)
-        variant = _locked(SourceVariant(pk=variant_id))
+        variant = _locked(RetailerVariant(pk=variant_id))
         _review_scope(variant)
         task = ReviewTask.objects.select_for_update().get(pk=task_id)
         task.variant = variant
@@ -201,7 +201,7 @@ def submit_review(
             except (TypeError, ValueError):
                 raise ValidationError("محصول پایه را انتخاب کنید.") from None
             product = (
-                BaseProduct.objects.select_for_update(of=("self",))
+                CatalogProduct.objects.select_for_update(of=("self",))
                 .select_related("category")
                 .filter(pk=numeric_id, is_active=True)
                 .first()
@@ -265,7 +265,7 @@ def undo_operator_decision(decision_id, *, actor, reason, token):
     reason = _text(reason, "علت بازگردانی")
     with transaction.atomic():
         variant_id = MatchDecision.objects.values_list("variant_id", flat=True).get(pk=decision_id)
-        variant = _locked(SourceVariant(pk=variant_id))
+        variant = _locked(RetailerVariant(pk=variant_id))
         _review_scope(variant)
         decision = MatchDecision.objects.select_for_update().get(pk=decision_id)
         task_id = decision.evidence.get("operator_review", {}).get("task_id")

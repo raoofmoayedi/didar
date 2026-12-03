@@ -4,7 +4,14 @@ from itertools import count
 
 import pytest
 
-from catalog.models import BaseProduct, Category, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    CatalogProduct,
+    Category,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from web.review_candidates import (
     candidate_page,
     candidate_products,
@@ -20,11 +27,11 @@ def candidates():
     category = Category.objects.create(slug="phone", name="Phone")
     store = Store.objects.create(slug="review-source", name="Review source")
     source = Source.objects.create(store=store, key="review-source", adapter="import")
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="one", url="https://example.com/one"
     )
     attrs = {"storage_gb": 128, "ram_gb": 8, "network": "5g", "package": "standard"}
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="one",
         category=category,
@@ -46,16 +53,16 @@ def candidates():
             "identity_key": f"candidate-{next(serial)}",
         }
         values.update(changes)
-        return BaseProduct.objects.create(**values)
+        return CatalogProduct.objects.create(**values)
 
     return variant, product
 
 
 def test_recommendation_and_search_find_late_candidate_after_previous_pool_limits(candidates):
     variant, make = candidates
-    BaseProduct.objects.bulk_create(
+    CatalogProduct.objects.bulk_create(
         [
-            BaseProduct(
+            CatalogProduct(
                 category=variant.category,
                 title=f"Earlier unrelated phone {index}",
                 brand="Example",

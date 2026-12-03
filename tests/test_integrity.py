@@ -12,17 +12,17 @@ from django.urls import reverse
 
 from catalog.models import (
     AIResult,
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchDecision,
     ModelRun,
     Offer,
     PageSnapshot,
-    PriceObservation,
+    PriceRecord,
     ProductFamily,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import identity_key
@@ -34,10 +34,10 @@ def evidence(db):
     category = Category.objects.create(slug="phone", name="Phone")
     store = Store.objects.create(slug="integrity-store", name="Integrity")
     source = Source.objects.create(store=store, key="integrity-source")
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="page-1", url="https://example.com/phone"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="variant-1",
         category=category,
@@ -51,7 +51,7 @@ def evidence(db):
     snapshot = PageSnapshot.objects.create(
         page=page, content_hash="content-1", raw_data={"price": {"value": 50000000}}
     )
-    observation = PriceObservation.objects.create(
+    observation = PriceRecord.objects.create(
         offer=offer,
         snapshot=snapshot,
         price_toman=50000000,
@@ -178,7 +178,7 @@ def test_parent_deletes_are_protected_without_cascading_evidence(evidence):
         evidence["page"].delete()
     with pytest.raises(ProtectedError):
         evidence["offer"].delete()
-    assert PageSnapshot.objects.count() == PriceObservation.objects.count() == 1
+    assert PageSnapshot.objects.count() == PriceRecord.objects.count() == 1
 
 
 @pytest.mark.django_db
@@ -197,24 +197,24 @@ def test_snapshot_content_and_current_variant_constraints_are_enforced_by_databa
         identity_hash="identity-2",
     )
     with pytest.raises(IntegrityError), transaction.atomic():
-        SourceVariant.objects.create(revision=2, **values)
+        RetailerVariant.objects.create(revision=2, **values)
     current.is_current = False
     current.save(update_fields=["is_current"])
-    replacement = SourceVariant.objects.create(revision=2, **values)
-    SourceVariant.objects.create(revision=3, is_current=False, **values)
+    replacement = RetailerVariant.objects.create(revision=2, **values)
+    RetailerVariant.objects.create(revision=3, is_current=False, **values)
     assert (
-        SourceVariant.objects.filter(
+        RetailerVariant.objects.filter(
             page=current.page, external_id=current.external_id, is_current=True
         ).get()
         == replacement
     )
     with pytest.raises(IntegrityError), transaction.atomic():
-        SourceVariant.objects.filter(pk=current.pk).update(is_current=True)
+        RetailerVariant.objects.filter(pk=current.pk).update(is_current=True)
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "model", [PageSnapshot, PriceObservation, MatchDecision, AIResult, ModelRun, Offer]
+    "model", [PageSnapshot, PriceRecord, MatchDecision, AIResult, ModelRun, Offer]
 )
 def test_audit_admin_is_read_only_even_for_superuser(model):
     user = get_user_model().objects.create_superuser(
@@ -248,7 +248,7 @@ def test_admin_audit_view_works_but_forged_post_is_denied(evidence, client):
 @pytest.mark.django_db
 def test_product_admin_blocks_identity_edits_but_allows_display_metadata(evidence, client):
     variant = evidence["variant"]
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title=variant.title,
         brand=variant.brand,
@@ -262,7 +262,7 @@ def test_product_admin_blocks_identity_edits_but_allows_display_metadata(evidenc
         username="product-admin", password="test-admin-password"
     )
     client.force_login(user)
-    url = reverse("admin:catalog_baseproduct_change", args=[product.pk])
+    url = reverse("admin:catalog_catalogproduct_change", args=[product.pk])
     assert client.get(url).status_code == 200
     for field, value in [
         ("attributes", '{"storage_gb":512}'),
@@ -290,10 +290,10 @@ def test_product_admin_blocks_identity_edits_but_allows_display_metadata(evidenc
     )
     product.refresh_from_db()
     assert product.title == "Updated display title" and product.attributes == variant.attributes
-    assert client.get(reverse("admin:catalog_baseproduct_add")).status_code == 403
+    assert client.get(reverse("admin:catalog_catalogproduct_add")).status_code == 403
     assert (
         client.post(
-            reverse("admin:catalog_baseproduct_delete", args=[product.pk]), {"post": "yes"}
+            reverse("admin:catalog_catalogproduct_delete", args=[product.pk]), {"post": "yes"}
         ).status_code
         == 403
     )
@@ -306,7 +306,7 @@ def test_variant_admin_blocks_revision_identity_and_membership_bypass(evidence, 
         username="variant-admin", password="test-admin-password"
     )
     client.force_login(user)
-    url = reverse("admin:catalog_sourcevariant_change", args=[variant.pk])
+    url = reverse("admin:catalog_retailervariant_change", args=[variant.pk])
     response = client.get(url)
     assert response.status_code == 200
     assert "رکورد منبع" in response.content.decode()
@@ -333,10 +333,10 @@ def test_variant_admin_blocks_revision_identity_and_membership_bypass(evidence, 
         and variant.product_id is None
     )
     assert variant.status == "unmatched" and variant.identity_hash == "identity-1"
-    assert client.get(reverse("admin:catalog_sourcevariant_add")).status_code == 403
+    assert client.get(reverse("admin:catalog_retailervariant_add")).status_code == 403
     assert (
         client.post(
-            reverse("admin:catalog_sourcevariant_delete", args=[variant.pk]), {"post": "yes"}
+            reverse("admin:catalog_retailervariant_delete", args=[variant.pk]), {"post": "yes"}
         ).status_code
         == 403
     )
@@ -354,7 +354,7 @@ def test_offer_admin_cannot_change_price_without_observation(evidence, client):
     assert client.post(url, {"price_toman": "1", "availability": "out_of_stock"}).status_code == 403
     offer.refresh_from_db()
     assert offer.price_toman == evidence["observation"].price_toman == 50000000
-    assert offer.availability == "in_stock" and PriceObservation.objects.count() == 1
+    assert offer.availability == "in_stock" and PriceRecord.objects.count() == 1
 
 
 @pytest.mark.django_db
@@ -372,7 +372,7 @@ def test_source_config_remains_editable_for_corrections():
 @pytest.mark.django_db
 def test_read_only_decision_admin_does_not_block_service_undo(evidence):
     variant = evidence["variant"]
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title=variant.title,
         brand=variant.brand,
@@ -390,9 +390,9 @@ def test_read_only_decision_admin_does_not_block_service_undo(evidence):
 
 @pytest.mark.django_db(transaction=True)
 def test_database_flush_for_test_and_maintenance_tools_is_not_blocked(evidence):
-    assert PageSnapshot.objects.exists() and PriceObservation.objects.exists()
+    assert PageSnapshot.objects.exists() and PriceRecord.objects.exists()
     call_command("flush", interactive=False, verbosity=0)
-    assert not PageSnapshot.objects.exists() and not PriceObservation.objects.exists()
+    assert not PageSnapshot.objects.exists() and not PriceRecord.objects.exists()
 
 
 @pytest.mark.django_db
@@ -460,7 +460,7 @@ def test_training_run_metrics_are_append_only():
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "model,protected", [(Category, "slug"), (ProductFamily, "key"), (ProductPage, "source")]
+    "model,protected", [(Category, "slug"), (ProductFamily, "key"), (RetailerProductPage, "source")]
 )
 def test_shared_identity_admin_cannot_change_slug_family_or_page_provenance(model, protected):
     user = get_user_model().objects.create_superuser(

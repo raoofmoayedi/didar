@@ -3,7 +3,15 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 
-from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    CatalogProduct,
+    Category,
+    Offer,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from catalog.services import browse
 from catalog.services.search import search_products
 from catalog.services.source_search import search_source_offers
@@ -23,10 +31,10 @@ def browse_market(settings, monkeypatch):
     source = Source.objects.create(store=store, key="browse-shop", base_url="https://shop.example")
 
     def add_offer(index, product=None, **fields):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(index), url=f"https://shop.example/{index}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id=str(index),
             category=category,
@@ -45,7 +53,7 @@ def browse_market(settings, monkeypatch):
         )
 
     for index in range(39):
-        product = BaseProduct.objects.create(
+        product = CatalogProduct.objects.create(
             category=category,
             title=f"Product {38 - index:02}",
             brand="example",
@@ -154,7 +162,7 @@ def test_unified_search_sort_across_both_card_types(client, browse_market, sort)
     expected = [*reference, *reference.source_offers]
 
     def amount(item):
-        return item.display_price if isinstance(item, BaseProduct) else item.price_toman
+        return item.display_price if isinstance(item, CatalogProduct) else item.price_toman
 
     direction = 1 if sort == "price_asc" else -1
     expected.sort(key=lambda item: (amount(item) is None, direction * (amount(item) or 0)))
@@ -174,8 +182,8 @@ def test_unified_search_sort_across_both_card_types(client, browse_market, sort)
 def test_text_search_skips_price_validation_for_rejected_products(browse_market, monkeypatch):
     from catalog.services import search
 
-    target = BaseProduct.objects.filter(is_active=True, is_demo=False).first()
-    BaseProduct.objects.filter(pk=target.pk).update(title="Searchmarker special")
+    target = CatalogProduct.objects.filter(is_active=True, is_demo=False).first()
+    CatalogProduct.objects.filter(pk=target.pk).update(title="Searchmarker special")
     original = search.observed_price_quotes
     checked = []
 
@@ -215,7 +223,7 @@ def test_api_browse_paginates_without_full_catalog_ranking(client, browse_market
 def test_ranking_uses_lean_linked_offers_without_changing_prices(browse_market):
     from catalog.services.observed_pricing import observed_price_quotes
 
-    products = list(BaseProduct.objects.filter(is_active=True).select_related("category")[:10])
+    products = list(CatalogProduct.objects.filter(is_active=True).select_related("category")[:10])
     full = observed_price_quotes(products)
     lean = observed_price_quotes(products, ranking_only=True)
     assert any(lean.values())
@@ -230,13 +238,13 @@ def test_ranking_uses_lean_linked_offers_without_changing_prices(browse_market):
 
 
 def test_brand_prefilter_keeps_all_normalized_aliases(client, browse_market):
-    BaseProduct.objects.filter(is_active=True).update(brand="other")
-    products = list(BaseProduct.objects.filter(is_active=True).order_by("pk")[:2])
-    BaseProduct.objects.filter(pk=products[0].pk).update(brand="Apple")
-    BaseProduct.objects.filter(pk=products[1].pk).update(brand="اپل")
-    unlinked = list(SourceVariant.objects.filter(product__isnull=True).order_by("pk")[:2])
-    SourceVariant.objects.filter(pk=unlinked[0].pk).update(brand="APPLE")
-    SourceVariant.objects.filter(pk=unlinked[1].pk).update(brand="اپل")
+    CatalogProduct.objects.filter(is_active=True).update(brand="other")
+    products = list(CatalogProduct.objects.filter(is_active=True).order_by("pk")[:2])
+    CatalogProduct.objects.filter(pk=products[0].pk).update(brand="Apple")
+    CatalogProduct.objects.filter(pk=products[1].pk).update(brand="اپل")
+    unlinked = list(RetailerVariant.objects.filter(product__isnull=True).order_by("pk")[:2])
+    RetailerVariant.objects.filter(pk=unlinked[0].pk).update(brand="APPLE")
+    RetailerVariant.objects.filter(pk=unlinked[1].pk).update(brand="اپل")
     result = search_products("", category="phone", brand="apple")
     assert {p.pk for p in result} == {p.pk for p in products}
     assert {o.variant_id for o in result.source_offers} == {v.pk for v in unlinked}

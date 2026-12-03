@@ -6,19 +6,19 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchDecision,
     MatchLabel,
     Offer,
     PageSnapshot,
-    PriceObservation,
+    PriceRecord,
     ProductFamily,
-    ProductPage,
     Report,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.services.observed_pricing import public_observed_offers
@@ -50,10 +50,10 @@ def market(settings):
 
 def listing(source, slug, key, price, *, product=None, current=True, page=None, history=None):
     category, _ = Category.objects.get_or_create(slug=slug, defaults={"name": slug})
-    page = page or ProductPage.objects.create(
+    page = page or RetailerProductPage.objects.create(
         source=source, external_id=key, url=f"https://shop.example/{key}"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         category=category,
         external_id=key,
@@ -66,7 +66,7 @@ def listing(source, slug, key, price, *, product=None, current=True, page=None, 
     )
     offer = Offer.objects.create(variant=variant, seller=source.store, price_toman=price)
     snapshot = PageSnapshot.objects.create(page=page, content_hash=key)
-    PriceObservation.objects.create(
+    PriceRecord.objects.create(
         offer=offer,
         snapshot=snapshot,
         price_toman=price if history is None else history,
@@ -83,7 +83,7 @@ def test_purge_all_hidden_catalog_and_keep_visible_history(market, django_user_m
     family = ProductFamily.objects.create(
         category=phone, title="cheap", brand="test", model="cheap", key="cheap"
     )
-    cheap = BaseProduct.objects.create(
+    cheap = CatalogProduct.objects.create(
         category=phone,
         family=family,
         title="cheap",
@@ -91,7 +91,7 @@ def test_purge_all_hidden_catalog_and_keep_visible_history(market, django_user_m
         model="cheap",
         identity_key="cheap",
     )
-    good = BaseProduct.objects.create(
+    good = CatalogProduct.objects.create(
         category=monitor, title="good", brand="test", model="good", identity_key="good"
     )
     low = listing(market, "phone", "low", 9_999_999, product=cheap)
@@ -126,8 +126,8 @@ def test_purge_all_hidden_catalog_and_keep_visible_history(market, django_user_m
         visible_ids | {old.pk, unpriced_history.pk}
     )
     assert set(public_observed_offers().values_list("pk", flat=True)) == visible_ids
-    assert set(BaseProduct.objects.values_list("pk", flat=True)) == {good.pk}
-    assert PriceObservation.objects.count() == 4
+    assert set(CatalogProduct.objects.values_list("pk", flat=True)) == {good.pk}
+    assert PriceRecord.objects.count() == 4
     assert PageSnapshot.objects.count() == 4
     assert not ProductFamily.objects.filter(pk=family.pk).exists()
     assert not MatchDecision.objects.exists()
@@ -138,12 +138,12 @@ def test_purge_all_hidden_catalog_and_keep_visible_history(market, django_user_m
     report.refresh_from_db()
     assert report.product_id is None
     for item in (low, high_sibling, hidden, router, watch, console):
-        assert not SourceVariant.objects.filter(pk=item.variant_id).exists()
+        assert not RetailerVariant.objects.filter(pk=item.variant_id).exists()
         assert client.get(reverse("offer", args=[item.pk])).status_code == 404
     assert client.get(reverse("offer", args=[boundary.pk])).status_code == 200
     assert not any(prune_hidden_catalog()["removed"].values())
     with pytest.raises(ValidationError):
-        PriceObservation.objects.all().delete()
+        PriceRecord.objects.all().delete()
 
 
 def test_admission_skips_hidden_new_skus_and_prunes_a_real_price_drop(market):
@@ -163,7 +163,7 @@ def test_admission_skips_hidden_new_skus_and_prunes_a_real_price_drop(market):
         ],
     }
     assert ingest_record(market, record) == []
-    assert not ProductPage.objects.exists()
+    assert not RetailerProductPage.objects.exists()
     assert not PageSnapshot.objects.exists()
 
     record["variants"].append({"external_id": "valid", "price": 100_000_000})
@@ -175,9 +175,9 @@ def test_admission_skips_hidden_new_skus_and_prunes_a_real_price_drop(market):
     assert not public_observed_offers().exists()
     assert prune_hidden_catalog_task()["status"] == "applied"
     assert not Offer.objects.exists()
-    assert not ProductPage.objects.exists()
+    assert not RetailerProductPage.objects.exists()
     assert not PageSnapshot.objects.exists()
-    assert not PriceObservation.objects.exists()
+    assert not PriceRecord.objects.exists()
 
 
 def test_background_prune_skips_active_crawl(market):
@@ -214,7 +214,7 @@ def test_audio_price_floor_removes_only_ineligible_headphone_listings(market):
     other = listing(market, "monitor", "other-product", 500_000)
     assert set(public_observed_offers().values_list("pk", flat=True)) == {boundary.pk, other.pk}
     assert prune_hidden_catalog(apply=True)["removed"]["offers"] == 1
-    assert not SourceVariant.objects.filter(pk=low.variant_id).exists()
+    assert not RetailerVariant.objects.filter(pk=low.variant_id).exists()
     assert set(Offer.objects.values_list("pk", flat=True)) == {boundary.pk, other.pk}
     record = {
         "external_id": "new-cheap-headset",
@@ -227,4 +227,4 @@ def test_audio_price_floor_removes_only_ineligible_headphone_listings(market):
         "currency": "IRT",
     }
     assert ingest_record(market, record) == []
-    assert not ProductPage.objects.filter(external_id="new-cheap-headset").exists()
+    assert not RetailerProductPage.objects.filter(external_id="new-cheap-headset").exists()

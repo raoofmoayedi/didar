@@ -10,13 +10,13 @@ from django.core.management.base import CommandError
 from django.urls import reverse
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
-    PriceObservation,
-    ProductPage,
+    PriceRecord,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.services.pricing import catalog_sellers, price_history, price_summary
@@ -34,7 +34,7 @@ def mixed_catalog():
         key = "fictional" if demo else "real"
         store = Store.objects.create(slug=key, name=key, is_demo=demo)
         source = Source.objects.create(store=store, key=key, adapter="import")
-        product = BaseProduct.objects.create(
+        product = CatalogProduct.objects.create(
             category=category,
             title=key,
             brand=key,
@@ -42,8 +42,8 @@ def mixed_catalog():
             identity_key=key,
             is_demo=demo,
         )
-        page = ProductPage.objects.create(source=source, external_id=key)
-        variant = SourceVariant.objects.create(
+        page = RetailerProductPage.objects.create(source=source, external_id=key)
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id=key,
             category=category,
@@ -58,7 +58,7 @@ def mixed_catalog():
             price_toman=1000 if demo else 2000,
             registration="registered",
         )
-        PriceObservation.objects.create(
+        PriceRecord.objects.create(
             offer=offer,
             price_toman=offer.price_toman,
             availability="in_stock",
@@ -135,14 +135,14 @@ def test_live_activation_is_repeatable_and_preserves_real_data_and_history(mixed
     settings.CATALOG_NETWORK_ENABLED = True
     settings.CATALOG_CAMERA_ENABLED = True
     (real, store, source, _), (demo, demo_store, demo_source, _) = mixed_catalog
-    history_ids = list(PriceObservation.objects.values_list("pk", flat=True))
+    history_ids = list(PriceRecord.objects.values_list("pk", flat=True))
     for _ in range(2):
         call_command("activate_live", stdout=StringIO())
     for obj in (real, store, source, demo, demo_store, demo_source):
         obj.refresh_from_db()
     assert real.is_active and store.is_active and source.enabled
     assert not demo.is_active and not demo_store.is_active and not demo_source.enabled
-    assert list(PriceObservation.objects.values_list("pk", flat=True)) == history_ids
+    assert list(PriceRecord.objects.values_list("pk", flat=True)) == history_ids
     assert Category.objects.count() == 11
     assert Category.objects.filter(slug="clothing", name="پوشاک").exists()
 
@@ -155,11 +155,11 @@ def test_digital_catalog_retires_clothing_and_keeps_mixed_store(client, settings
     apparel_source = Source.objects.create(
         store=apparel_store, key="apparel-only", adapter="clothing", crawl_lease_token="in-flight"
     )
-    shirt = BaseProduct.objects.create(category=clothing, title="Shirt", identity_key="shirt")
+    shirt = CatalogProduct.objects.create(category=clothing, title="Shirt", identity_key="shirt")
     offers = []
     for source in (apparel_source, mixed_source):
-        page = ProductPage.objects.create(source=source, external_id="shirt")
-        variant = SourceVariant.objects.create(
+        page = RetailerProductPage.objects.create(source=source, external_id="shirt")
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id="shirt",
             category=clothing,
@@ -168,7 +168,7 @@ def test_digital_catalog_retires_clothing_and_keeps_mixed_store(client, settings
             identity_hash="shirt",
         )
         offers.append(Offer.objects.create(variant=variant, seller=source.store, price_toman=3000))
-    history = PriceObservation.objects.create(offer=offers[0], price_toman=3000, event_key="shirt")
+    history = PriceRecord.objects.create(offer=offers[0], price_toman=3000, event_key="shirt")
 
     assert client.get(reverse("category", args=["clothing"])).status_code == 404
     assert client.get(reverse("product", args=[shirt.pk])).status_code == 404
@@ -187,8 +187,8 @@ def test_digital_catalog_retires_clothing_and_keeps_mixed_store(client, settings
     assert not shirt.is_active and not apparel_store.is_active and not apparel_source.enabled
     assert not apparel_source.crawl_lease_token
     assert phone.is_active and mixed_store.is_active and mixed_source.enabled
-    assert not SourceVariant.objects.filter(category=clothing, is_current=True).exists()
-    assert PriceObservation.objects.filter(pk=history.pk).exists()
+    assert not RetailerVariant.objects.filter(category=clothing, is_current=True).exists()
+    assert PriceRecord.objects.filter(pk=history.pk).exists()
 
 
 def test_digital_ingestion_skips_apparel_in_mixed_records(settings, mixed_catalog):
@@ -222,10 +222,10 @@ def test_retired_cameras_hidden_without_deleting_history(client, settings, mixed
         adapter="jsonld",
         config={"defaults": {"category": "camera"}},
     )
-    product = BaseProduct.objects.create(category=category, title="Camera", identity_key="camera")
+    product = CatalogProduct.objects.create(category=category, title="Camera", identity_key="camera")
     for source in (camera_source, mixed_source):
-        page = ProductPage.objects.create(source=source, external_id="camera")
-        variant = SourceVariant.objects.create(
+        page = RetailerProductPage.objects.create(source=source, external_id="camera")
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id="camera",
             category=category,
@@ -246,15 +246,15 @@ def test_retired_cameras_hidden_without_deleting_history(client, settings, mixed
         obj.refresh_from_db()
     assert phone.is_active and mixed_store.is_active and mixed_source.enabled
     assert not product.is_active and not camera_store.is_active and not camera_source.enabled
-    assert SourceVariant.objects.filter(category=category).count() == 2
-    assert not SourceVariant.objects.filter(category=category, is_current=True).exists()
+    assert RetailerVariant.objects.filter(category=category).count() == 2
+    assert not RetailerVariant.objects.filter(category=category, is_current=True).exists()
     assert Offer.objects.filter(variant__category=category).count() == 2
 
 
 def test_seed_requires_explicit_demo_mode():
     with pytest.raises(CommandError, match="CATALOG_DEMO_ENABLED"):
         call_command("seed_demo", stdout=StringIO())
-    assert BaseProduct.objects.count() == Store.objects.count() == 0
+    assert CatalogProduct.objects.count() == Store.objects.count() == 0
 
 
 def test_scheduler_ignores_active_demo_sources(mixed_catalog):

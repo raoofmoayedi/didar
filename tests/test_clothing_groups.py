@@ -7,13 +7,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
     ProductFamily,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import identity_key, normalize_attributes
@@ -24,13 +24,13 @@ def clothing_page(db):
     category = Category.objects.create(slug="clothing", name="پوشاک")
     store = Store.objects.create(name="Clothing store", slug="clothing-store")
     source = Source.objects.create(store=store, key="clothing-store", base_url="https://shop.test")
-    return ProductPage.objects.create(
+    return RetailerProductPage.objects.create(
         source=source, external_id="A1", title="Cotton t-shirt", url="https://shop.test/a1"
     ), category
 
 
 def create_offer(page, category, key, size, color, price, *, seller=None, product=None, **kwargs):
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         category=category,
         external_id=key,
@@ -137,7 +137,7 @@ def test_source_groups_keep_different_sellers_and_pages_separate_before_paginati
     page, category = clothing_page
     for number in range(15):
         create_offer(page, category, str(number), str(number), "black", 1_000)
-    same_title = ProductPage.objects.create(
+    same_title = RetailerProductPage.objects.create(
         source=page.source, external_id="A2", title=page.title, url="https://shop.test/a2"
     )
     create_offer(same_title, category, "other-page", "L", "black", 2_000)
@@ -152,7 +152,7 @@ def test_source_groups_keep_different_sellers_and_pages_separate_before_paginati
     response = client.get(reverse("category", args=["clothing"]))
     assert response.context["display_total_result_count"] == 3
     assert response.context["source_display_page"].paginator.count == 3
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_marketplace_merchants_do_not_share_clothing_variant_groups(client, clothing_page):
@@ -182,7 +182,7 @@ def test_verified_clothing_family_display_keeps_different_identity_attributes_se
         attrs = {"garment_type": "تیشرت", "size": size, "package": "standard"}
         if material:
             attrs["material"] = material
-        product = BaseProduct.objects.create(
+        product = CatalogProduct.objects.create(
             family=family,
             category=category,
             title=f"Cotton t-shirt {size}",
@@ -205,4 +205,4 @@ def test_verified_clothing_family_display_keeps_different_identity_attributes_se
     response = client.get(reverse("category", args=["clothing"]), {"size": "L"})
     assert [p.pk for p in response.context["page_obj"]] == [products[0].pk]
     assert client.get(reverse("api_search"), {"category": "clothing"}).json()["count"] == 4
-    assert BaseProduct.objects.count() == 4
+    assert CatalogProduct.objects.count() == 4

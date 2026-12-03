@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from catalog.colors import normalize_color
 from catalog.comparison_identity import is_comparison_catalog, supplementary_fields
-from catalog.models import BaseProduct
+from catalog.models import CatalogProduct
 from catalog.profiles import (
     EXACT_CONTRACT,
     EXACT_FIELDS,
@@ -96,7 +96,7 @@ def family_variants(product, *, filters=None, explicit_filters=None, valid=True)
     ):
         return []
     candidates = list(
-        BaseProduct.objects.filter(
+        CatalogProduct.objects.filter(
             live_data(),
             is_active=True,
             category_id=product.category_id,

@@ -1,7 +1,7 @@
 import pytest
 from django.urls import reverse
 
-from catalog.models import BaseProduct, Category
+from catalog.models import CatalogProduct, Category
 from catalog.profiles import PROFILES
 from catalog.services.search import parse_query, search_products
 from catalog.services.search_aliases import (
@@ -51,7 +51,7 @@ def catalog(db, settings):
     rows = {}
     for slug, _, _, brand, model in CATEGORIES:
         category = Category.objects.create(slug=slug, name=PROFILES[slug]["name"])
-        rows[slug] = BaseProduct.objects.create(
+        rows[slug] = CatalogProduct.objects.create(
             category=category,
             title=f"{brand} {model}",
             brand=brand,

@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from catalog.models import AIResult, BaseProduct, Category, Source, Store
+from catalog.models import AIResult, CatalogProduct, Category, Source, Store
 from ingestion.services import ingest_record
 from matching.catalog_llm_batch import analyze_batched_catalog
 
@@ -84,7 +84,7 @@ def test_batch_combines_items_and_reuses_cache_on_resume(variants, monkeypatch):
     assert AIResult.objects.filter(status="batch_valid").count() == 2
     assert AIResult.objects.filter(status="valid").count() == 4
     assert post.call_count == 2
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_daily_cap_applies_across_runs(variants, settings, monkeypatch):

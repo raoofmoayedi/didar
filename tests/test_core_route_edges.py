@@ -5,13 +5,13 @@ import pytest
 from django.core.management import call_command
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.services.pricing import (
@@ -98,14 +98,14 @@ def test_invalid_llm_endpoint_preserves_review_fallback_for_the_whole_batch(sett
         "model": "x100",
         "attributes": {"storage_gb": 128, "ram_gb": 8, "package": "standard"},
     }
-    product = BaseProduct.objects.create(**identity, identity_key="llm-fallback")
+    product = CatalogProduct.objects.create(**identity, identity_key="llm-fallback")
     variants = []
     for number in range(2):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(number), url=f"https://shop.example/{number}"
         )
         variants.append(
-            SourceVariant.objects.create(
+            RetailerVariant.objects.create(
                 **identity, page=page, external_id="sku", identity_hash=f"fallback-{number}"
             )
         )
@@ -139,7 +139,7 @@ def test_inactive_source_store_cannot_publish_an_active_merchants_price(registra
     platform = Store.objects.create(slug="platform", name="Source platform")
     seller = Store.objects.create(slug="seller", name="Separate active seller")
     source = Source.objects.create(store=platform, key="platform", base_url="https://shop.example")
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="one", url="https://shop.example/1"
     )
     identity = {
@@ -149,8 +149,8 @@ def test_inactive_source_store_cannot_publish_an_active_merchants_price(registra
         "model": "x100",
         "attributes": {"storage_gb": 128, "package": "standard"},
     }
-    product = BaseProduct.objects.create(**identity, identity_key="platform-phone")
-    variant = SourceVariant.objects.create(
+    product = CatalogProduct.objects.create(**identity, identity_key="platform-phone")
+    variant = RetailerVariant.objects.create(
         **identity, page=page, external_id="sku", identity_hash="platform-phone", product=product
     )
     Offer.objects.create(variant=variant, seller=seller, price_toman=100, registration=registration)

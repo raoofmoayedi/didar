@@ -9,13 +9,13 @@ from django.utils import timezone
 
 from catalog.demo import CATALOG, demo_record
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
-    PriceObservation,
+    PriceRecord,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import (
@@ -77,7 +77,7 @@ def phone(db):
 
 
 def test_vendor_count_deduplicates_colors_but_distinguishes_marketplace_merchants(phone):
-    from catalog.models import SourceVariant
+    from catalog.models import RetailerVariant
     from catalog.services.pricing import catalog_sellers, price_summaries
 
     source, product, first = phone
@@ -85,7 +85,7 @@ def test_vendor_count_deduplicates_colors_but_distinguishes_marketplace_merchant
     first.save()
     original = first.variant
     for index, name in enumerate(["Vendor A", "Vendor B"]):
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=original.page,
             external_id=f"merchant-{index}",
             category=product.category,
@@ -206,7 +206,7 @@ def test_history_uses_observed_conditions_and_identity_revision(phone):
 
 def test_price_history_does_not_infer_missing_conditions(phone):
     _, product, offer = phone
-    PriceObservation.objects.create(
+    PriceRecord.objects.create(
         offer=offer,
         price_toman=1,
         availability="in_stock",
@@ -263,15 +263,15 @@ def test_complete_seed_is_repeatable_and_web_api_has_configured_categories(setti
     output = StringIO()
     call_command("seed_demo", demo_user=True, stdout=output)
     assert Category.objects.count() == len(PROFILES) == 11
-    assert BaseProduct.objects.count() == 20
+    assert CatalogProduct.objects.count() == 20
     assert Offer.objects.count() == 63
-    assert PriceObservation.objects.count() == 423
+    assert PriceRecord.objects.count() == 423
     assert ReviewTask.objects.filter(status="pending").count() == 3
     assert (tmp_path / "demo-credentials.txt").exists()
-    before = deepcopy(list(BaseProduct.objects.values_list("pk", "identity_key")))
+    before = deepcopy(list(CatalogProduct.objects.values_list("pk", "identity_key")))
     call_command("seed_demo", stdout=StringIO())
-    assert list(BaseProduct.objects.values_list("pk", "identity_key")) == before
-    assert PriceObservation.objects.count() == 423
+    assert list(CatalogProduct.objects.values_list("pk", "identity_key")) == before
+    assert PriceRecord.objects.count() == 423
     assert Offer.objects.count() == 63
     assert ReviewTask.objects.filter(status="pending").count() == 3
     for slug in PROFILES:
@@ -279,7 +279,7 @@ def test_complete_seed_is_repeatable_and_web_api_has_configured_categories(setti
         assert response.status_code == 200
         assert response.json()["count"] == (0 if slug == "clothing" else 2)
         assert all(row["is_demo"] and row["store_count"] == 3 for row in response.json()["results"])
-    product = BaseProduct.objects.first()
+    product = CatalogProduct.objects.first()
     assert client.get(f"/product/{product.pk}/").status_code == 200
     assert len(price_history(product)) == 7
 
@@ -404,7 +404,7 @@ def test_next_day_reseed_preserves_historical_events_and_corrected_review(settin
     with patch("django.utils.timezone.now", return_value=first_time):
         call_command("seed_demo", stdout=StringIO())
     original = list(
-        PriceObservation.objects.values_list("pk", "observed_at", "price_toman", "conditions")
+        PriceRecord.objects.values_list("pk", "observed_at", "price_toman", "conditions")
     )
     source = Source.objects.get(key="demo-aria")
     correction = demo_record(0, "aria")
@@ -415,7 +415,7 @@ def test_next_day_reseed_preserves_historical_events_and_corrected_review(settin
     call_command("seed_demo", stdout=StringIO())
     assert (
         list(
-            PriceObservation.objects.filter(pk__in=[row[0] for row in original]).values_list(
+            PriceRecord.objects.filter(pk__in=[row[0] for row in original]).values_list(
                 "pk",
                 "observed_at",
                 "price_toman",
@@ -425,7 +425,7 @@ def test_next_day_reseed_preserves_historical_events_and_corrected_review(settin
         == original
     )
     # Only a new day of normal offers is appended; no overlapping-day correction rows.
-    assert PriceObservation.objects.count() == 423 + 1 + 60
+    assert PriceRecord.objects.count() == 423 + 1 + 60
     corrected.refresh_from_db()
     assert corrected.is_current and corrected.pk == corrected_id
     assert corrected.attributes["storage_gb"] == 128
@@ -436,5 +436,5 @@ def test_seed_respects_disabled_categories(settings):
     settings.CATALOG_CAMERA_ENABLED = False
     settings.CATALOG_NETWORK_ENABLED = False
     call_command("seed_demo", stdout=StringIO())
-    assert BaseProduct.objects.filter(category__slug="phone").exists()
-    assert not SourceVariant.objects.filter(category__slug__in=["camera", "network"]).exists()
+    assert CatalogProduct.objects.filter(category__slug="phone").exists()
+    assert not RetailerVariant.objects.filter(category__slug__in=["camera", "network"]).exists()

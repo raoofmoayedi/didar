@@ -8,7 +8,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
 
-from catalog.models import AIResult, SourceVariant
+from catalog.models import AIResult, RetailerVariant
 from matching.exact_catalog import PUBLIC_ADAPTERS, exact_identity_for
 from matching.llm import (
     LOCAL_PROVIDERS,
@@ -138,7 +138,7 @@ def request_bounded_catalog_json(configuration, payload, system, validate, schem
 
 @dataclass
 class EvidenceItem:
-    variant: SourceVariant
+    variant: RetailerVariant
     payload: dict
     permitted: dict
     cache_key: str
@@ -282,7 +282,7 @@ def analyze_batched_catalog(
     batch_size = min(batch_size, settings.CATALOG_LLM_BATCH_SIZE)
     if batch_size < 1:
         raise ValueError("Catalog LLM batch size must be positive")
-    queryset = SourceVariant.objects.filter(
+    queryset = RetailerVariant.objects.filter(
         is_current=True,
         pk__gt=after_id,
         page__source__enabled=True,

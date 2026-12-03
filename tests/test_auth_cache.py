@@ -7,10 +7,10 @@ from django.urls import reverse
 from catalog.models import (
     Category,
     MatchDecision,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 
@@ -26,10 +26,10 @@ def staff_pages(client):
     source = Source.objects.create(
         store=store, key="cache-test-source", adapter="inline", base_url="https://cache.example"
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="page-1", url="https://cache.example/product/1"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="variant-1",
         category=category,

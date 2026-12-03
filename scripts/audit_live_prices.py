@@ -22,7 +22,7 @@ django.setup()
 
 from bs4 import BeautifulSoup  # noqa: E402
 
-from catalog.models import Offer, ProductPage  # noqa: E402
+from catalog.models import Offer, RetailerProductPage  # noqa: E402
 from ingestion.discovery import RobotsPolicy  # noqa: E402
 from ingestion.http import CrawlError, SafeHTTPClient  # noqa: E402
 from ingestion.money import price_terms  # noqa: E402
@@ -35,7 +35,7 @@ def main():
     args = parser.parse_args()
     output = Path("data/price-audit") / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     output.mkdir(parents=True)
-    pages = ProductPage.objects.filter(
+    pages = RetailerProductPage.objects.filter(
         source__enabled=True,
         source__store__is_demo=False,
         variants__is_current=True,

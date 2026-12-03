@@ -13,12 +13,12 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 
@@ -60,7 +60,7 @@ def browser_catalog(transactional_db, settings):
     products = []
     for index, capacity in enumerate([128, 256, 512, 1024, 2048]):
         attrs = {"storage_gb": capacity, "ram_gb": 8, "network": "5g", "package": "standard"}
-        product = BaseProduct.objects.create(
+        product = CatalogProduct.objects.create(
             category=phone,
             title=f"گوشی نمونه {index + 1}",
             brand="DEMO",
@@ -69,10 +69,10 @@ def browser_catalog(transactional_db, settings):
             identity_key=f"browser-phone-{index}",
             is_demo=True,
         )
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(index), url=f"https://browser.example/p{index}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id=str(index),
             category=phone,
@@ -92,7 +92,7 @@ def browser_catalog(transactional_db, settings):
             color="مشکی",
         )
         products.append(product)
-    other = BaseProduct.objects.create(
+    other = CatalogProduct.objects.create(
         category=laptop,
         title="لپ‌تاپ نمونه",
         brand="DEMO",

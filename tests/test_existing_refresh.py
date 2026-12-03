@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from catalog.models import Category, CrawlRun, ProductPage, Source, Store
+from catalog.models import Category, CrawlRun, RetailerProductPage, Source, Store
 from ingestion.existing_refresh import failed_refresh_delay
 from ingestion.services import crawl_source, ingest_record
 from ingestion.tasks import discover_phone_merchants
@@ -77,7 +77,7 @@ def test_existing_refresh_rotates_without_discovery_or_new_pages(settings, monke
         ["https://example.com/1", "https://example.com/2"],
         ["https://example.com/3", "https://example.com/1"],
     ]
-    assert ProductPage.objects.filter(source=source).count() == 3
+    assert RetailerProductPage.objects.filter(source=source).count() == 3
     source.refresh_from_db()
     assert "discovery" in source.config and source.config["cache_images"] is True
     monkeypatch.setattr(

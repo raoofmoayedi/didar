@@ -12,17 +12,17 @@ from django.utils import timezone
 from catalog.colors import normalize_color
 from catalog.macbook import macbook_finishes
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     CrawlRun,
     MatchLabel,
     Offer,
     PageSnapshot,
-    PriceObservation,
-    ProductPage,
+    PriceRecord,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
 )
 from catalog.profiles import (
     EXACT_CONTRACT,
@@ -395,7 +395,7 @@ def _admit_catalog_variants(source, page_data, prepared):
     # price drop or withdrawal rather than continue advertising their old price.
     # The background retention task removes their now-invisible records.
     existing = set(
-        SourceVariant.objects.filter(
+        RetailerVariant.objects.filter(
             page__source=source,
             page__external_id=page_data["external_id"],
             external_id__in=excluded,
@@ -410,7 +410,7 @@ def _admit_catalog_variants(source, page_data, prepared):
 
 
 def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_snapshot_id=None):
-    """Ingest one page atomically and return its current SourceVariant instances.
+    """Ingest one page atomically and return its current RetailerVariant instances.
 
     Dry-run performs validation and returns unsaved previews (``pk is None``).
     Identical consecutive states deduplicate observations when no observation time
@@ -441,11 +441,11 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
         return []
     if dry_run:
         prepared = _admit_catalog_variants(source, page_data, prepared)
-        page = ProductPage(source=source, **page_data, last_seen_at=observed_at)
+        page = RetailerProductPage(source=source, **page_data, last_seen_at=observed_at)
         result = []
         for variant_data, offer_data in prepared:
             current = (
-                SourceVariant.objects.filter(
+                RetailerVariant.objects.filter(
                     page__source=source,
                     page__external_id=page_data["external_id"],
                     external_id=variant_data["external_id"],
@@ -456,7 +456,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
             )
             offer = current.offers.filter(seller=source.store).first() if current else None
             _check_observation(current, offer, variant_data, offer_data, observed_at, replay=replay)
-            variant = SourceVariant(page=page, **variant_data)
+            variant = RetailerVariant(page=page, **variant_data)
             variant.preview_offer = offer_data
             result.append(variant)
         return result
@@ -468,7 +468,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
         prepared = _admit_catalog_variants(locked_source, page_data, prepared)
         if not prepared:
             return []
-        page, _ = ProductPage.objects.get_or_create(
+        page, _ = RetailerProductPage.objects.get_or_create(
             source=source,
             external_id=page_data["external_id"],
             defaults={**page_data, "last_seen_at": observed_at},
@@ -505,7 +505,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
             )
             if certificate:
                 variant_data["attributes"][SOURCE_SCOPE] = certificate
-            revisions = SourceVariant.objects.select_for_update().filter(
+            revisions = RetailerVariant.objects.select_for_update().filter(
                 page=page, external_id=variant_data["external_id"]
             )
             current = revisions.filter(is_current=True).order_by("-revision").first()
@@ -540,7 +540,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
                 last_revision = (
                     revisions.order_by("-revision").values_list("revision", flat=True).first() or 0
                 )
-                current = SourceVariant.objects.create(
+                current = RetailerVariant.objects.create(
                     page=page, revision=last_revision + 1, **variant_data
                 )
                 current._ingestion_created = True
@@ -559,7 +559,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
                     # photo or one selected from another merchant. Blank/backfilled
                     # source metadata must never erase a working catalog image.
                     if current.product_id and current.image_url:
-                        BaseProduct.objects.filter(pk=current.product_id).filter(
+                        CatalogProduct.objects.filter(pk=current.product_id).filter(
                             Q(image_url=old_image) | Q(image_url="")
                         ).exclude(image_url=current.image_url).update(
                             image_url=current.image_url, updated_at=timezone.now()
@@ -596,7 +596,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
                 selected_evidence_changed = old_evidence != new_evidence
             if explicit_time or latest_payload != payload or selected_evidence_changed:
                 event_key = _hash({"offer": offer.pk, "at": observed_at.isoformat(), **payload})
-                PriceObservation.objects.get_or_create(
+                PriceRecord.objects.get_or_create(
                     event_key=event_key,
                     defaults={
                         "offer": offer,
@@ -624,7 +624,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
             # A complete, successfully validated page can withdraw omitted seller
             # variants. Partial imports and older snapshots must never do so.
             vanished = list(
-                SourceVariant.objects.select_for_update()
+                RetailerVariant.objects.select_for_update()
                 .filter(page=page, is_current=True)
                 .exclude(pk__in=[v.pk for v in result])
             )
@@ -653,7 +653,7 @@ def ingest_record(source, record, *, observed_at=None, dry_run=False, replay_sna
                         }
                     )
                     event_key = _hash({"offer": offer.pk, "at": observed_at.isoformat(), **payload})
-                    PriceObservation.objects.get_or_create(
+                    PriceRecord.objects.get_or_create(
                         event_key=event_key,
                         defaults={
                             "offer": offer,
@@ -683,9 +683,9 @@ def _retire_legacy_jsonld_variants(source, variant_ids, started):
         locked = Source.objects.select_for_update().get(pk=source.pk)
         if getattr(source, "_crawl_lease_token", None):
             assert_crawl_lease(locked, source._crawl_lease_token)
-        urls = SourceVariant.objects.filter(pk__in=variant_ids).values_list("page__url", flat=True)
+        urls = RetailerVariant.objects.filter(pk__in=variant_ids).values_list("page__url", flat=True)
         legacy = (
-            SourceVariant.objects.filter(
+            RetailerVariant.objects.filter(
                 page__source=source,
                 page__url__in=urls,
                 is_current=True,
@@ -698,7 +698,7 @@ def _retire_legacy_jsonld_variants(source, variant_ids, started):
         )
         retired = list(legacy.values_list("pk", flat=True).distinct())
         if retired:
-            SourceVariant.objects.filter(pk__in=retired).update(is_current=False)
+            RetailerVariant.objects.filter(pk__in=retired).update(is_current=False)
             Offer.objects.filter(variant_id__in=retired).update(availability="discontinued")
         return retired
 

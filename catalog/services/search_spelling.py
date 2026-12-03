@@ -8,7 +8,7 @@ from django.conf import settings
 from django.core.cache import cache
 
 from catalog.colors import COLOR_ALIASES
-from catalog.models import BaseProduct
+from catalog.models import CatalogProduct
 from catalog.profiles import UNKNOWN, normalize_text
 from catalog.services.observed_pricing import public_observed_offers
 from catalog.services.query_intent import choose_spelling
@@ -57,7 +57,7 @@ def _catalog_words(category):
     cached = cache.get(key)
     if cached is not None:
         return cached
-    products = BaseProduct.objects.filter(live_data(), is_active=True)
+    products = CatalogProduct.objects.filter(live_data(), is_active=True)
     offers = public_observed_offers(unlinked_only=True)
     if category:
         products = products.filter(category__slug=category)

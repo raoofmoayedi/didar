@@ -1,7 +1,7 @@
 """Read immutable source evidence belonging to one exact variant revision."""
 
 from catalog.colors import normalize_color
-from catalog.models import PriceObservation
+from catalog.models import PriceRecord
 from catalog.profiles import (
     EXACT_CONTRACT,
     EXACT_FIELDS,
@@ -309,7 +309,7 @@ def evidence_snapshot_for_variant(variant):
                 "skipped_count": 0,
             }
     observations = (
-        PriceObservation.objects.filter(offer__variant_id=variant.pk, snapshot__isnull=False)
+        PriceRecord.objects.filter(offer__variant_id=variant.pk, snapshot__isnull=False)
         .select_related("snapshot")
         .order_by("-observed_at", "-pk")
     )

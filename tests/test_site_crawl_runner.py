@@ -8,7 +8,14 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.utils import timezone
 
-from catalog.models import Category, ProductPage, SiteSuggestion, Source, SourceVariant, Store
+from catalog.models import (
+    Category,
+    RetailerProductPage,
+    RetailerVariant,
+    SiteSuggestion,
+    Source,
+    Store,
+)
 from ingestion.tasks import crawl_due_sources
 
 pytestmark = pytest.mark.django_db
@@ -57,10 +64,10 @@ def source_factory():
 
 def unmatched(source):
     category, _ = Category.objects.get_or_create(slug="phone", defaults={"name": "Phone"})
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="one", url=source.base_url + "/one"
     )
-    return SourceVariant.objects.create(
+    return RetailerVariant.objects.create(
         page=page,
         external_id="one",
         category=category,

@@ -7,13 +7,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from web.templatetags.market import money
@@ -36,7 +36,7 @@ def stock_market(settings, monkeypatch):
     source = Source.objects.create(
         store=store, key="stock-test", base_url="https://stock.example", adapter="inline"
     )
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="Synthetic phone",
         brand="Example",
@@ -44,10 +44,10 @@ def stock_market(settings, monkeypatch):
         attributes={"storage_gb": 128, "ram_gb": 8, "package": "standard"},
         identity_key="stock-test-product",
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="product", url="https://stock.example/product"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="variant",
         category=category,
@@ -168,7 +168,7 @@ def replacement_review(stock_market):
     previous = offer.variant
     previous.is_current = False
     previous.save(update_fields=["is_current"])
-    replacement = SourceVariant.objects.create(
+    replacement = RetailerVariant.objects.create(
         page=previous.page,
         external_id=previous.external_id,
         revision=previous.revision + 1,
@@ -230,7 +230,7 @@ def test_current_observation_takes_precedence_over_pending_replacement(
     replacement_review, availability, price, expected
 ):
     product, previous, _, _, now = replacement_review
-    verified = SourceVariant.objects.create(
+    verified = RetailerVariant.objects.create(
         page=previous.page,
         external_id="still-verified-item",
         category=product.category,
@@ -309,7 +309,7 @@ def test_unmatched_recrawl_matches_budget_as_a_separate_store_offer(client, repl
 
 def test_observed_price_does_not_override_verified_comparison(client, replacement_review):
     product, previous, _, _, now = replacement_review
-    confirmed = SourceVariant.objects.create(
+    confirmed = RetailerVariant.objects.create(
         page=previous.page,
         external_id="confirmed",
         category=product.category,
@@ -340,7 +340,7 @@ def test_observed_price_does_not_override_verified_comparison(client, replacemen
 
 def test_detail_filter_mismatch_is_not_reported_as_pending_revision(client, replacement_review):
     product, previous, _, _, now = replacement_review
-    verified = SourceVariant.objects.create(
+    verified = RetailerVariant.objects.create(
         page=previous.page,
         external_id="verified-black-item",
         category=product.category,

@@ -9,7 +9,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from catalog.models import BaseProduct, Category, Offer, Source, Store
+from catalog.models import CatalogProduct, Category, Offer, Source, Store
 from catalog.profiles import identity_key
 from ingestion.services import ingest_record
 from matching.reference import build_reference_report
@@ -293,7 +293,7 @@ def test_old_canonical_package_is_explicitly_unreconciled(source_factory, record
     record["attributes"].pop("package")
     record["_retailer_evidence"]["field_evidence"].pop("package")
     variant = ingest(source_factory("first"), record)[0]
-    variant.product = BaseProduct.objects.create(
+    variant.product = CatalogProduct.objects.create(
         category=variant.category,
         title="Old canonical",
         brand=variant.brand,

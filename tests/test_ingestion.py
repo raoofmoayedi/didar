@@ -14,15 +14,15 @@ from django.core.management.base import CommandError
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     CrawlRun,
     Offer,
     PageSnapshot,
-    PriceObservation,
-    ProductPage,
+    PriceRecord,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from ingestion.crawlers import JSONLDCrawler
@@ -101,13 +101,19 @@ def test_marketplace_backfill_preserves_observation_time_and_history(source, rec
     record["variants"][0]["marketplace_seller"] = "Evidence shop"
     variants = ingest_record(source, record)
     offer = variants[0].offers.get()
-    seen, count = offer.last_seen_at, PriceObservation.objects.count()
+    seen, count = offer.last_seen_at, PriceRecord.objects.count()
     Offer.objects.filter(pk=offer.pk).update(merchant_name="")
     migration = importlib.import_module("catalog.migrations.0007_offer_merchant_name")
-    migration.restore_merchant_names(apps, SimpleNamespace(connection=connection))
+    # The historical migration still uses its original model names.
+    historical_models = SimpleNamespace(
+        get_model=lambda label, name: apps.get_model(
+            label, {"ProductPage": "RetailerProductPage"}.get(name, name)
+        )
+    )
+    migration.restore_merchant_names(historical_models, SimpleNamespace(connection=connection))
     offer.refresh_from_db()
     assert offer.merchant_name == "Evidence shop"
-    assert offer.last_seen_at == seen and PriceObservation.objects.count() == count
+    assert offer.last_seen_at == seen and PriceRecord.objects.count() == count
 
 
 @pytest.mark.parametrize(
@@ -197,7 +203,7 @@ def test_observed_noncash_amount_survives_without_entering_comparison_or_cash_hi
     record["variants"][0].update(price_kind=kind, condition="new")
     observed_at = timezone.now() - timedelta(minutes=1)
     variant = ingest_record(source, record, observed_at=observed_at)[0]
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title=variant.title,
         brand=variant.brand,
@@ -237,9 +243,9 @@ def test_variants_raw_snapshot_and_observation(source, record):
         52000000,
     ]
     assert PageSnapshot.objects.get().raw_data == record
-    assert PriceObservation.objects.count() == 2
-    assert PriceObservation.objects.first().conditions["registration"] == "registered"
-    assert SourceVariant.objects.filter(product__isnull=True, status="unmatched").count() == 2
+    assert PriceRecord.objects.count() == 2
+    assert PriceRecord.objects.first().conditions["registration"] == "registered"
+    assert RetailerVariant.objects.filter(product__isnull=True, status="unmatched").count() == 2
 
 
 @pytest.mark.django_db
@@ -247,18 +253,18 @@ def test_repeated_observation_is_idempotent_and_refreshes_last_seen(source, reco
     initial = timezone.now() - timedelta(days=1)
     variants = ingest_record(source, record, observed_at=initial)
     ingest_record(source, record, observed_at=initial)
-    assert PriceObservation.objects.count() == 2
+    assert PriceRecord.objects.count() == 2
     assert PageSnapshot.objects.count() == 1
     ingest_record(source, record)
-    assert PriceObservation.objects.count() == 2
+    assert PriceRecord.objects.count() == 2
     assert Offer.objects.get(variant=variants[0]).last_seen_at > initial
-    assert ProductPage.objects.get().last_seen_at > initial
+    assert RetailerProductPage.objects.get().last_seen_at > initial
 
 
 @pytest.mark.django_db
 def test_price_change_preserves_manual_match_and_a_b_a_history(source, record):
     variant = ingest_record(source, record)[0]
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title=variant.title,
         brand=variant.brand,
@@ -290,7 +296,7 @@ def test_price_change_preserves_manual_match_and_a_b_a_history(source, record):
 @pytest.mark.django_db
 def test_reused_page_url_creates_fresh_unmatched_revision(source, record):
     old = ingest_record(source, record)[0]
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=old.category,
         title=old.title,
         brand=old.brand,
@@ -321,7 +327,7 @@ def test_bad_variant_rolls_back_entire_page(source, record):
     record["variants"][1]["price"] = "invalid"
     with pytest.raises(RecordError):
         ingest_record(source, record)
-    assert not ProductPage.objects.exists()
+    assert not RetailerProductPage.objects.exists()
     assert not Offer.objects.exists()
 
 
@@ -408,8 +414,8 @@ def test_matching_is_enqueued_after_commit_for_only_current_pending_variants(
         assert second["variant_ids"] == first["variant_ids"]
         assert second["new_variant_ids"] == []
         dispatch.assert_not_called()
-        SourceVariant.objects.filter(pk=first["variant_ids"][0]).update(human_verified=True)
-        SourceVariant.objects.filter(pk=first["variant_ids"][1]).update(status="review")
+        RetailerVariant.objects.filter(pk=first["variant_ids"][0]).update(human_verified=True)
+        RetailerVariant.objects.filter(pk=first["variant_ids"][1]).update(status="review")
         with django_capture_on_commit_callbacks(execute=True):
             crawl_source_task(source.pk)
         dispatch.assert_not_called()
@@ -665,7 +671,7 @@ def test_conflicting_same_time_and_future_observations_cannot_replace_prices(sou
         changed["model"] = "another identity"
         with pytest.raises(RecordError, match="older or simultaneous"):
             ingest_record(source, changed, observed_at=timestamp, dry_run=dry_run)
-    assert SourceVariant.objects.count() == 2
+    assert RetailerVariant.objects.count() == 2
 
 
 @pytest.mark.django_db
@@ -680,7 +686,7 @@ def test_conflicting_same_time_and_future_observations_cannot_replace_prices(sou
 def test_recrawl_refreshes_only_source_owned_catalog_photo(source, record, catalog_image, refresh):
     record["image_url"] = "https://shop.example/old.jpg"
     variants = ingest_record(source, record)
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variants[0].category,
         title=record["title"],
         brand="samsung",
@@ -703,7 +709,7 @@ def test_recrawl_does_not_erase_or_regress_catalog_photo(source, record, change)
     timestamp = timezone.now() - timedelta(hours=1)
     record["image_url"] = "https://shop.example/current.jpg"
     variant = ingest_record(source, record, observed_at=timestamp)[0]
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title=record["title"],
         brand="samsung",

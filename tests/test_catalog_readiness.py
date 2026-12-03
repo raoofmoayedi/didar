@@ -5,7 +5,14 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from catalog.models import Category, MatchDecision, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    Category,
+    MatchDecision,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from matching.readiness import catalog_readiness
 
 pytestmark = pytest.mark.django_db
@@ -18,10 +25,10 @@ def variant_factory():
     def create(key, **changes):
         store = Store.objects.create(name=key, slug=key)
         source = Source.objects.create(store=store, key=key, base_url=f"https://{key}.example")
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=key, url=source.base_url + "/one"
         )
-        return SourceVariant.objects.create(
+        return RetailerVariant.objects.create(
             page=page,
             category=category,
             external_id=key,
@@ -39,7 +46,7 @@ def test_missing_package_produces_review_priority_without_approving_or_inventing
     variant_factory,
 ):
     a, b = variant_factory("first"), variant_factory("second")
-    before = list(SourceVariant.objects.values())
+    before = list(RetailerVariant.objects.values())
     report = catalog_readiness(category="phone")
     assert report["missing_fields"] == {"package": 2}
     assert report["candidate_group_count"] == 1
@@ -47,7 +54,7 @@ def test_missing_package_produces_review_priority_without_approving_or_inventing
     assert report["candidate_groups"][0]["status"] == "candidate_review_only"
     assert report["comparable_products"] == 0
     assert not report["candidate_groups_are_confirmed_matches"]
-    assert list(SourceVariant.objects.values()) == before
+    assert list(RetailerVariant.objects.values()) == before
     assert not MatchDecision.objects.exists()
     assert {p["variant_id"] for p in report["candidate_groups"][0]["pages"]} == {a.pk, b.pk}
 
@@ -73,7 +80,7 @@ def test_inactive_demo_and_old_variants_do_not_inflate_readiness(variant_factory
     a, b, c, d = [variant_factory(key) for key in ("live", "disabled", "demo", "old")]
     Source.objects.filter(pk=b.page.source_id).update(enabled=False)
     Store.objects.filter(pk=c.page.source.store_id).update(is_demo=True)
-    SourceVariant.objects.filter(pk=d.pk).update(is_current=False)
+    RetailerVariant.objects.filter(pk=d.pk).update(is_current=False)
     assert catalog_readiness()["current_variants"] == 1
     assert catalog_readiness()["sources"][0]["source"] == a.page.source.key
 

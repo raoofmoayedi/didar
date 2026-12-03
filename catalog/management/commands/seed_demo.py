@@ -9,12 +9,12 @@ from django.utils import timezone
 
 from catalog.demo import CATALOG, STORES, demo_record
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     InteractionEvent,
     Report,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import PROFILES, identity_key
@@ -79,7 +79,7 @@ class Command(BaseCommand):
                 latest_record = demo_record(index, slug, store_index, 0)
                 if latest_record["category"] not in visible_categories:
                     continue
-                current = SourceVariant.objects.filter(
+                current = RetailerVariant.objects.filter(
                     page__source=source,
                     page__external_id=latest_record["external_id"],
                     external_id="standard",
@@ -133,7 +133,7 @@ class Command(BaseCommand):
             record = demo_record(index, "aria")
             record["external_id"] = f"review-{suffix}"
             record["url"] = f"https://aria.example/review/{suffix}"
-            if SourceVariant.objects.filter(
+            if RetailerVariant.objects.filter(
                 page__source=sources[0],
                 page__external_id=record["external_id"],
                 is_current=True,
@@ -151,7 +151,7 @@ class Command(BaseCommand):
                 if missing_key:
                     match_variant(variant, use_llm=False)
                 elif not variant.reviews.filter(status="pending").exists():
-                    target = BaseProduct.objects.get(identity_key=variant.identity_hash)
+                    target = CatalogProduct.objects.get(identity_key=variant.identity_hash)
                     variant.reviews.create(
                         suggested_product=target,
                         reason="demo_operator_review",
@@ -163,14 +163,14 @@ class Command(BaseCommand):
                     variant.status = "review"
                     variant.save(update_fields=["status"])
 
-        product = BaseProduct.objects.filter(is_demo=True, category__slug="phone").first()
+        product = CatalogProduct.objects.filter(is_demo=True, category__slug="phone").first()
         Report.objects.get_or_create(
             product=product,
             store=sources[2].store,
             kind="price",
             message="گزارش نمونه: قیمت این پیشنهاد نیاز به بررسی دارد.",
         )
-        for index, product in enumerate(BaseProduct.objects.filter(is_demo=True).order_by("pk")):
+        for index, product in enumerate(CatalogProduct.objects.filter(is_demo=True).order_by("pk")):
             for visitor in range(max(1, 8 - index // 3)):
                 InteractionEvent.objects.get_or_create(
                     product=product,

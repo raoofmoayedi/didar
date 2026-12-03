@@ -8,7 +8,15 @@ from django.urls import reverse
 from PIL import Image
 
 from catalog.management.commands import index_search_images
-from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    CatalogProduct,
+    Category,
+    Offer,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from catalog.services import query_intent, visual_search
 from catalog.services import search as search_service
 from catalog.services.search import parse_query, search_products
@@ -26,10 +34,10 @@ def test_short_colloquial_toman_uses_observed_category_price_band(
     source = Source.objects.create(store=store, key="short-budget", base_url="https://shop.example")
     offers = []
     for i, price in enumerate((90_000_000, 110_000_000)):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(i), url=f"https://shop.example/{i}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page, category=category, title=f"گوشی نمونه {i}",
             model=f"sample {i}", identity_hash=str(i),
         )
@@ -57,11 +65,11 @@ def test_budget_requires_the_same_current_offer_and_uses_integer_toman(client):
     category = Category.objects.create(slug="phone", name="موبایل")
     store = Store.objects.create(name="فروشگاه", slug="shop")
     source = Source.objects.create(store=store, key="shop", base_url="https://shop.example")
-    page = ProductPage.objects.create(source=source, external_id="p", url="https://shop.example/p")
-    product = BaseProduct.objects.create(
+    page = RetailerProductPage.objects.create(source=source, external_id="p", url="https://shop.example/p")
+    product = CatalogProduct.objects.create(
         category=category, title="گوشی Z", model="Z", identity_key="z"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page, category=category, title=product.title, identity_hash="z", product=product
     )
     Offer.objects.create(
@@ -104,10 +112,10 @@ def test_llm_budget_understands_informal_and_misspelled_limits(client, settings,
             ("iPhone 17 Pro", 256, 90_000_000, "out_of_stock"),
         )
     ):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(index), url=f"https://shop.example/{index}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=category,
             title=model,
@@ -238,10 +246,10 @@ def test_exact_model_search_understands_store_region_suffix_without_mixing_capac
     ]
     offers = []
     for index, (model, storage) in enumerate(models):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(index), url=f"https://shop.example/{index}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=category,
             title=model,
@@ -278,11 +286,11 @@ def test_search_filter_chips_edit_and_remove_inferred_constraints(client, settin
             (256, 95_000_000, "مشکی"),
         ]
     ):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(index), url=f"https://shop.example/{index}"
         )
         model = "iPhone 17 Pro Max" if index == 4 else "iPhone 17 Pro"
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=category,
             title=model,
@@ -353,7 +361,7 @@ def test_macbook_chip_search_uses_part_number_catalog_entries_and_specifications
     products = []
     for family, chip, part, storage in samples:
         products.append(
-            BaseProduct.objects.create(
+            CatalogProduct.objects.create(
                 category=category,
                 title=f"Apple MacBook {family} {part.upper()}",
                 brand="Apple",
@@ -362,10 +370,10 @@ def test_macbook_chip_search_uses_part_number_catalog_entries_and_specifications
                 attributes={"cpu": chip.lower(), "storage_gb": storage},
             )
         )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="one", url="https://shop.example/one"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         category=category,
         title="لپ تاپ اپل MacBook Pro M5 MDE54",
@@ -393,7 +401,7 @@ def test_short_apple_notebook_family_search_reuses_exact_macbook_matching(client
     )
 
     def product(category, title, model, chip, brand="apple"):
-        return BaseProduct.objects.create(
+        return CatalogProduct.objects.create(
             category=category,
             brand=brand,
             title=title,
@@ -407,10 +415,10 @@ def test_short_apple_notebook_family_search_reuses_exact_macbook_matching(client
     product(laptop, "Apple MacBook Air M4", "mw123", "m4")
     product(laptop, "Example Air M5", "air m5", "m5", brand="example")
     ipad = product(tablet, "Apple iPad Air M5", "ipad air m5", "m5")
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="air", url="https://shop.example/air"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         category=laptop,
         title="MacBook Air M5 MDHF4",
@@ -440,7 +448,7 @@ def test_partial_model_search_expands_only_observed_names_and_preserves_editions
     phone = Category.objects.create(slug="phone", name="موبایل")
 
     def product(model, *, brand="xiaomi", title=None, attributes=None):
-        return BaseProduct.objects.create(
+        return CatalogProduct.objects.create(
             category=phone,
             brand=brand,
             title=title or model,
@@ -466,10 +474,10 @@ def test_partial_model_search_expands_only_observed_names_and_preserves_editions
     source = Source.objects.create(
         store=store, key="partial-source", base_url="https://shop.example"
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="note15", url="https://shop.example/note15"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         category=phone,
         brand="xiaomi",
@@ -524,10 +532,10 @@ def test_explicit_smartphone_search_filters_basic_phones_and_ranks_recorded_spec
     for index, specs in enumerate(
         ({"ram_gb": 0.032, "storage_gb": 0.032}, {}, {"screen_inches": 6.5, "storage_gb": 64})
     ):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(index), url=f"https://shop.example/{index}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=category,
             title=f"گوشی Q{index}",
@@ -558,8 +566,8 @@ def test_visual_search_retrieves_untitled_features_and_respects_offer_scope(
 
     def listing(index, *, product=None, price=1_000_000, available="in_stock", black=False):
         url = f"https://shop.example/{index}.png"
-        page = ProductPage.objects.create(source=source, external_id=str(index), url=url)
-        variant = SourceVariant.objects.create(
+        page = RetailerProductPage.objects.create(source=source, external_id=str(index), url=url)
+        variant = RetailerVariant.objects.create(
             page=page,
             category=category,
             title=f"Pointer {index}",
@@ -592,7 +600,7 @@ def test_visual_search_retrieves_untitled_features_and_respects_offer_scope(
 
     monkeypatch.setattr(index_search_images, "load_encoder", lambda _: Encoder())
     monkeypatch.setattr(visual_search, "load_encoder", lambda _: Encoder())
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         title="Pointer Z", category=category, identity_key="z", model="Pointer Z"
     )
     listing(1, product=product, black=True)
@@ -618,7 +626,7 @@ def test_visual_search_retrieves_untitled_features_and_respects_offer_scope(
     html = client.get(reverse("search"), {"q": query}).content.decode()
     assert f"/offer/{unlinked.pk}/" in html
     assert "عکس همین رنگ" not in html
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
     Image.new("RGB", (18, 18), "white").save(photo)
     assert not search_products(query).source_offers
     settings.SEARCH_VISUAL_ENABLED = False
@@ -665,10 +673,10 @@ def test_search_preferences_rank_catalog_evidence_within_the_same_offer_scope(
     source = Source.objects.create(store=store, key="shop", base_url="https://shop.example")
 
     def listing(key, *, brand="sony", anc=True, price=1_000_000, stock="in_stock"):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=key, url=f"https://shop.example/{key}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=category,
             title="هدست " + key,

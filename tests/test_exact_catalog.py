@@ -13,12 +13,12 @@ from catalog.comparison_identity import (
     comparison_identity,
 )
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchDecision,
     MatchLabel,
     Offer,
-    PriceObservation,
+    PriceRecord,
     ReviewTask,
     Source,
     Store,
@@ -143,7 +143,7 @@ def test_independent_exact_peers_form_one_canonical_and_remain_idempotent(make_v
     assert price_summary(product)["store_count"] == 2
     assert not MatchLabel.objects.exists()
     assert match_variant(left, use_llm=False).product_id == product.pk
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
     assert MatchDecision.objects.count() == 2
     third = make_variant("third")
     assert match_variant(third, use_llm=False).product_id == product.pk
@@ -170,7 +170,7 @@ def test_explicit_selected_contents_replace_missing_package_label_without_guessi
     assert match_variant(different).product_id != decision.product_id
     other.refresh_from_db()
     assert other.product_id == different.__class__.objects.get(pk=different.pk).product_id
-    assert BaseProduct.objects.count() == 2
+    assert CatalogProduct.objects.count() == 2
 
 
 def test_supplementary_sim_count_does_not_split_valid_phone(make_variant):
@@ -191,7 +191,7 @@ def test_supplementary_sim_count_does_not_split_valid_phone(make_variant):
     assert not any(label == "comparison_contract" for label, _ in product_rows(product))
     contradictory = make_variant("third", sim_count=1)
     assert match_variant(contradictory).reason == "exact_identity_incomplete"
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
 
 
 def test_unknown_box_matches_standard_box_but_not_unverified_bundle(make_variant):
@@ -220,7 +220,7 @@ def test_prior_package_required_comparison_remains_usable(make_variant):
         first.attributes,
         contract=PACKAGE_REQUIRED_COMPARISON_CONTRACT,
     )
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=first.category,
         title=first.title,
         brand=first.brand,
@@ -252,7 +252,7 @@ def test_unknown_supplementary_field_cannot_bridge_conflicting_observations(make
     assert exact_identity_for(first).key == exact_identity_for(middle).key
     assert exact_identity_for(last).key == exact_identity_for(middle).key
     assert match_variant(middle).reason == "exact_canonical_conflict"
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_device_barcode_does_not_verify_seller_bundle(make_variant):
@@ -262,7 +262,7 @@ def test_device_barcode_does_not_verify_seller_bundle(make_variant):
     assert match_variant(first).reason == "exact_source_evidence_missing"
     first.refresh_from_db()
     assert first.product_id is None
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
     assert ordinary.variants.count() == 1
 
 
@@ -275,7 +275,7 @@ def test_existing_comparison_key_and_policy_stay_usable(make_variant):
         variant.attributes,
         contract=LEGACY_COMPARISON_CONTRACT,
     )
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title=variant.title,
         brand=variant.brand,
@@ -322,7 +322,7 @@ def test_clothing_article_quantity_can_certify_package_but_size_and_color_remain
     )
     make_variant("right", sku="red", category="clothing", omit=("package",), colorway="red")
     assert match_variant(other_color).product_id != product.pk
-    assert BaseProduct.objects.count() == 3
+    assert CatalogProduct.objects.count() == 3
 
 
 def test_missing_supplement_cannot_bridge_conflicting_materials(make_variant):
@@ -332,7 +332,7 @@ def test_missing_supplement_cannot_bridge_conflicting_materials(make_variant):
     review = match_variant(unknown)
     assert review.reason == "exact_canonical_conflict"
     assert "group_conflict" in review.evidence
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
     assert not MatchDecision.objects.exists()
 
 
@@ -368,13 +368,13 @@ def test_recrawl_with_new_supplement_keeps_canonical_and_observation_history(
     assert updated.product_id == first.product_id == product.pk
     assert price_summary(product)["min_price"] == 1400000
     assert set(
-        PriceObservation.objects.filter(offer__variant__product=product).values_list(
+        PriceRecord.objects.filter(offer__variant__product=product).values_list(
             "price_toman", flat=True
         )
     ) == {1400000, 1500000, 1750000}
     # The public chart aggregates the daily minimum, not every raw observation.
     assert price_history(product)[-1]["price"] == 1400000
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
 
 
 def test_corrupted_supplementary_cohort_cannot_publish_ambiguous_comparison_prices(make_variant):
@@ -393,7 +393,7 @@ def test_corrupted_supplementary_cohort_cannot_publish_ambiguous_comparison_pric
 
 def test_existing_exact_v2_canonical_is_reused_without_rewriting_history(make_variant):
     first = make_variant("left")
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=first.category,
         brand=first.brand,
         model=first.model,
@@ -407,7 +407,7 @@ def test_existing_exact_v2_canonical_is_reused_without_rewriting_history(make_va
     assert product.identity_key == first.identity_hash
     assert "comparison_contract" not in product.attributes
     assert price_summary(product)["store_count"] == 1
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
 
 
 def test_registration_is_identity_and_price_scope(make_variant):
@@ -474,7 +474,7 @@ def test_missing_required_phone_identity_never_auto_merges(make_variant, field):
     review = match_variant(left, use_llm=False)
     assert review.reason == "exact_identity_incomplete"
     assert field in review.evidence["missing"]
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_non_iphone_registration_does_not_block_catalog_or_price(make_variant):
@@ -504,7 +504,7 @@ def test_same_source_store_creates_one_canonical_with_an_honest_store_count(make
     assert other.product_id == decision.product_id
     assert decision.evidence["independent_store_count"] == 1
     assert price_summary(decision.product)["store_count"] == 1
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
 
 
 @pytest.mark.parametrize(
@@ -560,7 +560,7 @@ def test_equivalent_historical_clothing_color_key_requires_reverification(make_v
     new = make_variant("left", category="clothing", colorway="black")
     make_variant("right", category="clothing", colorway="مشکی")
     old_attrs = {**new.attributes, "colorway": "black"}
-    old = BaseProduct.objects.create(
+    old = CatalogProduct.objects.create(
         category=new.category,
         title=new.title,
         brand=new.brand,
@@ -571,7 +571,7 @@ def test_equivalent_historical_clothing_color_key_requires_reverification(make_v
     review = match_variant(new, use_llm=False)
     assert review.reason == "exact_canonical_reverification"
     assert review.suggested_product_id == old.pk
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
 
 
 def test_deferred_peer_cannot_be_reassigned_by_another_store(make_variant):
@@ -584,7 +584,7 @@ def test_deferred_peer_cannot_be_reassigned_by_another_store(make_variant):
     assert match_variant(left, use_llm=False).pk == review.pk
     left.refresh_from_db()
     assert left.product_id is None
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
 
 
 def test_incomplete_identity_uses_no_provider_even_when_requested(make_variant, monkeypatch):
@@ -598,7 +598,7 @@ def test_incomplete_identity_uses_no_provider_even_when_requested(make_variant, 
     assert not any(key.startswith("llm") for key in review.evidence)
     variant.refresh_from_db()
     assert "registration" not in variant.attributes
-    assert variant.product_id is None and not BaseProduct.objects.exists()
+    assert variant.product_id is None and not CatalogProduct.objects.exists()
 
 
 def test_complete_exact_match_uses_no_model_calls(make_variant, monkeypatch):
@@ -616,7 +616,7 @@ def test_complete_exact_match_uses_no_model_calls(make_variant, monkeypatch):
     assert peer.product_id == decision.product_id
     later = make_variant("third")
     assert match_variant(later).product_id == decision.product_id
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
 
 
 def test_legacy_full_analysis_flag_does_not_call_model_or_change_peer_evidence(
@@ -635,7 +635,7 @@ def test_legacy_full_analysis_flag_does_not_call_model_or_change_peer_evidence(
     peer_decision = MatchDecision.objects.get(variant=peer)
     assert peer_decision.evidence["source_evidence"]["variant_id"] == peer.pk
     assert not any(key.startswith("llm") for key in peer_decision.evidence)
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
 
 
 def test_complete_identity_without_snapshot_cannot_auto_merge(make_variant, monkeypatch):
@@ -645,7 +645,7 @@ def test_complete_identity_without_snapshot_cannot_auto_merge(make_variant, monk
         "matching.exact_catalog.evidence_snapshot_for_variant", lambda *_: {"status": "missing"}
     )
     assert match_variant(variant, use_llm=False).reason == "exact_source_evidence_missing"
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_audit_and_review_recheck_are_bounded_and_audit_is_read_only(make_variant):
@@ -659,11 +659,11 @@ def test_audit_and_review_recheck_are_bounded_and_audit_is_read_only(make_varian
     data = json.loads(output.getvalue())
     assert data["complete_independent_groups"] == 1
     assert data["source_evidence_verified"] == 2
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
     assert ReviewTask.objects.filter(status="pending").count() == 1
     result = match_pending_variants(limit=1, use_llm=False, include_reviewed=True)
     assert result == {"processed": 1, "selected": 1}
-    assert BaseProduct.objects.count() == 1
+    assert CatalogProduct.objects.count() == 1
     assert MatchDecision.objects.count() == 2
 
 
@@ -692,7 +692,7 @@ def test_audit_preview_separates_ready_groups_from_blocked_or_out_of_scope_rows(
     assert preview["groups_by_outcome"] == {"would_create": 3}
     assert preview["candidate_group_examples"][0]["variant_ids"] == [first.pk, second.pk]
     assert any(row["variant_id"] == incomplete.pk for row in preview["blocked_variant_examples"])
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
     assert not MatchDecision.objects.exists()
     assert ReviewTask.objects.filter(status="deferred").count() == 1
 
@@ -711,7 +711,7 @@ def test_audit_preview_distinguishes_existing_catalog_from_legacy_color_candidat
     unlinked = make_variant("another")
     clothing = make_variant("left", category="clothing", sku="shirt", colorway="black")
     legacy_attrs = {**clothing.attributes, "colorway": "black"}
-    legacy = BaseProduct.objects.create(
+    legacy = CatalogProduct.objects.create(
         category=clothing.category,
         title=clothing.title,
         brand=clothing.brand,
@@ -732,7 +732,7 @@ def test_audit_preview_distinguishes_existing_catalog_from_legacy_color_candidat
     assert examples["exact_canonical_reverification"]["canonical_candidate_ids"] == [legacy.pk]
     unlinked.refresh_from_db()
     assert unlinked.product_id is None
-    assert BaseProduct.objects.count() == 2
+    assert CatalogProduct.objects.count() == 2
     assert MatchDecision.objects.count() == 2
 
 
@@ -744,7 +744,7 @@ def test_batch_finishes_without_any_model_calls(make_variant, monkeypatch):
     )
     assert match_pending_variants(limit=2, use_llm=True) == {"processed": 2, "selected": 2}
     assert ReviewTask.objects.filter(reason="exact_identity_incomplete").count() == 2
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_adaptive_backlog_can_resume_after_variant_id(make_variant):

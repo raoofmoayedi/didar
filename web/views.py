@@ -21,7 +21,7 @@ from django.views.decorators.http import require_GET, require_POST, require_safe
 
 from catalog.colors import color_matches, normalize_color
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     CrawlRun,
     InteractionEvent,
@@ -31,9 +31,9 @@ from catalog.models import (
     Offer,
     ProductRating,
     Report,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import CLOTHING_ATTRIBUTES, LABELS, PROFILES, UNKNOWN, normalize_text
@@ -305,7 +305,7 @@ def product_thumbnail(request, key, version):
 
 def _build_home_catalog_context():
     categories = list(Category.objects.filter(catalog_categories()).order_by("order", "pk"))
-    active_products = BaseProduct.objects.filter(public_catalog_products(), is_active=True)
+    active_products = CatalogProduct.objects.filter(public_catalog_products(), is_active=True)
     # The shortlist already reads the lightweight membership of all products.
     # Count categories from that same read instead of planning a separate
     # aggregate over catalog visibility. Price-bearing public candidates
@@ -331,7 +331,7 @@ def _build_home_catalog_context():
             .values_list("pk", "category_id", "is_demo", "has_recorded_price")
         )
     canonical_counts = Counter(row[1] for row in candidates)
-    # Digital browsing shows one card per active BaseProduct and one per
+    # Digital browsing shows one card per active CatalogProduct and one per
     # independently visible, unlinked source offer. Counting only base products
     # would advertise an empty category even when it contains thousands of cards.
     unlinked_categories = {
@@ -473,7 +473,7 @@ def _ranked_catalog_page(products, sources, request, sort):
     items = [*products, *sources]
 
     def amount(item):
-        if isinstance(item, BaseProduct):
+        if isinstance(item, CatalogProduct):
             return item.display_price
         if isinstance(item, ClothingGroup):
             return item.min_price if item.has_eligible_price else item.observed_price
@@ -485,7 +485,7 @@ def _ranked_catalog_page(products, sources, request, sort):
     elif sort == "newest":
         items.sort(
             key=lambda item: (
-                item.created_at if isinstance(item, BaseProduct)
+                item.created_at if isinstance(item, CatalogProduct)
                 else max(option.offer.last_seen_at for option in item.options)
                 if isinstance(item, ClothingGroup) else item.last_seen_at
             ),
@@ -582,8 +582,8 @@ def search_data(request, category_slug=None, *, page_first=False, unified=False)
             products.effective_sort,
         )
         products.catalog_page = catalog_page
-        base_items = [item for item in catalog_page if isinstance(item, BaseProduct)]
-        source_items = [item for item in catalog_page if not isinstance(item, BaseProduct)]
+        base_items = [item for item in catalog_page if isinstance(item, CatalogProduct)]
+        source_items = [item for item in catalog_page if not isinstance(item, CatalogProduct)]
         representatives = [
             item.representative if isinstance(item, ClothingGroup) else item
             for item in source_items
@@ -710,7 +710,7 @@ def _search_facets(category_ids=()):
     timeout = settings.CATALOG_PUBLIC_CACHE_SECONDS
     if timeout and (facets := cache.get(key)) is not None:
         return facets
-    brands = BaseProduct.objects.filter(public_catalog_products(), is_active=True)
+    brands = CatalogProduct.objects.filter(public_catalog_products(), is_active=True)
     source_brands = public_observed_offers(unlinked_only=True)
     if category_ids:
         brands = brands.filter(category_id__in=category_ids)
@@ -722,7 +722,7 @@ def _search_facets(category_ids=()):
         key = normalize_search_brand(brand)
         if key not in UNKNOWN and key != "other":
             brand_labels.setdefault(key, brand.strip())
-    variants = SourceVariant.objects.filter(
+    variants = RetailerVariant.objects.filter(
         is_current=True,
         page__source__enabled=True,
         page__source__store_id=OuterRef("pk"),
@@ -785,7 +785,7 @@ def search(request, category_slug=None):
     catalog_page = getattr(products, "catalog_page", None)
     catalog_cards = [
         {
-            "kind": "product" if isinstance(item, BaseProduct)
+            "kind": "product" if isinstance(item, CatalogProduct)
             else "clothing" if isinstance(item, ClothingGroup) else "offer",
             "item": item,
         }
@@ -847,7 +847,7 @@ def history_chart(rows):
 @require_GET
 def product_detail(request, pk):
     product = (
-        BaseProduct.objects.filter(live_products(), pk=pk, is_active=True)
+        CatalogProduct.objects.filter(live_products(), pk=pk, is_active=True)
         .select_related("category", "family")
         .first()
     )
@@ -974,7 +974,7 @@ def product_detail(request, pk):
     )
     if settings.CATALOG_HIDE_UNPRICED:
         color_options = [option for option in color_options if option.get("price") is not None]
-    siblings = BaseProduct.objects.filter(
+    siblings = CatalogProduct.objects.filter(
         public_catalog_products(), is_active=True, category=product.category
     ).exclude(pk=product.pk)
     if product.family_id:
@@ -1026,7 +1026,7 @@ def product_detail(request, pk):
 @login_required
 def rate_product(request, pk):
     product = get_object_or_404(
-        BaseProduct.objects.filter(public_catalog_products()), pk=pk, is_active=True, is_demo=False
+        CatalogProduct.objects.filter(public_catalog_products()), pk=pk, is_active=True, is_demo=False
     )
     try:
         score = int(request.POST.get("score", ""))
@@ -1059,7 +1059,7 @@ def compare(request):
             elif len(ids) < 2:
                 error = "برای مقایسه دست‌کم دو محصول انتخاب کنید."
             else:
-                found = BaseProduct.objects.filter(
+                found = CatalogProduct.objects.filter(
                     public_catalog_products(), pk__in=ids, is_active=True
                 ).select_related("category")
                 by_id = {product.pk: product for product in found}
@@ -1207,7 +1207,7 @@ def store_detail(request, slug):
 
     store = get_object_or_404(Store.objects.filter(live_data()), slug=slug, is_active=True)
     # All public offers already include linked and unlinked variants. Listing
-    # a second set of BaseProducts repeats the same items and may show another
+    # a second set of CatalogProducts repeats the same items and may show another
     # merchant's cheaper price on this store's page.
     now = timezone.now()
     page = store_observed_offer_page(
@@ -1441,10 +1441,10 @@ def operations(request):
             | Q(reason__icontains=data["q"])
         )
     review_page = Paginator(filtered, 12).get_page(request.GET.get("page"))
-    products = BaseProduct.objects.filter(live_data(), is_active=True).order_by("title", "pk")
+    products = CatalogProduct.objects.filter(live_data(), is_active=True).order_by("title", "pk")
     stats = {
         "products": products.count(),
-        "variants": SourceVariant.objects.filter(is_current=True).count(),
+        "variants": RetailerVariant.objects.filter(is_current=True).count(),
         "reviews": reviews.filter(status="pending").count(),
         "deferred": reviews.filter(status="deferred").count(),
         "reports": Report.objects.filter(status="new").count(),
@@ -1482,7 +1482,7 @@ def merge(request):
     from matching.services import merge_products
 
     try:
-        visible_products = BaseProduct.objects.filter(live_data(), is_active=True)
+        visible_products = CatalogProduct.objects.filter(live_data(), is_active=True)
         source = get_object_or_404(visible_products, pk=request.POST.get("source"))
         target = get_object_or_404(visible_products, pk=request.POST.get("target"))
         if source.pk == target.pk:
@@ -1659,7 +1659,7 @@ def api_search(request):
 @require_GET
 def api_product(request, pk):
     product = (
-        BaseProduct.objects.select_related("category")
+        CatalogProduct.objects.select_related("category")
         .filter(live_products(), pk=pk, is_active=True)
         .first()
     )
@@ -1713,7 +1713,7 @@ def api_product(request, pk):
 
 @require_GET
 def api_history(request, pk):
-    product = BaseProduct.objects.filter(live_products(), pk=pk, is_active=True).first()
+    product = CatalogProduct.objects.filter(live_products(), pk=pk, is_active=True).first()
     if product is None:
         return JsonResponse({"error": "product_not_found"}, status=404)
     form = OfferFilterForm(request.GET)

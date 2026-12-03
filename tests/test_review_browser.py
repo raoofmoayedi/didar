@@ -10,16 +10,16 @@ from django.db import connections
 from django.urls import reverse
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchLabel,
     Offer,
     PageSnapshot,
-    PriceObservation,
-    ProductPage,
+    PriceRecord,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import identity_key
@@ -44,9 +44,9 @@ def review_browser_catalog(transactional_db, settings):
         adapter="inline",
     )
     attrs = {"storage_gb": 128, "ram_gb": 8, "network": "5g", "package": "standard"}
-    BaseProduct.objects.bulk_create(
+    CatalogProduct.objects.bulk_create(
         [
-            BaseProduct(
+            CatalogProduct(
                 category=category,
                 title=f"AAA Earlier synthetic phone {index:03}",
                 brand="TEST",
@@ -58,7 +58,7 @@ def review_browser_catalog(transactional_db, settings):
             for index in range(110)
         ]
     )
-    target = BaseProduct.objects.create(
+    target = CatalogProduct.objects.create(
         category=category,
         title="ZZZ Tail target Alpha 5G 128GB",
         brand="TEST",
@@ -68,7 +68,7 @@ def review_browser_catalog(transactional_db, settings):
         is_demo=True,
     )
     conflict_attrs = {**attrs, "storage_gb": 256}
-    conflict = BaseProduct.objects.create(
+    conflict = CatalogProduct.objects.create(
         category=category,
         title="ZZZ Conflict target Alpha 5G 256GB",
         brand="TEST",
@@ -79,13 +79,13 @@ def review_browser_catalog(transactional_db, settings):
     )
 
     def create_task(name, attributes):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source,
             external_id=name,
             url=f"https://review.example.test/{name}",
             title=f"داده ساختگی آزمون {name}",
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id=name,
             category=category,
@@ -134,7 +134,7 @@ def review_browser_catalog(transactional_db, settings):
             availability="unknown",
             registration="unknown",
         )
-        PriceObservation.objects.create(
+        PriceRecord.objects.create(
             offer=offer,
             snapshot=snapshot,
             price_toman=None,
@@ -222,7 +222,7 @@ def audit_state(task_id, variant_id):
 
     def read():
         try:
-            variant = SourceVariant.objects.get(pk=variant_id)
+            variant = RetailerVariant.objects.get(pk=variant_id)
             return {
                 "status": ReviewTask.objects.get(pk=task_id).status,
                 "product_id": variant.product_id,

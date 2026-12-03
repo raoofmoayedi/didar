@@ -6,13 +6,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchDecision,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.services.search import search_products
@@ -28,13 +28,13 @@ def make_offer(settings):
     source = Source.objects.create(store=store, key="search-shop", base_url="https://shop.example")
 
     def create(title="گوشی آیفون 13 باظرفیت 128", model="", **offer_values):
-        number = ProductPage.objects.count() + 1
-        page = ProductPage.objects.create(
+        number = RetailerProductPage.objects.count() + 1
+        page = RetailerProductPage.objects.create(
             source=source,
             external_id=str(number),
             url=f"https://shop.example/product/{number}",
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id="one",
             category=category,
@@ -65,7 +65,7 @@ def test_unlinked_merchant_offer_is_searchable_without_creating_product(make_off
     assert offer.variant.product_id is None
     assert offer.variant.status == "review"
     assert offer.last_seen_at == before_seen
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
     assert not MatchDecision.objects.exists()
 
 
@@ -220,7 +220,7 @@ def test_source_offer_pagination_and_price_sort(make_offer, client):
 def test_linked_offers_are_not_duplicated_in_source_results(make_offer):
     offer = make_offer()
     variant = offer.variant
-    variant.product = BaseProduct.objects.create(
+    variant.product = CatalogProduct.objects.create(
         category=variant.category,
         title="iPhone 13",
         model="iphone 13",
@@ -246,7 +246,7 @@ def test_public_price_cards_hide_unknown_type_but_preserve_installment_warning(m
     assert offer.price_kind == "unknown"
 
     variant = offer.variant
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title=variant.title,
         model=variant.model,

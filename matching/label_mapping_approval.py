@@ -6,7 +6,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from catalog.models import PageSnapshot, PriceObservation, ReviewTask, Source, SourceVariant
+from catalog.models import PageSnapshot, PriceRecord, RetailerVariant, ReviewTask, Source
 from catalog.profiles import EXACT_FIELDS
 from ingestion.approved_identity_mapping import normalize_source_label
 from ingestion.identity_evidence import snapshot_identity_evidence
@@ -41,7 +41,7 @@ def approve_identity_label_mapping(review_id, label, field, *, actor=None):
             .get(pk=original["variant__page__source_id"])
         )
         variant = (
-            SourceVariant.objects.select_for_update(of=("self",))
+            RetailerVariant.objects.select_for_update(of=("self",))
             .select_related("category", "page__source__store")
             .get(pk=original["variant_id"])
         )
@@ -116,7 +116,7 @@ def approve_identity_label_mapping(review_id, label, field, *, actor=None):
         )
         if (
             original_snapshot is None
-            or not PriceObservation.objects.filter(
+            or not PriceRecord.objects.filter(
                 pk=recorded.get("observation_id"),
                 offer__variant=variant,
                 snapshot=original_snapshot,

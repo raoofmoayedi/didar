@@ -13,7 +13,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from catalog.models import ProductPage, SourceVariant
+from catalog.models import RetailerProductPage, RetailerVariant
 from catalog.profiles import UNKNOWN, normalize_text
 from ingestion.money import parse_money
 from ingestion.retailer_claims import condition_claim, stock_claim
@@ -344,12 +344,12 @@ def build_reference_report(plan, *, now=None):
     validate_reference_plan(plan)
     now = now or timezone.now()
     page_ids = sorted({pk for case in plan["cases"] for pk in case["page_ids"]})
-    pages = ProductPage.objects.select_related("source__store").in_bulk(page_ids)
+    pages = RetailerProductPage.objects.select_related("source__store").in_bulk(page_ids)
     absent = set(page_ids) - pages.keys()
     if absent:
         raise ValueError(f"Unknown page IDs: {sorted(absent)}")
     variants = list(
-        SourceVariant.objects.filter(page_id__in=page_ids, is_current=True)
+        RetailerVariant.objects.filter(page_id__in=page_ids, is_current=True)
         .select_related("page__source__store", "category", "product")
         .order_by("page_id", "pk")
     )

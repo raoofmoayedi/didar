@@ -4,7 +4,7 @@ from collections import Counter
 
 from django.core.management.base import BaseCommand
 
-from catalog.models import BaseProduct
+from catalog.models import CatalogProduct
 from catalog.services.observed_pricing import public_observed_offers
 from catalog.services.visibility import public_catalog_products, public_visibility_scope
 from ingestion.product_images import cached_image_file
@@ -20,7 +20,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         with public_visibility_scope():
             urls = set(
-                BaseProduct.objects.filter(public_catalog_products(), is_active=True)
+                CatalogProduct.objects.filter(public_catalog_products(), is_active=True)
                 .exclude(image_url="")
                 .order_by()
                 .values_list("image_url", flat=True)

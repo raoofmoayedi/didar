@@ -2,13 +2,13 @@ import pytest
 from django.urls import reverse
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
     ProductFamily,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import identity_key
@@ -28,7 +28,7 @@ def family_catalog(db):
     ):
         attrs = {"storage_gb": capacity, "ram_gb": ram, "package": "standard"}
         if product is None:
-            product = BaseProduct.objects.create(
+            product = CatalogProduct.objects.create(
                 category=category,
                 family=family,
                 title=f"Galaxy A17 {capacity}/{ram}",
@@ -38,10 +38,10 @@ def family_catalog(db):
                 identity_key=identity_key("phone", "samsung", "a17", attrs),
             )
         if page is None:
-            page = ProductPage.objects.create(
+            page = RetailerProductPage.objects.create(
                 source=source, external_id=str(product.pk), url=f"https://shop.example/{product.pk}"
             )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id=f"{capacity}-{ram}-{registration}-{color}",
             category=category,
@@ -171,7 +171,7 @@ def test_offer_variant_navigation_uses_same_source_page_only(client, family_cata
     first, second, first_offer, second_offer = family_catalog
     source = second_offer.variant.page.source
     page = first_offer.variant.page
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="red",
         category=first.category,

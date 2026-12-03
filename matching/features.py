@@ -104,21 +104,21 @@ def retrieve_candidates(variant, limit=25):
     """Rank category candidates by brand/model, identity features and lexical title."""
     from django.db.models import Case, IntegerField, Value, When
 
-    from catalog.models import BaseProduct
+    from catalog.models import CatalogProduct
 
     canonical_brand, canonical_model = normalize_brand(variant.brand), normalize_text(variant.model)
     exact_key = identity_key(
         variant.category.slug, canonical_brand, canonical_model, variant.attributes
     )
     exact = (
-        BaseProduct.objects.filter(
+        CatalogProduct.objects.filter(
             category_id=variant.category_id, is_active=True, identity_key=exact_key
         )
         .select_related("category")
         .first()
     )
     pool = (
-        BaseProduct.objects.filter(category_id=variant.category_id, is_active=True)
+        CatalogProduct.objects.filter(category_id=variant.category_id, is_active=True)
         .annotate(
             retrieval_priority=Case(
                 When(brand__iexact=canonical_brand, model__iexact=canonical_model, then=Value(3)),

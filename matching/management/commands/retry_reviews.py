@@ -4,7 +4,7 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from catalog.models import Source, SourceVariant
+from catalog.models import RetailerVariant, Source
 from matching.services import match_variant
 
 
@@ -25,7 +25,7 @@ class Command(BaseCommand):
             if not sources.exists():
                 raise CommandError("Unknown, disabled or demo source")
         variants = (
-            SourceVariant.objects.filter(
+            RetailerVariant.objects.filter(
                 page__source__in=sources,
                 is_current=True,
                 human_verified=False,

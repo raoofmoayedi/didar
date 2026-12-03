@@ -35,12 +35,12 @@ baseline: ۳۴۲ محصول واقعی فعال، شامل ۸۸ موبایل؛ �
 
 | موجودیت | معنی و مرز |
 |---|---|
-| ProductPage | صفحهٔ منبع با کلید source/external_id؛ یک صفحه ممکن است چند واریانت داشته باشد |
-| SourceVariant | انتخاب مشخص منبع با revision؛ برای هر page/external_id فقط یک نسخهٔ جاری |
-| BaseProduct | یک هویت فنی قابل مقایسه؛ نه یک عنوان مشابه یا یک URL |
+| RetailerProductPage | صفحهٔ منبع با کلید source/external_id؛ یک صفحه ممکن است چند واریانت داشته باشد |
+| RetailerVariant | انتخاب مشخص منبع با revision؛ برای هر page/external_id فقط یک نسخهٔ جاری |
+| CatalogProduct | یک هویت فنی قابل مقایسه؛ نه یک عنوان مشابه یا یک URL |
 | ProductFamily | گروه مرور مدل؛ ظرفیت‌ها را کنار هم قرار می‌دهد و قیمت آن‌ها را یکی نمی‌کند |
 | Offer | قیمت و شرایط همان نسخه نزد سایت؛ merchant_name نام فروشندهٔ marketplace است |
-| PriceObservation | مشاهدهٔ قیمت و شرایط با زمان و پیوند شاهد؛ تاریخچه پاک نمی‌شود |
+| PriceRecord | مشاهدهٔ قیمت و شرایط با زمان و پیوند شاهد؛ تاریخچه پاک نمی‌شود |
 
 پشتوانهٔ موجودیت‌ها: [models.py](../catalog/models.py). قواعد هویت: [profiles.py](../catalog/profiles.py) و [matching/services.py](../matching/services.py).
 

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from bs4 import BeautifulSoup
 
-from catalog.models import BaseProduct, Category, Offer, Source, Store
+from catalog.models import CatalogProduct, Category, Offer, Source, Store
 from catalog.profiles import missing_identity
 from catalog.services.pricing import price_summary
 from ingestion.http import CrawlError, bounded_gzip
@@ -420,7 +420,7 @@ def test_explicit_synthetic_cross_store_match_capacity_split_images_and_registra
     assert variants[0].product_id == variants[1].product_id
     assert variants[2].product_id != variants[0].product_id
     assert variants[3].product_id == variants[0].product_id
-    assert BaseProduct.objects.count() == 2
+    assert CatalogProduct.objects.count() == 2
     product = variants[0].product
     assert product.image_url and not product.is_demo
     assert "source_identity" not in product.attributes

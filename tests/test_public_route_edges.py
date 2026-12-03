@@ -4,14 +4,14 @@ import pytest
 from django.urls import reverse
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     InteractionEvent,
     Offer,
-    ProductPage,
     Report,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 
@@ -25,7 +25,7 @@ def public_market():
     source = Source.objects.create(
         store=store, key="route-source", base_url="https://store.example/", adapter="import"
     )
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="گوشی NOVA P1",
         brand="NOVA",
@@ -33,10 +33,10 @@ def public_market():
         attributes={"storage_gb": 128, "ram_gb": 8},
         identity_key="route-product",
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="p1", url="https://store.example/p1"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="v1",
         category=category,

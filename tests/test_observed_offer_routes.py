@@ -7,17 +7,17 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     InteractionEvent,
     MatchDecision,
     Offer,
     PageSnapshot,
-    PriceObservation,
-    ProductPage,
+    PriceRecord,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 
@@ -32,10 +32,10 @@ def pending_offer(settings):
     source = Source.objects.create(
         store=store, key="observed-shop", base_url="https://store.example"
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="one", url="https://store.example/product/one", title="صفحهٔ گوشی"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         external_id="one",
         category=category,
@@ -120,7 +120,7 @@ def test_home_displays_pending_category_fallback_without_confirming_match(client
         assert "۲۰,۰۰۰,۰۰۰" in html
         assert "تطبیق مشخصات بررسی نشده" not in html
         assert "پیشنهادهای فروشگاه‌ها" not in html
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
     pending_offer.variant.refresh_from_db()
     assert pending_offer.variant.status == "review"
 
@@ -129,7 +129,7 @@ def test_brand_filter_uses_public_store_listings_in_each_category(client, pendin
     phone = pending_offer.variant.category
     laptop = Category.objects.create(slug="laptop", name="لپ‌تاپ")
     for category, brand in ((phone, "سامسونگ"), (phone, "Xiaomi"), (phone, "other"), (laptop, "ASUS")):
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=pending_offer.variant.page,
             external_id=brand,
             category=category,
@@ -174,7 +174,7 @@ def test_brand_facets_follow_every_digital_category_and_inferred_query(client, p
     ]
     for slug, label, brand in categories[1:]:
         category = Category.objects.create(slug=slug, name=label)
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=pending_offer.variant.page, external_id=slug, category=category,
             title=f"{label} {brand}", brand=brand, model=f"{brand} test",
             identity_hash=f"facets-{slug}",
@@ -207,7 +207,7 @@ def test_offer_shows_original_store_specifications(client, pending_offer):
             }
         },
     )
-    PriceObservation.objects.create(
+    PriceRecord.objects.create(
         offer=pending_offer,
         snapshot=snapshot,
         price_toman=pending_offer.price_toman,
@@ -247,7 +247,7 @@ def test_unmatched_visit_keeps_safe_redirect_without_creating_product_interactio
     response = client.post(reverse("visit_offer", args=[pending_offer.pk]))
     assert response.status_code == 302 and response.url == pending_offer.variant.page.url
     assert not InteractionEvent.objects.exists()
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
     assert pending_offer.variant.reviews.get().status == "pending"
 
 
@@ -270,7 +270,7 @@ def test_offer_chart_only_uses_comparable_cash_observations(client, pending_offe
             (2, 4, "in_stock", {"color": "black"}),
         )
     ):
-        PriceObservation.objects.create(
+        PriceRecord.objects.create(
             offer=pending_offer,
             price_toman=price,
             availability=availability,
@@ -285,7 +285,7 @@ def test_offer_chart_only_uses_comparable_cash_observations(client, pending_offe
 
 def test_linked_visit_still_records_the_product_interaction(client, pending_offer):
     variant = pending_offer.variant
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title=variant.title,
         brand=variant.brand,
@@ -380,13 +380,13 @@ def test_raw_offer_visibility_retains_source_seller_and_observation_guards(
 
 def test_store_uses_single_catalog_pagination(client, pending_offer):
     for index in range(24):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=pending_offer.variant.page.source,
             external_id=f"more-{index}",
             url=f"https://store.example/product/more-{index}",
             title=f"More {index}",
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id=f"more-{index}",
             category=pending_offer.variant.category,

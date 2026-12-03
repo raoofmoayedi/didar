@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 from django.core.management import call_command
 
-from catalog.models import Category, ProductPage, ReviewTask, Source, SourceVariant, Store
+from catalog.models import Category, RetailerProductPage, RetailerVariant, ReviewTask, Source, Store
 
 
 @pytest.mark.django_db
@@ -29,10 +29,10 @@ def test_retry_reviews_excludes_human_old_disabled_and_demo_and_dry_run_is_read_
         source = Source.objects.create(
             key=f"source-{number}", store=store, enabled=not changes.pop("disabled", False)
         )
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id="1", url="https://example.com/p"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id="1",
             category=category,

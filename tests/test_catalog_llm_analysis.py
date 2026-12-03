@@ -1,6 +1,6 @@
 import pytest
 
-from catalog.models import BaseProduct, Category, ReviewTask, Source, Store
+from catalog.models import CatalogProduct, Category, ReviewTask, Source, Store
 from ingestion.services import ingest_record
 from matching.tasks import analyze_current_catalog
 
@@ -27,7 +27,7 @@ def variants():
             "variants": [{"external_id": "sku", "price": 100, "currency": "IRT"}],
         }
         result.append(ingest_record(source, record)[0])
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title=result[1].title,
         brand=result[1].brand,

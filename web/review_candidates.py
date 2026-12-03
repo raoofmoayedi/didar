@@ -17,7 +17,7 @@ from catalog.comparison_identity import (
     comparison_conflicts,
     is_comparison_catalog,
 )
-from catalog.models import BaseProduct
+from catalog.models import CatalogProduct
 from catalog.profiles import normalize_brand, normalize_text
 from catalog.services.visibility import live_data
 from matching.features import hard_conflicts, missing, pair_features
@@ -28,7 +28,7 @@ RANKING_LABEL = "امتیاز شباهت برای مرتب‌سازی؛ احتم
 def candidate_products(variant):
     """The complete active category in the variant's live/demo partition."""
     return (
-        BaseProduct.objects.filter(
+        CatalogProduct.objects.filter(
             live_data(),
             category_id=variant.category_id,
             is_active=True,

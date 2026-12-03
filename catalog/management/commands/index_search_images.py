@@ -8,7 +8,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from PIL import Image, ImageOps
 
-from catalog.models import BaseProduct, SourceVariant
+from catalog.models import CatalogProduct, RetailerVariant
 from catalog.services.visibility import live_data
 from catalog.services.visual_search import (
     DIMENSIONS,
@@ -42,13 +42,13 @@ class Command(BaseCommand):
         except (OSError, ValueError, KeyError, EOFError, BadZipFile):
             old, vectors = {}, None
 
-        source_photos = SourceVariant.objects.filter(
+        source_photos = RetailerVariant.objects.filter(
             live_data("page__source__store__"),
             is_current=True,
             page__source__enabled=True,
             page__source__store__is_active=True,
         )
-        product_photos = BaseProduct.objects.filter(live_data(), is_active=True)
+        product_photos = CatalogProduct.objects.filter(live_data(), is_active=True)
         urls = set(source_photos.exclude(image_url="").values_list("image_url", flat=True))
         urls.update(product_photos.exclude(image_url="").values_list("image_url", flat=True))
 

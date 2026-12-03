@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from PIL import Image
 
-from catalog.models import SourceVariant
+from catalog.models import RetailerVariant
 
 from .http import CrawlError, SafeHTTPClient, validate_source_url
 
@@ -108,7 +108,7 @@ def cache_source_images(source):
     if not settings.CRAWL_IMAGE_DOWNLOAD_ENABLED:
         return {"status": "disabled", "downloaded": 0}
     urls = set(
-        SourceVariant.objects.filter(page__source=source, is_current=True)
+        RetailerVariant.objects.filter(page__source=source, is_current=True)
         .exclude(image_url="")
         .values_list("image_url", flat=True)
     )

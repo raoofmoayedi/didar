@@ -20,12 +20,12 @@ from catalog.comparison_identity import (
     is_comparison_catalog,
 )
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     MatchDecision,
     MatchLabel,
     ProductFamily,
+    RetailerVariant,
     ReviewTask,
-    SourceVariant,
 )
 from catalog.profiles import identity_key, normalize_brand, normalize_text
 from matching.features import entity, hard_conflicts, missing, retrieve_candidates
@@ -66,7 +66,7 @@ def _validate_cluster(values):
 
     values = list(values)
     canonicals = [
-        value for value in values if isinstance(value, BaseProduct) and is_comparison_catalog(value)
+        value for value in values if isinstance(value, CatalogProduct) and is_comparison_catalog(value)
     ]
     if canonicals:
         # Canonical comparison keys deliberately exclude supplementary fields.
@@ -87,7 +87,7 @@ def _validate_cluster(values):
                 not current.eligible
                 or key is not None
                 and (category != current.category or key != current.key)
-                or isinstance(value, BaseProduct)
+                or isinstance(value, CatalogProduct)
                 and is_comparison_catalog(value)
                 and value.identity_key != current.key
             ):
@@ -128,7 +128,7 @@ def _validate_cluster(values):
 
 def _locked(variant):
     value = (
-        SourceVariant.objects.select_for_update(of=("self",))
+        RetailerVariant.objects.select_for_update(of=("self",))
         .select_related("category", "page__source__store")
         .get(pk=variant.pk)
     )
@@ -141,14 +141,14 @@ def _validate_pair(variant, product, *, cluster=True):
     if not product.is_active:
         raise ValidationError("کالای مقصد غیرفعال است.")
     source_is_demo = (
-        variant.page.source.store.is_demo if isinstance(variant, SourceVariant) else variant.is_demo
+        variant.page.source.store.is_demo if isinstance(variant, RetailerVariant) else variant.is_demo
     )
     if product.is_demo != source_is_demo:
         raise ValidationError("دادهٔ نمایشی و واقعی را نمی‌توان به یکدیگر مرتبط کرد.")
     from catalog.source_scope import compatible_source_member, is_source_scoped
 
-    if is_source_scoped(product) or (isinstance(variant, BaseProduct) and is_source_scoped(variant)):
-        if not isinstance(variant, SourceVariant) or not compatible_source_member(product, variant):
+    if is_source_scoped(product) or (isinstance(variant, CatalogProduct) and is_source_scoped(variant)):
+        if not isinstance(variant, RetailerVariant) or not compatible_source_member(product, variant):
             raise ValidationError("A source-scoped product cannot be merged across selected options.")
         if cluster and any(
             not compatible_source_member(product, member)
@@ -166,7 +166,7 @@ def _validate_pair(variant, product, *, cluster=True):
         if not left.eligible or left.key != right.key or right.key != product.identity_key:
             raise ValidationError("Exact comparison identity is incomplete or differs.")
         if (
-            isinstance(variant, SourceVariant)
+            isinstance(variant, RetailerVariant)
             and not source_is_demo
             and (left.package_basis != "declared" or left.profile_identifier)
         ):
@@ -310,7 +310,7 @@ def _automatic(variant, product, expected, *, method, score, evidence, version="
             raise ValidationError("وضعیت تطبیق هم‌زمان تغییر کرده است؛ دوباره بررسی کنید.")
         # Lock the canonical before validating its cluster, serializing assignments.
         product = (
-            BaseProduct.objects.select_for_update(of=("self",))
+            CatalogProduct.objects.select_for_update(of=("self",))
             .select_related("category")
             .get(pk=product.pk)
         )
@@ -330,7 +330,7 @@ def _automatic(variant, product, expected, *, method, score, evidence, version="
 
 
 def match_variant(variant, *, use_llm=False, full_llm_analysis=False):
-    variant = SourceVariant.objects.select_related("category", "page__source__store").get(
+    variant = RetailerVariant.objects.select_related("category", "page__source__store").get(
         pk=variant.pk
     )
     if not variant.is_current:
@@ -490,7 +490,7 @@ def approve_match(variant, product, *, actor=None, reason="", evidence=None):
     with transaction.atomic():
         variant = _locked(variant)
         product = (
-            BaseProduct.objects.select_for_update(of=("self",))
+            CatalogProduct.objects.select_for_update(of=("self",))
             .select_related("category")
             .get(pk=product.pk)
         )
@@ -527,7 +527,7 @@ def _catalog_product(variant, brand, model, attrs, key):
                 "title": (variant.brand + " " + variant.model).strip(),
             },
         )
-    product, created = BaseProduct.objects.get_or_create(
+    product, created = CatalogProduct.objects.get_or_create(
         identity_key=key,
         defaults={
             "category": variant.category,
@@ -540,7 +540,7 @@ def _catalog_product(variant, brand, model, attrs, key):
             "is_demo": variant.page.source.store.is_demo,
         },
     )
-    return BaseProduct.objects.select_for_update(of=("self",)).select_related("category").get(
+    return CatalogProduct.objects.select_for_update(of=("self",)).select_related("category").get(
         pk=product.pk
     ), created
 
@@ -644,7 +644,7 @@ def undo_decision(decision, *, actor=None, reason="", evidence=None):
         actual_variant_id = MatchDecision.objects.values_list("variant_id", flat=True).get(
             pk=decision.pk
         )
-        variant = _locked(SourceVariant(pk=actual_variant_id))
+        variant = _locked(RetailerVariant(pk=actual_variant_id))
         decision = MatchDecision.objects.select_for_update().get(pk=decision.pk)
         latest = variant.decisions.order_by("-pk").first()
         if decision.reverted_at or latest.pk != decision.pk:
@@ -658,7 +658,7 @@ def undo_decision(decision, *, actor=None, reason="", evidence=None):
         previous = None
         if before["product_id"]:
             previous = (
-                BaseProduct.objects.select_for_update(of=("self",))
+                CatalogProduct.objects.select_for_update(of=("self",))
                 .select_related("category")
                 .get(pk=before["product_id"])
             )
@@ -748,21 +748,21 @@ def merge_products(source, target, *, actor=None):
     with transaction.atomic():
         # Variant-first lock order matches approve/automatic/undo.
         variants = list(
-            SourceVariant.objects.select_for_update(of=("self",))
+            RetailerVariant.objects.select_for_update(of=("self",))
             .filter(product_id__in=[source.pk, target.pk], is_current=True)
             .select_related("category", "page__source__store")
             .order_by("pk")
         )
         products = {
             product.pk: product
-            for product in BaseProduct.objects.select_for_update(of=("self",))
+            for product in CatalogProduct.objects.select_for_update(of=("self",))
             .filter(pk__in=[source.pk, target.pk])
             .select_related("category")
             .order_by("pk")
         }
         source, target = products[source.pk], products[target.pk]
         current_ids = set(
-            SourceVariant.objects.filter(
+            RetailerVariant.objects.filter(
                 product_id__in=[source.pk, target.pk], is_current=True
             ).values_list("pk", flat=True)
         )

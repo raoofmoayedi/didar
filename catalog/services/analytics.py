@@ -1,9 +1,9 @@
-from catalog.models import BaseProduct, Category, CrawlRun, Offer, Report, ReviewTask, Store
+from catalog.models import CatalogProduct, Category, CrawlRun, Offer, Report, ReviewTask, Store
 
 
 def dashboard_stats():
     return {
-        "products": BaseProduct.objects.filter(is_active=True).count(),
+        "products": CatalogProduct.objects.filter(is_active=True).count(),
         "categories": Category.objects.count(),
         "stores": Store.objects.filter(is_active=True).count(),
         "offers": Offer.objects.count(),

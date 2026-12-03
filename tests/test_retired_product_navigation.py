@@ -5,13 +5,13 @@ from django.urls import reverse
 
 from catalog.comparison_identity import comparison_identity
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchLabel,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.services.observed_pricing import observed_price_quotes, replacement_source_offer
@@ -25,7 +25,7 @@ def retired_product():
     category = Category.objects.create(slug="television", name="TV")
     store = Store.objects.create(slug="retired-tv-store", name="TV store")
     source = Source.objects.create(store=store, key="retired-tv", base_url="https://shop.example")
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="123", url="https://shop.example/123"
     )
     attrs = {
@@ -37,7 +37,7 @@ def retired_product():
     }
     identity = comparison_identity("television", "sony", "example-75", attrs)
     assert identity.eligible
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="Sony 75 TV",
         brand="sony",
@@ -53,7 +53,7 @@ def retired_product():
         brand=product.brand,
         model=product.model,
     )
-    old = SourceVariant.objects.create(
+    old = RetailerVariant.objects.create(
         **shared,
         attributes=attrs,
         identity_hash="previous-tv",
@@ -64,7 +64,7 @@ def retired_product():
     Offer.objects.create(
         variant=old, seller=store, price_toman=299400000, availability="discontinued"
     )
-    new = SourceVariant.objects.create(
+    new = RetailerVariant.objects.create(
         **shared,
         attributes={k: v for k, v in attrs.items() if k != "panel"},
         identity_hash="current-tv",
@@ -131,15 +131,15 @@ def test_no_redirect_to_different_or_unavailable_identity(client, retired_produc
         offer.price_toman = None
         offer.save(update_fields=["price_toman"])
     elif reason == "other_assignment":
-        other = BaseProduct.objects.create(
+        other = CatalogProduct.objects.create(
             category=product.category,
             title="Other",
             brand=product.brand,
             model=product.model,
             identity_key="other-assignment",
         )
-        SourceVariant.objects.filter(pk=new.pk).update(revision=3)
-        SourceVariant.objects.create(
+        RetailerVariant.objects.filter(pk=new.pk).update(revision=3)
+        RetailerVariant.objects.create(
             page=old.page,
             external_id=old.external_id,
             category=old.category,
@@ -152,7 +152,7 @@ def test_no_redirect_to_different_or_unavailable_identity(client, retired_produc
             product=other,
         )
     elif reason == "current_member":
-        SourceVariant.objects.create(
+        RetailerVariant.objects.create(
             page=old.page,
             external_id="other-current",
             category=old.category,
@@ -175,7 +175,7 @@ def test_explicit_filter_is_not_silently_removed(client, retired_product):
 
 def test_multiple_successor_offers_are_not_resolved_arbitrarily(client, retired_product):
     product, old, new, offer = retired_product
-    previous = SourceVariant.objects.create(
+    previous = RetailerVariant.objects.create(
         page=old.page,
         external_id="another-sku",
         category=old.category,
@@ -188,7 +188,7 @@ def test_multiple_successor_offers_are_not_resolved_arbitrarily(client, retired_
         product=product,
     )
     Offer.objects.create(variant=previous, seller=offer.seller, price_toman=250000000)
-    current = SourceVariant.objects.create(
+    current = RetailerVariant.objects.create(
         page=old.page,
         external_id=previous.external_id,
         category=old.category,

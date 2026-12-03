@@ -5,14 +5,14 @@ from bs4 import BeautifulSoup
 from django.urls import reverse
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     InteractionEvent,
     Offer,
-    ProductPage,
     ProductRating,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import normalize_text
@@ -99,17 +99,17 @@ def market(db, settings, monkeypatch):
     source = Source.objects.create(key="rating-shop", store=store, base_url="https://shop.example")
     products = []
     for i, price in enumerate((30_000_000, 20_000_000, 10_000_000)):
-        product = BaseProduct.objects.create(
+        product = CatalogProduct.objects.create(
             category=category,
             title=f"گوشی Example P{i}",
             brand="example",
             model=f"p{i}",
             identity_key=f"sort-{i}",
         )
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(i), url=f"https://shop.example/{i}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=category,
             external_id="one",
@@ -286,10 +286,10 @@ def test_model_storage_bound_is_strict_and_uses_recorded_variants(client, market
     source = Source.objects.first()
     source_offers = []
     for size in (256, 512):
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=f"range-{size}", url=f"https://shop.example/range-{size}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=high.category,
             external_id="one",

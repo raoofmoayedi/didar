@@ -7,7 +7,7 @@ from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand
 from django.db.models import Exists, OuterRef
 
-from catalog.models import ReviewTask, SourceVariant
+from catalog.models import RetailerVariant, ReviewTask
 from catalog.services.observed_pricing import public_observed_offers
 from matching.exact_catalog import _source_proof, exact_identity_for
 from matching.services import match_variant
@@ -22,7 +22,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         scope = (
-            SourceVariant.objects.filter(
+            RetailerVariant.objects.filter(
                 pk__in=public_observed_offers(unlinked_only=True).order_by().values("variant_id"),
                 human_verified=False,
                 status__in=("unmatched", "review"),
@@ -77,7 +77,7 @@ class Command(BaseCommand):
                     "blocked": dict(blocked),
                     "ready_distinct_keys": len(keys),
                     "linked": (
-                        SourceVariant.objects.filter(pk__in=ids, product__isnull=False).count()
+                        RetailerVariant.objects.filter(pk__in=ids, product__isnull=False).count()
                         if options["apply"]
                         else 0
                     ),

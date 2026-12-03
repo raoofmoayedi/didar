@@ -9,7 +9,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from catalog.models import CrawlRun, Source, SourceVariant
+from catalog.models import CrawlRun, RetailerVariant, Source
 from catalog.services.search_registry import refresh_search_registry
 from catalog.services.visibility import live_data
 
@@ -135,7 +135,7 @@ def _mark_matching_failure(source_id, error, *, run_id=None, lease_token=None):
 
 def _pending_ids(source_id):
     return list(
-        SourceVariant.objects.filter(
+        RetailerVariant.objects.filter(
             page__source_id=source_id,
             is_current=True,
             product__isnull=True,

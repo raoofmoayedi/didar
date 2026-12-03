@@ -14,7 +14,7 @@ from catalog.comparison_identity import (
     compatible_catalog_member,
 )
 from catalog.exact_identity import EXACT_CONTRACT
-from catalog.models import BaseProduct, ReviewTask, SourceVariant
+from catalog.models import CatalogProduct, RetailerVariant, ReviewTask
 from matching.evidence import evidence_snapshot_for_variant, selected_scope_gaps
 from matching.exact_catalog import (
     PUBLIC_ADAPTERS,
@@ -78,7 +78,7 @@ def _group_preview(members):
         return "exact_canonical_reverification", candidate_ids
 
     existing = (
-        BaseProduct.objects.filter(
+        CatalogProduct.objects.filter(
             identity_key=candidates[0].identity_key if candidates else identity.key
         )
         .select_related("category")
@@ -99,7 +99,7 @@ def _group_preview(members):
         product = existing
     else:
         existing_members = []
-        product = BaseProduct(
+        product = CatalogProduct(
             category=first.category,
             title=first.title[:255],
             brand=identity.brand,
@@ -134,7 +134,7 @@ class Command(BaseCommand):
         if not 0 <= options["example_limit"] <= 100:
             raise CommandError("example-limit must be between 0 and 100")
         variants = (
-            SourceVariant.objects.filter(
+            RetailerVariant.objects.filter(
                 is_current=True,
                 page__source__enabled=True,
                 page__source__store__is_active=True,

@@ -7,11 +7,11 @@ def match_pending_variants(
 ):
     from django.core.exceptions import ValidationError
 
-    from catalog.models import SourceVariant
+    from catalog.models import RetailerVariant
     from matching.services import match_variant
 
     count = 0
-    queryset = SourceVariant.objects.filter(
+    queryset = RetailerVariant.objects.filter(
         is_current=True,
         human_verified=False,
         product__isnull=True,
@@ -25,7 +25,7 @@ def match_pending_variants(
     last_id = max(0, int(after_id or 0))
     for pk in ids:
         try:
-            match_variant(SourceVariant.objects.get(pk=pk), use_llm=False)
+            match_variant(RetailerVariant.objects.get(pk=pk), use_llm=False)
             count += 1
         except ValidationError:
             continue  # A concurrent revision or staff decision won the race.
@@ -47,10 +47,10 @@ def analyze_current_catalog(limit=0, after_id=0, category="", source_key=""):
     """
     from django.core.exceptions import ValidationError
 
-    from catalog.models import SourceVariant
+    from catalog.models import RetailerVariant
     from matching.llm import AdjudicationUnavailable, _configuration, extract_identity_evidence
 
-    queryset = SourceVariant.objects.filter(
+    queryset = RetailerVariant.objects.filter(
         is_current=True,
         pk__gt=max(0, int(after_id)),
         page__source__enabled=True,
@@ -87,7 +87,7 @@ def analyze_current_catalog(limit=0, after_id=0, category="", source_key=""):
 
     for pk in ids:
         variant = (
-            SourceVariant.objects.select_related("category", "page__source__store")
+            RetailerVariant.objects.select_related("category", "page__source__store")
             .filter(pk=pk, is_current=True)
             .first()
         )

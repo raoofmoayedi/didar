@@ -8,7 +8,7 @@ from django.test import Client
 from django.urls import reverse
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchDecision,
     MatchLabel,
@@ -57,7 +57,7 @@ def case(client):
         },
     }
     variant = ingest_record(source, record)[0]
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="Synthetic Alpha 5G",
         brand="Example",

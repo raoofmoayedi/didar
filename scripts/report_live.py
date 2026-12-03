@@ -18,15 +18,15 @@ from django.db.models import Count  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
 from catalog.models import (  # noqa: E402
-    BaseProduct,
+    CatalogProduct,
     Category,
     CrawlRun,
     MatchDecision,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
 )
 from catalog.services.pricing import price_summaries  # noqa: E402
 from web.url_safety import safe_http_url  # noqa: E402
@@ -34,9 +34,9 @@ from web.url_safety import safe_http_url  # noqa: E402
 
 def report():
     products = list(
-        BaseProduct.objects.filter(is_demo=False, is_active=True).select_related("category")
+        CatalogProduct.objects.filter(is_demo=False, is_active=True).select_related("category")
     )
-    variants = SourceVariant.objects.filter(page__source__store__is_demo=False, is_current=True)
+    variants = RetailerVariant.objects.filter(page__source__store__is_demo=False, is_current=True)
     prices = price_summaries(products, registration="any")
     sources = []
     for source in Source.objects.filter(store__is_demo=False).order_by("key"):
@@ -45,7 +45,7 @@ def report():
             {
                 "key": source.key,
                 "configured_urls": len(source.config.get("urls", [])),
-                "pages_stored": ProductPage.objects.filter(source=source).count(),
+                "pages_stored": RetailerProductPage.objects.filter(source=source).count(),
                 "run_id": run.pk if run else None,
                 "status": run.status if run else None,
                 "processed": run.processed if run else 0,
@@ -65,7 +65,7 @@ def report():
         "entire_store_catalog_verified": False,
         "live_products": len(products),
         "live_products_with_images": sum(bool(safe_http_url(p.image_url)) for p in products),
-        "live_pages": ProductPage.objects.filter(source__store__is_demo=False).count(),
+        "live_pages": RetailerProductPage.objects.filter(source__store__is_demo=False).count(),
         "live_current_variants": variants.count(),
         "live_matched_variants": variants.exclude(product=None).count(),
         "live_offers": Offer.objects.filter(variant__in=variants).count(),

@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from django.utils import timezone
 
-from catalog.models import AIResult, BaseProduct, Category, Source, SourceVariant, Store
+from catalog.models import AIResult, CatalogProduct, Category, RetailerVariant, Source, Store
 from ingestion.approved_identity_mapping import normalize_source_label
 from ingestion.services import ingest_record
 from matching.llm import AdjudicationUnavailable, suggest_identity_label_mappings
@@ -118,7 +118,7 @@ def test_semantic_mapping_is_cached_review_only(source, record, free_configurati
     variant.refresh_from_db()
     assert variant.attributes == before
     assert variant.product_id is None
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_mapping_cache_reuses_price_only_change_but_requires_new_raw_quote(
@@ -210,7 +210,7 @@ def test_approved_label_or_conflicting_value_or_no_unit_skips_model(source, reco
         "identity_label_map": {"phone": {normalize_source_label(LABEL): {"field": "registration"}}}
     }
     source.save(update_fields=["config"])
-    variant = SourceVariant.objects.get(pk=variant.pk)
+    variant = RetailerVariant.objects.get(pk=variant.pk)
     post = Mock(side_effect=AssertionError("No provider call is authorized without candidates"))
     monkeypatch.setattr("matching.llm.requests.post", post)
     assert suggest_identity_label_mappings(variant, ["registration"])[0]["mappings"] == []
@@ -246,7 +246,7 @@ def test_matching_saves_mapping_suggestion_in_review(
     assert evidence["source"]["variant_id"] == variant.pk
     assert post.call_count == 0
     assert review.evidence["matching_method"] == "deterministic"
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
     variant.refresh_from_db()
     assert "registration" not in variant.attributes
 

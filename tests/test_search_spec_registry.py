@@ -4,7 +4,15 @@ from unittest.mock import patch
 import pytest
 from django.urls import reverse
 
-from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    CatalogProduct,
+    Category,
+    Offer,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from catalog.services.search import search_products
 from catalog.services.search_registry import (
     compact_schema,
@@ -59,7 +67,7 @@ def market(db, settings, tmp_path):
     def item(key, category, attributes, *, linked=True):
         title = f"{category.name} Example {key}"
         product = (
-            BaseProduct.objects.create(
+            CatalogProduct.objects.create(
                 category=category,
                 title=title,
                 brand="example",
@@ -70,10 +78,10 @@ def market(db, settings, tmp_path):
             if linked
             else None
         )
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=store_source, external_id=key, url=f"https://shop.example/{key}"
         )
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             product=product,
             category=category,

@@ -13,7 +13,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from catalog.colors import color_matches, normalize_color, query_color
-from catalog.models import BaseProduct, InteractionEvent, ProductRating
+from catalog.models import CatalogProduct, InteractionEvent, ProductRating
 from catalog.profiles import (
     BRAND_ALIASES,
     CLOTHING_ATTRIBUTES,
@@ -158,7 +158,7 @@ def _search_corpus(products):
 def warm_search_catalog():
     """Prepare content-keyed identity and vector indexes without any user query."""
     products = list(
-        BaseProduct.objects.filter(public_catalog_products(), is_active=True)
+        CatalogProduct.objects.filter(public_catalog_products(), is_active=True)
         .select_related("category")
         .only("pk", "title", "brand", "model", "attributes", "identity_key",
               "category__slug", "category__name")
@@ -570,7 +570,7 @@ def search_products(
     max_price = None if max_price in (None, "") else int(max_price)
     budgeted = min_price is not None or max_price is not None
     in_stock = in_stock or ("in_stock" not in overrides and inferred.get("in_stock", False))
-    qs = BaseProduct.objects.filter(public_catalog_products(), is_active=True).select_related(
+    qs = CatalogProduct.objects.filter(public_catalog_products(), is_active=True).select_related(
         "category", "family"
     )
     if category:

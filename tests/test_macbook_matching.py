@@ -7,7 +7,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.macbook import macbook_title_facts
-from catalog.models import BaseProduct, Category, Source, Store
+from catalog.models import CatalogProduct, Category, Source, Store
 from ingestion.crawlers import JSONLDCrawler
 from ingestion.money import RecordError
 from ingestion.services import ingest_record
@@ -77,7 +77,7 @@ def test_selected_macbook_titles_compare_across_three_merchants():
     for row in rows:
         match_variant(row)
         row.refresh_from_db()
-    assert BaseProduct.objects.count() == 4
+    assert CatalogProduct.objects.count() == 4
     assert rows[0].product_id is not None
     assert {r.product_id for r in rows[:3]} == {rows[0].product_id}
     separate_ids = {r.product_id for r in rows[3:]}
@@ -173,7 +173,7 @@ def test_macbook_finish_conflict_keeps_the_conflicting_offer_out_of_existing_gro
     match_variant(rows[2])
     for row in rows:
         row.refresh_from_db()
-    product = BaseProduct.objects.get()
+    product = CatalogProduct.objects.get()
     assert product.attributes["macbook_finish"] == "space black"
     assert {rows[i].product_id for i in (0, 1, 3)} == {product.pk}
     assert rows[2].product_id is None
@@ -186,7 +186,7 @@ def test_unknown_macbook_finish_cannot_bridge_two_conflicting_finishes():
         source, record = retailer_record(f"seller-{index}", title + suffix)
         (variant,) = ingest_record(source, record)
     match_variant(variant)
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_reprocessing_keeps_the_observation_time_and_old_offer_link(client):

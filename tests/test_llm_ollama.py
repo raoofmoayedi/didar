@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from catalog.models import AIResult, BaseProduct, Category, Source, Store
+from catalog.models import AIResult, CatalogProduct, Category, Source, Store
 from ingestion.services import ingest_record
 from matching.llm import (
     AdjudicationUnavailable,
@@ -118,7 +118,7 @@ def test_ollama_native_extraction_is_cached_and_cpu_only(
     assert body["think"] is False and body["stream"] is False
     assert body["format"]["required"] == ["claims"]
     assert AIResult.objects.get(cache_key=key).tokens == 20
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
     response.close.assert_called_once()
     session.close.assert_called_once()
 
@@ -163,7 +163,7 @@ def test_ollama_incomplete_response_is_rejected(
     with pytest.raises(AdjudicationUnavailable, match="llm_provider_error_or_invalid_schema"):
         extract_identity_evidence(local_variant)
     assert AIResult.objects.get().status == "invalid"
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 @pytest.mark.parametrize(

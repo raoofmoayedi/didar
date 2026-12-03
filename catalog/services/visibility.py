@@ -121,11 +121,11 @@ def scoped_compatible_variants(product_ids, *, visible_categories=False, fresh=F
         return None
     if not product_ids:
         return ()
-    from catalog.models import BaseProduct
+    from catalog.models import CatalogProduct
 
     scope = _request_visibility.get()
     if scope.get("prepare") and "compatible" not in scope:
-        all_ids = _inline_ids(tuple(BaseProduct.objects.order_by().values_list("pk", flat=True)))
+        all_ids = _inline_ids(tuple(CatalogProduct.objects.order_by().values_list("pk", flat=True)))
         if all_ids is not None:
             all_rows = _compatible_variant_rows(all_ids, origins)
             if all_rows is not None:
@@ -149,16 +149,16 @@ def scoped_compatible_variants(product_ids, *, visible_categories=False, fresh=F
 
 
 def _compatible_variant_rows(product_ids, origins, *, visible_categories=False):
-    from catalog.models import BaseProduct, SourceVariant
+    from catalog.models import CatalogProduct, RetailerVariant
 
     replicas = tuple(
-        BaseProduct.objects.filter(replica_entity(""), pk__in=product_ids).values_list(
+        CatalogProduct.objects.filter(replica_entity(""), pk__in=product_ids).values_list(
             "pk", flat=True
         )
     )
     variant_claim = replica_entity("") | Q(page__title__iregex=REPLICA_PATTERN)
     product_claim = Q(product_id__in=replicas)
-    variants = SourceVariant.objects.filter(
+    variants = RetailerVariant.objects.filter(
         (variant_claim & product_claim) | (~variant_claim & ~product_claim),
         product_id__in=product_ids,
         is_current=True,
@@ -224,14 +224,14 @@ def _floor_offers(now):
 
 
 def _request_floor_ids(scope, floors):
-    from catalog.models import BaseProduct, Offer
+    from catalog.models import CatalogProduct, Offer
 
     key = ("floors", tuple(sorted(floors.items())), settings.CATALOG_DEMO_ENABLED)
     if key not in scope:
         # Find the small set of restricted products before joining prices.
         # This avoids repeated category joins and nested aggregate subplans.
         candidates = dict(
-            BaseProduct.objects.filter(category__slug__in=floors)
+            CatalogProduct.objects.filter(category__slug__in=floors)
             .order_by()
             .values_list("pk", "category__slug")
         )

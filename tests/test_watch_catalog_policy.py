@@ -5,7 +5,15 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 
-from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    CatalogProduct,
+    Category,
+    Offer,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from catalog.services.observed_pricing import observed_price_quotes, public_observed_offers
 from catalog.services.visibility import (
     _prepared_visibility,
@@ -39,10 +47,10 @@ def watch_market(settings):
 
 def add_offer(market, key, price, *, product=None, current=True):
     category, store, source = market
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id=key, url=f"https://watch.example/{key}"
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         category=category,
         external_id=key,
@@ -63,18 +71,18 @@ def test_request_visibility_matches_original_policy_and_refreshes_for_each_visit
     category, _, _ = watch_market
     products = {}
     for key, price in (("valid", 15_000_000), ("cheap", 9_000_000), ("missing", None)):
-        product = BaseProduct.objects.create(
+        product = CatalogProduct.objects.create(
             category=category, title=f"Watch {key}", brand="test", model=key, identity_key=key
         )
         products[key] = product
         add_offer(watch_market, key, price, product=product)
     # A conflicting copy claim must not lower an original product's
-    # eligible price, even when it shares a BaseProduct in legacy data.
+    # eligible price, even when it shares a CatalogProduct in legacy data.
     replica = add_offer(watch_market, "replica", 8_000_000, product=products["valid"])
     replica.variant.title = "Watch replica"
     replica.variant.save(update_fields=["title"])
     expected = set(
-        BaseProduct.objects.filter(public_catalog_products()).values_list("pk", flat=True)
+        CatalogProduct.objects.filter(public_catalog_products()).values_list("pk", flat=True)
     )
     expected_offers = set(public_observed_offers().values_list("pk", flat=True))
     expected_quotes = {
@@ -84,7 +92,7 @@ def test_request_visibility_matches_original_policy_and_refreshes_for_each_visit
     assert expected == {products["valid"].pk}
     with public_visibility_scope():
         assert (
-            set(BaseProduct.objects.filter(public_catalog_products()).values_list("pk", flat=True))
+            set(CatalogProduct.objects.filter(public_catalog_products()).values_list("pk", flat=True))
             == expected
         )
         assert set(public_observed_offers().values_list("pk", flat=True)) == expected_offers
@@ -99,7 +107,7 @@ def test_request_visibility_matches_original_policy_and_refreshes_for_each_visit
             public_catalog_products()
     add_offer(watch_market, "new-cheap", 8_000_000, product=products["valid"])
     with public_visibility_scope():
-        assert not BaseProduct.objects.filter(public_catalog_products()).exists()
+        assert not CatalogProduct.objects.filter(public_catalog_products()).exists()
 
 
 def test_prepared_membership_reuses_public_checks_but_admin_reads_fresh(
@@ -108,7 +116,7 @@ def test_prepared_membership_reuses_public_checks_but_admin_reads_fresh(
     settings.CATALOG_PUBLIC_CACHE_SECONDS = 30
     settings.CATALOG_HIDE_UNPRICED = True
     category, _, _ = watch_market
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category, title="Watch valid", brand="test", model="valid", identity_key="valid"
     )
     offer = add_offer(watch_market, "valid", 15_000_000, product=product)
@@ -120,7 +128,7 @@ def test_prepared_membership_reuses_public_checks_but_admin_reads_fresh(
         with public_visibility_scope():
             expected = scoped_compatible_variants([product.pk], visible_categories=True)
         with public_visibility_scope(prepare=True):
-            assert BaseProduct.objects.filter(public_catalog_products()).exists()
+            assert CatalogProduct.objects.filter(public_catalog_products()).exists()
             assert scoped_compatible_variants([product.pk], visible_categories=True) == expected
         with public_visibility_scope(use_prepared=True), django_assert_num_queries(0):
             public_catalog_products()
@@ -129,11 +137,11 @@ def test_prepared_membership_reuses_public_checks_but_admin_reads_fresh(
             )
         add_offer(watch_market, "new-cheap", 8_000_000, product=product)
         with public_visibility_scope():
-            assert not BaseProduct.objects.filter(public_catalog_products()).exists()
+            assert not CatalogProduct.objects.filter(public_catalog_products()).exists()
         with public_visibility_scope(prepare=True):
-            assert not BaseProduct.objects.filter(public_catalog_products()).exists()
+            assert not CatalogProduct.objects.filter(public_catalog_products()).exists()
         with public_visibility_scope(use_prepared=True):
-            assert not BaseProduct.objects.filter(public_catalog_products()).exists()
+            assert not CatalogProduct.objects.filter(public_catalog_products()).exists()
     finally:
         _prepared_visibility.clear()
 
@@ -145,7 +153,7 @@ def test_home_watch_count_matches_public_catalog_and_hides_low_prices(client, wa
     high = add_offer(watch_market, "high", 15_000_000)
     missing = add_offer(watch_market, "unpriced", None)
     add_offer(watch_market, "retired", 20_000_000, current=False)
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="Linked watch",
         model="linked",
@@ -189,11 +197,11 @@ def test_hidden_network_and_console_minimum_cover_public_routes(client, watch_ma
     low = add_offer(console_market, "cheap-console", 19_999_999)
     equal = add_offer(console_market, "boundary-console", 20_000_000)
     missing = add_offer(console_market, "unpriced-console", None)
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=console, title="Linked console", identity_key="linked-console"
     )
     linked = add_offer(console_market, "linked-console", 25_000_000, product=product)
-    router = BaseProduct.objects.create(
+    router = CatalogProduct.objects.create(
         category=network, title="Router", identity_key="hidden-router"
     )
     router_offer = add_offer((network, store, source), "router", 30_000_000, product=router)

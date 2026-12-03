@@ -7,7 +7,7 @@ import pytest
 from django.urls import reverse
 from PIL import Image
 
-from catalog.models import Category, Offer, Source, SourceVariant, Store
+from catalog.models import Category, Offer, RetailerVariant, Source, Store
 from ingestion.http import SafeHTTPClient
 from ingestion.product_images import _store_image, cache_source_images, cached_image_file
 from ingestion.services import crawl_source
@@ -87,7 +87,7 @@ def test_crawl_caches_original_photo_and_serves_it_to_shoppers(
     first = crawl_source(source)
     assert first["status"] == "success"
     assert first["coverage"]["image_cache"]["downloaded"] == 1
-    variant = SourceVariant.objects.get()
+    variant = RetailerVariant.objects.get()
     assert variant.image_url == photo_url
     assert cached_image_file(photo_url).read_bytes() == original
     second = crawl_source(source)
@@ -214,7 +214,7 @@ def test_thumbnail_backfill_uses_only_existing_public_photo(settings, tmp_path, 
 
     from django.core.management import call_command
 
-    from catalog.models import BaseProduct
+    from catalog.models import CatalogProduct
     from ingestion.product_thumbnails import cached_thumbnail_file
 
     settings.DATA_DIR = tmp_path
@@ -225,7 +225,7 @@ def test_thumbnail_backfill_uses_only_existing_public_photo(settings, tmp_path, 
     )
     cat = Category.objects.create(slug="phone", name="Phone")
     url = "https://shop.example/original.png"
-    BaseProduct.objects.create(
+    CatalogProduct.objects.create(
         category=cat, title="Phone", brand="Example", model="123",
         identity_key="test-thumbnail", image_url=url,
     )

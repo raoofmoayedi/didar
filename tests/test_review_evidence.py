@@ -8,7 +8,7 @@ import pytest
 from django.template import Context, Template
 from django.utils import timezone
 
-from catalog.models import BaseProduct, Category, PageSnapshot, PriceObservation, Source, Store
+from catalog.models import CatalogProduct, Category, PageSnapshot, PriceRecord, Source, Store
 from catalog.profiles import identity_key
 from ingestion.services import ingest_record
 from matching.evidence import evidence_snapshot_for_variant, source_evidence_context
@@ -161,7 +161,7 @@ def test_mismatched_link_does_not_become_revision_evidence(source, record, corru
     snapshot = PageSnapshot.objects.create(
         page=page, content_hash="mismatch-link", raw_data=raw, parser_version="mismatch"
     )
-    PriceObservation.objects.create(
+    PriceRecord.objects.create(
         offer=variant.offers.get(),
         snapshot=snapshot,
         availability="unknown",
@@ -215,7 +215,7 @@ def test_page_level_field_claim_does_not_prove_an_overriding_sku_value(source, r
 def test_candidate_unknown_is_not_equal_and_capacity_difference_is_conflict(source, record):
     variant = ingest_record(source, record)[0]
     attrs = {"storage_gb": 512, "ram_gb": 8}
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title="Nova One 512GB",
         brand=variant.brand,
@@ -334,9 +334,9 @@ def test_valid_evidence_is_found_after_more_than_one_hundred_mismatched_links(so
         page=variant.page, content_hash="long-history-mismatch", raw_data=raw
     )
     offer = variant.offers.get()
-    PriceObservation.objects.bulk_create(
+    PriceRecord.objects.bulk_create(
         [
-            PriceObservation(
+            PriceRecord(
                 offer=offer,
                 snapshot=mismatch,
                 availability="unknown",
@@ -372,7 +372,7 @@ def test_comparison_uses_the_matching_normalization_for_brand_alias_and_model_ca
     variant.brand = "سامسونگ"
     variant.model = "ONE"
     variant.save(update_fields=["brand", "model"])
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=variant.category,
         title="Samsung One 256GB",
         brand="samsung",

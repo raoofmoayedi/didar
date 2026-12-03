@@ -3,7 +3,15 @@
 import pytest
 from django.urls import reverse
 
-from catalog.models import BaseProduct, Category, Offer, ProductPage, Source, SourceVariant, Store
+from catalog.models import (
+    CatalogProduct,
+    Category,
+    Offer,
+    RetailerProductPage,
+    RetailerVariant,
+    Source,
+    Store,
+)
 from catalog.profiles import (
     identity_conflicts,
     identity_key,
@@ -33,14 +41,14 @@ def clothing_offers(db):
     source = Source.objects.create(
         store=store, key="clothing-example", base_url="https://shop.example"
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id="A21", url="https://shop.example/a21"
     )
     offers = {}
     for index, (size, color) in enumerate(
         [("L", "مشکی"), ("XL", "مشکی"), ("L", "قرمز"), (None, "مشکی")]
     ):
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             external_id=str(index),
             category=category,
@@ -67,7 +75,7 @@ def test_clothing_search_uses_observed_size_and_offer_color(clothing_offers):
     results = search_products("تی‌شرت مردانه سایز L مشکی")
     assert results == []
     assert [offer.pk for offer in results.source_offers] == [clothing_offers[("L", "مشکی")].pk]
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_clothing_category_and_exact_attribute_filters_are_available(client, clothing_offers):

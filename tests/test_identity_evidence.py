@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from django.utils import timezone
 
-from catalog.models import Category, PageSnapshot, PriceObservation, Source, Store
+from catalog.models import Category, PageSnapshot, PriceRecord, Source, Store
 from catalog.profiles import EXACT_CONTRACT, identity_key
 from ingestion.crawlers import JSONLDCrawler
 from ingestion.identity_evidence import (
@@ -321,10 +321,10 @@ def test_marker_without_new_discriminator_does_not_rekey_and_gets_fresh_evidence
     new = ingest_record(source, raw)[0]
     assert new.pk == old.pk and new.identity_hash == old.identity_hash
     assert new.attributes["identity_contract"] == EXACT_CONTRACT
-    assert PriceObservation.objects.count() == 2
+    assert PriceRecord.objects.count() == 2
     assert evidence_snapshot_for_variant(new)["item"]["_identity_evidence"]["size"]["value"] == "l"
     ingest_record(source, raw)
-    assert PriceObservation.objects.count() == 2
+    assert PriceRecord.objects.count() == 2
 
 
 def test_conflicting_registration_is_unknown_and_retains_both_claims(source):
@@ -457,12 +457,12 @@ def test_new_selected_text_without_price_change_refreshes_evidence_and_requeues_
     updated = ingest_record(source, raw)[0]
     assert updated.pk == variant.pk and updated.identity_hash == variant.identity_hash
     assert updated.status == "unmatched"
-    assert PriceObservation.objects.count() == 2
+    assert PriceRecord.objects.count() == 2
     linked = evidence_snapshot_for_variant(updated)
     assert linked["status"] == "linked"
     assert linked["item"]["_selected_text"] == raw["variants"][0]["_selected_text"]
     ingest_record(source, raw)
-    assert PriceObservation.objects.count() == 2
+    assert PriceRecord.objects.count() == 2
 
 
 def test_new_selected_text_does_not_reset_deferred_review(source):
@@ -476,7 +476,7 @@ def test_new_selected_text_does_not_reset_deferred_review(source):
     ]
     updated = ingest_record(source, raw)[0]
     assert updated.status == "review"
-    assert PriceObservation.objects.count() == 2
+    assert PriceRecord.objects.count() == 2
     review.refresh_from_db()
     assert review.status == "deferred"
 
@@ -545,7 +545,7 @@ def test_same_price_color_photo_update_gets_fresh_observation_link(source):
     updated = ingest_record(source, raw)[0]
     assert updated.pk == variant.pk and updated.image_color_confirmed
     assert updated.offers.get().color == "مشکی"
-    assert PriceObservation.objects.count() == 2
+    assert PriceRecord.objects.count() == 2
     assert evidence_snapshot_for_variant(updated)["item"]["image_url"] == item["image_url"]
 
 

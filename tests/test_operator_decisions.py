@@ -11,12 +11,12 @@ from django.urls import reverse
 
 from catalog.demo import demo_record
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchDecision,
     MatchLabel,
     PageSnapshot,
-    PriceObservation,
+    PriceRecord,
     ReviewTask,
     Source,
     Store,
@@ -42,7 +42,7 @@ def case(db, settings):
         store=store, key="aria", base_url="https://aria.example", adapter="inline"
     )
     variant = ingest_record(source, demo_record(0, "aria"))[0]
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title=variant.title,
         brand=variant.brand,
@@ -328,7 +328,7 @@ def test_form_token_describes_displayed_objects_without_refreshing_them(case):
 
 def test_candidate_token_describes_displayed_identity_without_refreshing_it(case):
     before = product_token(case.product)
-    BaseProduct.objects.filter(pk=case.product.pk).update(attributes={"storage_gb": 512})
+    CatalogProduct.objects.filter(pk=case.product.pk).update(attributes={"storage_gb": 512})
     assert product_token(case.product) == before
     with pytest.raises(ValidationError):
         submit(case, candidate_token=before)
@@ -378,7 +378,7 @@ def test_new_observation_after_display_makes_old_form_stale(case):
         raw_data=prior.snapshot.raw_data,
         parser_version="new-test-parser",
     )
-    PriceObservation.objects.create(
+    PriceRecord.objects.create(
         offer=prior.offer,
         snapshot=snapshot,
         price_toman=prior.price_toman,
@@ -397,7 +397,7 @@ def test_bulk_merge_cannot_mutate_hidden_demo_products_in_live_mode(
 ):
     # The legacy bulk merge action remains separate from per-variant review, but
     # must use the same visible catalog scope as its product selectors.
-    other = BaseProduct.objects.create(
+    other = CatalogProduct.objects.create(
         category=case.product.category,
         title=case.product.title,
         brand=case.product.brand,

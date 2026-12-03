@@ -10,13 +10,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     CrawlRun,
     Offer,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from ingestion.monitoring import crawl_health
@@ -53,17 +53,17 @@ def source_codes(report):
 
 def price(source, suffix, **kwargs):
     category, _ = Category.objects.get_or_create(slug="watch", defaults={"name": "Watch"})
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="Watch " + suffix,
         brand="Brand",
         model=suffix,
         identity_key=suffix,
     )
-    page = ProductPage.objects.create(
+    page = RetailerProductPage.objects.create(
         source=source, external_id=suffix, url="https://store.test/" + suffix
     )
-    variant = SourceVariant.objects.create(
+    variant = RetailerVariant.objects.create(
         page=page,
         category=category,
         external_id=suffix,

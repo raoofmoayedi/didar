@@ -3,7 +3,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Q
 
-from catalog.models import BaseProduct, Category, Offer, Source, SourceVariant, Store
+from catalog.models import CatalogProduct, Category, Offer, RetailerVariant, Source, Store
 from catalog.profiles import PROFILES
 from catalog.services.search_registry import refresh_search_registry
 
@@ -30,7 +30,7 @@ class Command(BaseCommand):
                 },
             )
         sources = Source.objects.filter(store__is_demo=True, enabled=True).update(enabled=False)
-        products = BaseProduct.objects.filter(is_demo=True, is_active=True).update(is_active=False)
+        products = CatalogProduct.objects.filter(is_demo=True, is_active=True).update(is_active=False)
         stores = Store.objects.filter(is_demo=True, is_active=True).update(is_active=False)
         self.stdout.write(
             self.style.SUCCESS(
@@ -48,12 +48,12 @@ class Command(BaseCommand):
             camera_sources = Source.objects.filter(
                 Q(config__defaults__category="camera")
                 | Q(
-                    pk__in=SourceVariant.objects.filter(category__slug="camera").values(
+                    pk__in=RetailerVariant.objects.filter(category__slug="camera").values(
                         "page__source_id"
                     )
                 )
             ).exclude(
-                pk__in=SourceVariant.objects.exclude(category__slug="camera").values(
+                pk__in=RetailerVariant.objects.exclude(category__slug="camera").values(
                     "page__source_id"
                 )
             )
@@ -70,10 +70,10 @@ class Command(BaseCommand):
                 )
                 .update(is_active=False)
             )
-            products = BaseProduct.objects.filter(category__slug="camera", is_active=True).update(
+            products = CatalogProduct.objects.filter(category__slug="camera", is_active=True).update(
                 is_active=False
             )
-            variants = SourceVariant.objects.filter(
+            variants = RetailerVariant.objects.filter(
                 category__slug="camera", is_current=True
             ).update(is_current=False)
             self.stdout.write(
@@ -97,10 +97,10 @@ class Command(BaseCommand):
                 )
                 .update(is_active=False)
             )
-            products = BaseProduct.objects.filter(category__slug="clothing", is_active=True).update(
+            products = CatalogProduct.objects.filter(category__slug="clothing", is_active=True).update(
                 is_active=False
             )
-            variants = SourceVariant.objects.filter(
+            variants = RetailerVariant.objects.filter(
                 category__slug="clothing", is_current=True
             ).update(is_current=False)
             self.stdout.write(

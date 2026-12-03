@@ -21,7 +21,7 @@ import django
 
 django.setup()
 
-from catalog.models import ProductPage  # noqa: E402
+from catalog.models import RetailerProductPage  # noqa: E402
 from ingestion.discovery import RobotsPolicy  # noqa: E402
 from ingestion.http import CrawlError, SafeHTTPClient  # noqa: E402
 
@@ -36,7 +36,7 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.limit <= 1000:
         parser.error("--limit must be between 1 and 1000")
-    selected = ProductPage.objects.filter(
+    selected = RetailerProductPage.objects.filter(
         source__enabled=True,
         source__store__is_demo=False,
         source__store__is_active=True,

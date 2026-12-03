@@ -7,13 +7,13 @@ from django.utils import timezone
 from catalog.colors import color_matches, normalize_color
 from catalog.exact_identity import strict_identity
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     Category,
     Offer,
-    PriceObservation,
-    ProductPage,
+    PriceRecord,
+    RetailerProductPage,
+    RetailerVariant,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.services.observed_pricing import observed_price_quotes
@@ -97,11 +97,11 @@ def make_offer(db):
         source, _ = Source.objects.get_or_create(
             key="color-test", defaults={"store": store, "base_url": "https://shop.example"}
         )
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=key, title=title or model, url=f"https://shop.example/{key}"
         )
         attrs = product.attributes if product is not None else attributes or {}
-        variant = SourceVariant.objects.create(
+        variant = RetailerVariant.objects.create(
             page=page,
             category=category,
             external_id=key,
@@ -183,7 +183,7 @@ def test_model_search_uses_offer_color_budget_and_fresh_stock_together(make_offe
 
 def test_color_query_filters_linked_product_and_preserves_price_scope(make_offer):
     category = Category.objects.create(slug="phone", name="موبایل")
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         brand="apple",
         model="iphone 17",
@@ -215,7 +215,7 @@ def test_exact_clothing_color_inconsistency_never_supplies_canonical_price(make_
     }
     identity = strict_identity("clothing", "example", "article 3928", attrs)
     assert identity.eligible
-    product = BaseProduct.objects.create(
+    product = CatalogProduct.objects.create(
         category=category,
         title="Black shirt",
         brand="example",
@@ -231,7 +231,7 @@ def test_exact_clothing_color_inconsistency_never_supplies_canonical_price(make_
     assert price_summaries([product], color="black")[product.pk]["min_price"] == 200
     assert [row.pk for row in observed_price_quotes([product])[product.pk]] == [correct.pk]
     for offer, color in ((correct, "black"), (wrong, "white"), (unknown, "")):
-        PriceObservation.objects.create(
+        PriceRecord.objects.create(
             offer=offer,
             price_toman=offer.price_toman,
             availability="in_stock",

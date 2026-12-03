@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 
 from django.utils import timezone
 
-from catalog.models import BaseProduct, ReviewTask, SourceVariant
+from catalog.models import CatalogProduct, RetailerVariant, ReviewTask
 from catalog.profiles import PROFILES, missing_identity
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.services.pricing import price_summaries
@@ -21,13 +21,13 @@ def catalog_readiness(*, category="", limit=10):
         raise ValueError("Unknown category")
     if not 1 <= limit <= 50:
         raise ValueError("limit must be between 1 and 50")
-    variants = SourceVariant.objects.filter(
+    variants = RetailerVariant.objects.filter(
         is_current=True,
         page__source__enabled=True,
         page__source__store__is_active=True,
         page__source__store__is_demo=False,
     ).select_related("category", "page__source__store")
-    products = BaseProduct.objects.filter(is_active=True, is_demo=False).select_related("category")
+    products = CatalogProduct.objects.filter(is_active=True, is_demo=False).select_related("category")
     if category:
         variants = variants.filter(category__slug=category)
         products = products.filter(category__slug=category)

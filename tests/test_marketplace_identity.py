@@ -9,7 +9,7 @@ from django.core.management import call_command
 from django.urls import reverse
 from django.utils import timezone
 
-from catalog.models import BaseProduct, Category, Offer, Source, SourceVariant, Store
+from catalog.models import CatalogProduct, Category, Offer, RetailerVariant, Source, Store
 from catalog.services.observed_pricing import observed_price_quotes
 from catalog.source_scope import is_source_scoped
 from ingestion.digital_evidence import digital_property_claims, digital_text_claims
@@ -146,10 +146,10 @@ def test_legacy_sellers_share_one_source_scoped_product_and_keep_global_scope_se
 ):
     a, b = ingest_record(marketplace, marketplace_record())
     assert not exact_identity_for(a).eligible
-    assert BaseProduct.objects.count() == 0
+    assert CatalogProduct.objects.count() == 0
     stream = StringIO()
     call_command("repair_catalog_matches", stdout=stream)
-    assert BaseProduct.objects.count() == 0
+    assert CatalogProduct.objects.count() == 0
     assert '"console": 2' in stream.getvalue()
     call_command("repair_catalog_matches", "--apply", stdout=StringIO())
     a.refresh_from_db()
@@ -221,7 +221,7 @@ def test_conditional_console_bundle_remains_unmatched(marketplace):
     a.refresh_from_db()
     b.refresh_from_db()
     assert a.product_id is None and b.product_id is None
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_source_scoped_product_loses_membership_when_selected_option_changes(marketplace):
@@ -242,7 +242,7 @@ def test_source_scoped_product_loses_membership_when_selected_option_changes(mar
     assert not a.is_current
     assert all(row.product_id is None for row in new)
     assert not observed_price_quotes([old_product])[old_product.pk]
-    assert SourceVariant.objects.filter(page=a.page, is_current=True).count() == 2
+    assert RetailerVariant.objects.filter(page=a.page, is_current=True).count() == 2
     assert Offer.objects.filter(variant__in=new).count() == 2
 
 
@@ -294,7 +294,7 @@ def test_same_marketplace_page_does_not_merge_different_known_capacities(marketp
     a.refresh_from_db()
     b.refresh_from_db()
     assert a.product_id is None and b.product_id is None
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_selected_properties_recover_evidence_across_categories_without_parent_guess():

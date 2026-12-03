@@ -254,7 +254,7 @@ class ProductFamily(models.Model):
         return self.title
 
 
-class BaseProduct(models.Model):
+class CatalogProduct(models.Model):
     category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="products")
     family = models.ForeignKey(
         ProductFamily, on_delete=models.PROTECT, related_name="products", null=True, blank=True
@@ -278,7 +278,7 @@ class BaseProduct(models.Model):
         return self.title
 
 
-class ProductPage(models.Model):
+class RetailerProductPage(models.Model):
     source = models.ForeignKey(Source, on_delete=models.PROTECT, related_name="pages")
     external_id = models.CharField(max_length=200)
     url = models.URLField(max_length=1000)
@@ -292,7 +292,7 @@ class ProductPage(models.Model):
 
 
 class PageSnapshot(ImmutableHistory):
-    page = models.ForeignKey(ProductPage, on_delete=models.PROTECT, related_name="snapshots")
+    page = models.ForeignKey(RetailerProductPage, on_delete=models.PROTECT, related_name="snapshots")
     content_hash = models.CharField(max_length=64)
     raw_data = models.JSONField(default=dict)
     fetched_at = models.DateTimeField(default=timezone.now)
@@ -307,8 +307,8 @@ class PageSnapshot(ImmutableHistory):
         ]
 
 
-class SourceVariant(models.Model):
-    page = models.ForeignKey(ProductPage, on_delete=models.PROTECT, related_name="variants")
+class RetailerVariant(models.Model):
+    page = models.ForeignKey(RetailerProductPage, on_delete=models.PROTECT, related_name="variants")
     external_id = models.CharField(max_length=200)
     revision = models.PositiveIntegerField(default=1)
     category = models.ForeignKey(Category, on_delete=models.PROTECT)
@@ -321,7 +321,7 @@ class SourceVariant(models.Model):
     identity_hash = models.CharField(max_length=64)
     is_current = models.BooleanField(default=True)
     product = models.ForeignKey(
-        BaseProduct, on_delete=models.PROTECT, related_name="variants", null=True, blank=True
+        CatalogProduct, on_delete=models.PROTECT, related_name="variants", null=True, blank=True
     )
     status = models.CharField(max_length=20, default="unmatched")
     human_verified = models.BooleanField(default=False)
@@ -344,7 +344,7 @@ class SourceVariant(models.Model):
 
 
 class Offer(models.Model):
-    variant = models.ForeignKey(SourceVariant, on_delete=models.PROTECT, related_name="offers")
+    variant = models.ForeignKey(RetailerVariant, on_delete=models.PROTECT, related_name="offers")
     seller = models.ForeignKey(Store, on_delete=models.PROTECT, related_name="offers")
     merchant_name = models.CharField(max_length=150, blank=True)
     price_toman = models.PositiveBigIntegerField(null=True, blank=True)
@@ -387,7 +387,7 @@ class Offer(models.Model):
         ]
 
 
-class PriceObservation(ImmutableHistory):
+class PriceRecord(ImmutableHistory):
     offer = models.ForeignKey(Offer, on_delete=models.PROTECT, related_name="observations")
     snapshot = models.ForeignKey(PageSnapshot, on_delete=models.PROTECT, null=True, blank=True)
     price_toman = models.PositiveBigIntegerField(null=True, blank=True)
@@ -404,12 +404,12 @@ class PriceObservation(ImmutableHistory):
 class MatchDecision(ImmutableHistory):
     # Removing a user may clear actor attribution, but cannot rewrite its identity.
     nullable_history_fields = ("actor", "actor_id")
-    variant = models.ForeignKey(SourceVariant, on_delete=models.PROTECT, related_name="decisions")
+    variant = models.ForeignKey(RetailerVariant, on_delete=models.PROTECT, related_name="decisions")
     product = models.ForeignKey(
-        BaseProduct, on_delete=models.PROTECT, null=True, blank=True, related_name="match_decisions"
+        CatalogProduct, on_delete=models.PROTECT, null=True, blank=True, related_name="match_decisions"
     )
     previous_product = models.ForeignKey(
-        BaseProduct,
+        CatalogProduct,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
@@ -446,9 +446,9 @@ class MatchDecision(ImmutableHistory):
 
 
 class ReviewTask(models.Model):
-    variant = models.ForeignKey(SourceVariant, on_delete=models.PROTECT, related_name="reviews")
+    variant = models.ForeignKey(RetailerVariant, on_delete=models.PROTECT, related_name="reviews")
     suggested_product = models.ForeignKey(
-        BaseProduct, on_delete=models.PROTECT, null=True, blank=True
+        CatalogProduct, on_delete=models.PROTECT, null=True, blank=True
     )
     status = models.CharField(max_length=20, default="pending")
     reason = models.TextField()
@@ -458,8 +458,8 @@ class ReviewTask(models.Model):
 
 
 class MatchLabel(models.Model):
-    variant = models.ForeignKey(SourceVariant, on_delete=models.PROTECT)
-    product = models.ForeignKey(BaseProduct, on_delete=models.PROTECT)
+    variant = models.ForeignKey(RetailerVariant, on_delete=models.PROTECT)
+    product = models.ForeignKey(CatalogProduct, on_delete=models.PROTECT)
     label = models.CharField(max_length=20)
     decision = models.ForeignKey(
         MatchDecision, on_delete=models.PROTECT, null=True, blank=True, related_name="labels"
@@ -492,7 +492,7 @@ class AIResult(models.Model):
 
 
 class Report(models.Model):
-    product = models.ForeignKey(BaseProduct, on_delete=models.PROTECT, null=True, blank=True)
+    product = models.ForeignKey(CatalogProduct, on_delete=models.PROTECT, null=True, blank=True)
     store = models.ForeignKey(Store, on_delete=models.PROTECT, null=True, blank=True)
     kind = models.CharField(max_length=30)
     message = models.TextField()
@@ -503,7 +503,7 @@ class Report(models.Model):
 
 
 class ProductRating(models.Model):
-    product = models.ForeignKey(BaseProduct, on_delete=models.CASCADE, related_name="ratings")
+    product = models.ForeignKey(CatalogProduct, on_delete=models.CASCADE, related_name="ratings")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     score = models.PositiveSmallIntegerField()
     updated_at = models.DateTimeField(auto_now=True)
@@ -518,7 +518,7 @@ class ProductRating(models.Model):
 
 
 class InteractionEvent(models.Model):
-    product = models.ForeignKey(BaseProduct, on_delete=models.CASCADE, related_name="events")
+    product = models.ForeignKey(CatalogProduct, on_delete=models.CASCADE, related_name="events")
     kind = models.CharField(max_length=20)
     session_hash = models.CharField(max_length=64)
     day = models.DateField(default=timezone.localdate)

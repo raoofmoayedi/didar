@@ -22,7 +22,7 @@ django.setup()
 
 from django.db import transaction  # noqa: E402
 
-from catalog.models import ProductPage  # noqa: E402
+from catalog.models import RetailerProductPage  # noqa: E402
 from ingestion.crawlers import CrawlerRegistry  # noqa: E402
 from ingestion.services import ingest_record  # noqa: E402
 from matching.features import missing  # noqa: E402
@@ -41,7 +41,7 @@ def main():
             continue
         result = {"page_id": row["page_id"]}
         try:
-            page = ProductPage.objects.select_related("source__store").get(pk=row["page_id"])
+            page = RetailerProductPage.objects.select_related("source__store").get(pk=row["page_id"])
             source = page.source
             if not source.enabled or source.store.is_demo or not source.store.is_active:
                 raise ValueError("Source is not an enabled live merchant")

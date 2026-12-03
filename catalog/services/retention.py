@@ -5,18 +5,18 @@ from django.db.models import Q
 from django.utils import timezone
 
 from catalog.models import (
-    BaseProduct,
+    CatalogProduct,
     MatchDecision,
     MatchLabel,
     Offer,
     PageSnapshot,
-    PriceObservation,
+    PriceRecord,
     ProductFamily,
-    ProductPage,
     Report,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
 )
 from catalog.services.observed_pricing import observed_price_quotes, public_observed_offers
 from catalog.services.visibility import compatible_authenticity, live_offers, live_products
@@ -44,8 +44,8 @@ def prune_hidden_catalog(*, apply=False):
         if any(expires and expires > timezone.now() for expires in leases):
             return {"status": "busy", "removed": {}}
         # Serialize with matching, which locks variants before their products.
-        list(SourceVariant.objects.select_for_update().order_by("pk").values_list("pk", flat=True))
-        list(BaseProduct.objects.select_for_update().order_by("pk").values_list("pk", flat=True))
+        list(RetailerVariant.objects.select_for_update().order_by("pk").values_list("pk", flat=True))
+        list(CatalogProduct.objects.select_for_update().order_by("pk").values_list("pk", flat=True))
 
     public_rows = list(
         public_observed_offers()
@@ -61,13 +61,13 @@ def prune_hidden_catalog(*, apply=False):
     unlinked_pages = {page for _, _, product, page in public_rows if product is None}
     if unlinked_pages:
         prior = (
-            SourceVariant.objects.filter(
+            RetailerVariant.objects.filter(
                 page_id__in=unlinked_pages, is_current=False, product__isnull=False
             )
             .order_by()
             .values("product_id")
         )
-        candidates = BaseProduct.objects.filter(live_products(), is_active=True, pk__in=prior)
+        candidates = CatalogProduct.objects.filter(live_products(), is_active=True, pk__in=prior)
         candidates = candidates.exclude(pk__in=keep_products)
         keep_products.update(
             pk for pk, quotes in observed_price_quotes(candidates).items() if quotes
@@ -75,7 +75,7 @@ def prune_hidden_catalog(*, apply=False):
         # Preserve the recorded lineage required to resolve those public
         # provisional quotes, even if an old revision no longer has an offer.
         keep_variants.update(
-            SourceVariant.objects.filter(
+            RetailerVariant.objects.filter(
                 page_id__in=unlinked_pages, is_current=False, product_id__in=keep_products
             ).values_list("pk", flat=True)
         )
@@ -99,19 +99,19 @@ def prune_hidden_catalog(*, apply=False):
         keep_variants.add(variant_id)
 
     offers = Offer.objects.exclude(pk__in=keep_offers)
-    variants = SourceVariant.objects.exclude(pk__in=keep_variants)
-    products = BaseProduct.objects.exclude(pk__in=keep_products)
-    observations = PriceObservation.objects.filter(offer_id__in=offers.values("pk"))
+    variants = RetailerVariant.objects.exclude(pk__in=keep_variants)
+    products = CatalogProduct.objects.exclude(pk__in=keep_products)
+    observations = PriceRecord.objects.filter(offer_id__in=offers.values("pk"))
     snapshots = PageSnapshot.objects.exclude(
-        pk__in=PriceObservation.objects.filter(offer_id__in=keep_offers, snapshot__isnull=False)
+        pk__in=PriceRecord.objects.filter(offer_id__in=keep_offers, snapshot__isnull=False)
         .order_by()
         .values("snapshot_id")
     )
-    pages = ProductPage.objects.exclude(
-        pk__in=SourceVariant.objects.filter(pk__in=keep_variants).values("page_id")
+    pages = RetailerProductPage.objects.exclude(
+        pk__in=RetailerVariant.objects.filter(pk__in=keep_variants).values("page_id")
     ).exclude(pk__in=PageSnapshot.objects.exclude(pk__in=snapshots.values("pk")).values("page_id"))
     families = ProductFamily.objects.exclude(
-        pk__in=BaseProduct.objects.filter(pk__in=keep_products, family__isnull=False).values(
+        pk__in=CatalogProduct.objects.filter(pk__in=keep_products, family__isnull=False).values(
             "family_id"
         )
     )

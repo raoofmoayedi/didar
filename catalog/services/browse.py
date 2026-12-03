@@ -12,7 +12,7 @@ from django.core.paginator import Page, Paginator
 from django.db.models import Case, IntegerField, Value, When
 from django.utils import timezone
 
-from catalog.models import BaseProduct
+from catalog.models import CatalogProduct
 from catalog.services.observed_pricing import (
     catalog_summaries_from_quotes,
     observed_price_quotes,
@@ -39,7 +39,7 @@ def attach_browse_prices(products, *, now=None):
 
 
 def _product_candidates(category):
-    products = BaseProduct.objects.filter(public_catalog_products(), is_active=True).select_related(
+    products = CatalogProduct.objects.filter(public_catalog_products(), is_active=True).select_related(
         "category", "family"
     )
     if category:

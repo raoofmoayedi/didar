@@ -132,7 +132,7 @@ def refresh_search_registry(*, force=False):
     """Build the observed-key index outside web requests, using recorded data only."""
     import time
 
-    from catalog.models import BaseProduct, SourceVariant
+    from catalog.models import CatalogProduct, RetailerVariant
 
     path = Path(settings.DATA_DIR) / REGISTRY_FILE
     if not force:
@@ -142,8 +142,8 @@ def refresh_search_registry(*, force=False):
         except OSError:
             pass
     observed = {category: set() for category in PROFILES}
-    products = BaseProduct.objects.filter(is_active=True)
-    variants = SourceVariant.objects.filter(
+    products = CatalogProduct.objects.filter(is_active=True)
+    variants = RetailerVariant.objects.filter(
         is_current=True, page__source__enabled=True, page__source__store__is_active=True
     )
     if not settings.CATALOG_DEMO_ENABLED:

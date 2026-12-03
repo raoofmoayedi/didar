@@ -10,14 +10,14 @@ from django.core.exceptions import ValidationError
 
 from catalog.models import (
     AIResult,
-    BaseProduct,
+    CatalogProduct,
     Category,
     MatchDecision,
     MatchLabel,
-    ProductPage,
+    RetailerProductPage,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from catalog.profiles import identity_key
@@ -77,17 +77,17 @@ def factory(db):
             attributes=attrs,
         )
         if product:
-            return BaseProduct.objects.create(
+            return CatalogProduct.objects.create(
                 **values,
                 identity_key=f"legacy-{number}"
                 if legacy
                 else identity_key(category, brand, model, attrs),
                 is_demo=True,
             )
-        page = ProductPage.objects.create(
+        page = RetailerProductPage.objects.create(
             source=source, external_id=str(number), url=f"https://example.com/{number}"
         )
-        return SourceVariant.objects.create(
+        return RetailerVariant.objects.create(
             **values, page=page, external_id=str(number), identity_hash=f"revision-{number}"
         )
 
@@ -201,7 +201,7 @@ def test_unknown_canonical_or_member_cannot_bridge_clusters(factory):
         approve_match(known, unknown_product)
     product = factory(product=True, attributes={"storage_gb": 256})
     unknown_member = factory(attributes={"storage_gb": ""})
-    SourceVariant.objects.filter(pk=unknown_member.pk).update(product=product)
+    RetailerVariant.objects.filter(pk=unknown_member.pk).update(product=product)
     with pytest.raises(ValidationError):
         approve_match(known, product)
 
@@ -471,7 +471,7 @@ def test_undo_rejects_newer_decisions_or_changed_state(factory):
         undo_decision(first)
     other = factory()
     decision = approve_match(other, product)
-    SourceVariant.objects.filter(pk=other.pk).update(status="changed")
+    RetailerVariant.objects.filter(pk=other.pk).update(status="changed")
     with pytest.raises(ValidationError):
         undo_decision(decision)
 
@@ -482,13 +482,13 @@ def test_merge_conflict_is_atomic_and_valid_merge_undo_keeps_fk_history(factory,
     variant = factory()
     prior = approve_match(variant, source, actor=staff)
     incompatible = factory(attributes={"storage_gb": 512})
-    SourceVariant.objects.filter(pk=incompatible.pk).update(product=source)
+    RetailerVariant.objects.filter(pk=incompatible.pk).update(product=source)
     with pytest.raises(ValidationError):
         merge_products(source, target, actor=staff)
     variant.refresh_from_db()
     source.refresh_from_db()
     assert variant.product_id == source.pk and source.is_active
-    SourceVariant.objects.filter(pk=incompatible.pk).update(product=None)
+    RetailerVariant.objects.filter(pk=incompatible.pk).update(product=None)
     records = merge_products(source, target, actor=staff)
     variant.refresh_from_db()
     prior.refresh_from_db()
@@ -592,7 +592,7 @@ def test_undo_restores_the_previously_active_training_label(factory):
 def test_missing_optional_input_does_not_hide_corrupt_existing_cluster(factory):
     product = factory(product=True, attributes={"ram_gb": ""})
     first, second = factory(attributes={"ram_gb": 8}), factory(attributes={"ram_gb": 12})
-    SourceVariant.objects.filter(pk__in=[first.pk, second.pk]).update(product=product)
+    RetailerVariant.objects.filter(pk__in=[first.pk, second.pk]).update(product=product)
     incoming = factory(attributes={"ram_gb": ""})
     with pytest.raises(ValidationError):
         approve_match(incoming, product)

@@ -11,7 +11,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from catalog.models import Category, CrawlRun, ProductPage, SiteSuggestion, Source, Store
+from catalog.models import Category, CrawlRun, RetailerProductPage, SiteSuggestion, Source, Store
 from ingestion.tasks import crawl_due_sources
 
 pytestmark = pytest.mark.django_db
@@ -104,7 +104,7 @@ def test_retired_public_registration_redirects_without_creating_records(
     suggestion.refresh_from_db()
     assert suggestion.status == "pending" and suggestion.source_id is None
     assert not Source.objects.exists() and not Store.objects.exists()
-    assert not CrawlRun.objects.exists() and not ProductPage.objects.exists()
+    assert not CrawlRun.objects.exists() and not RetailerProductPage.objects.exists()
     page = soup(client.get(reverse("home")))
     assert not page.select_one(f'a[href="{reverse("site_suggest")}"]')
 
@@ -215,7 +215,7 @@ def test_approval_creates_due_source_once_and_existing_scheduler_can_claim_it(
     assert source.adapter == "jsonld" and source.interval_minutes == 360
     assert source.config["defaults"] == {"category": category.slug}
     assert source.config["respect_robots"] is True
-    assert not CrawlRun.objects.exists() and not ProductPage.objects.exists()
+    assert not CrawlRun.objects.exists() and not RetailerProductPage.objects.exists()
     rejection = client.post(
         reverse("reject_site", args=[suggestion.pk]), {"reason": "درخواست کهنه پس از تأیید"}
     )

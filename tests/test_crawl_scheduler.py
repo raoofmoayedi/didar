@@ -15,10 +15,10 @@ from catalog.models import (
     CrawlRun,
     Offer,
     PageSnapshot,
-    PriceObservation,
+    PriceRecord,
+    RetailerVariant,
     ReviewTask,
     Source,
-    SourceVariant,
     Store,
 )
 from ingestion.services import ingest_record
@@ -155,7 +155,7 @@ def test_real_local_http_ingestion_delivers_bounded_variants_to_matching(
     assert outside.pk not in deliveries[0]["variant_ids"]
     assert PageSnapshot.objects.filter(page__source=scheduler_source).count() == 2
     assert (
-        PriceObservation.objects.filter(offer__variant__page__source=scheduler_source).count() == 2
+        PriceRecord.objects.filter(offer__variant__page__source=scheduler_source).count() == 2
     )
     assert (
         Offer.objects.filter(variant__page__source=scheduler_source, price_toman=50000000).count()
@@ -188,7 +188,7 @@ def test_matching_dispatch_failure_is_visible_without_recrawling(scheduler_sourc
     assert run.status == "partial" and any(
         error.get("stage") == "matching_dispatch" for error in run.errors
     )
-    assert SourceVariant.objects.filter(status="unmatched").count() == 1
+    assert RetailerVariant.objects.filter(status="unmatched").count() == 1
 
 
 @pytest.mark.django_db
@@ -338,7 +338,7 @@ def test_expired_worker_cannot_persist_after_takeover(scheduler_source):
     )
     with pytest.raises(CrawlLeaseLost):
         ingest_record(scheduler_source, inline_record(scheduler_source))
-    assert not SourceVariant.objects.exists() and not PageSnapshot.objects.exists()
+    assert not RetailerVariant.objects.exists() and not PageSnapshot.objects.exists()
 
 
 @pytest.mark.django_db
@@ -360,8 +360,8 @@ def test_review_and_human_decisions_are_not_requeued_by_backlog_recovery(
 ):
     review = ingest_record(scheduler_source, inline_record(scheduler_source, "review"))[0]
     human = ingest_record(scheduler_source, inline_record(scheduler_source, "human"))[0]
-    SourceVariant.objects.filter(pk=review.pk).update(status="review")
-    SourceVariant.objects.filter(pk=human.pk).update(human_verified=True)
+    RetailerVariant.objects.filter(pk=review.pk).update(status="review")
+    RetailerVariant.objects.filter(pk=human.pk).update(human_verified=True)
     scheduler_source.next_crawl_at = timezone.now() + timedelta(days=1)
     scheduler_source.save(update_fields=["next_crawl_at"])
     dispatch = Mock()

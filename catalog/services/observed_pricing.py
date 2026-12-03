@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from catalog.colors import color_matches, filter_color
 from catalog.condition import public_condition_filter
-from catalog.models import BaseProduct, Category, MatchLabel, Offer, SourceVariant
+from catalog.models import CatalogProduct, Category, MatchLabel, Offer, RetailerVariant
 from catalog.profiles import (
     UNKNOWN,
     authenticity_attributes,
@@ -46,7 +46,7 @@ def public_observed_offers(
 
     Old, unavailable, noncash and unreviewed records remain inspectable. Future
     timestamps beyond the existing five-minute tolerance are not observations
-    we can reliably present. Unlinked rows carry no claim about a BaseProduct.
+    we can reliably present. Unlinked rows carry no claim about a CatalogProduct.
     Positive prices are required by default; include_unpriced also exposes
     unavailable or unpriced options for a public listing's variant selector.
     """
@@ -109,7 +109,7 @@ def public_observed_offer_subset(*, now=None, **filters):
     if not product_ids:
         return candidates
     visible_ids = tuple(
-        BaseProduct.objects.filter(live_products(), pk__in=product_ids, is_active=True)
+        CatalogProduct.objects.filter(live_products(), pk__in=product_ids, is_active=True)
         .order_by().values_list("pk", flat=True)
     )
     members = scoped_compatible_variants(visible_ids, visible_categories=True, fresh=True)
@@ -142,7 +142,7 @@ def store_observed_offer_ids(store, *, now=None):
         "variant__product_id"
     ).distinct()
     visible_ids = tuple(
-        BaseProduct.objects.filter(
+        CatalogProduct.objects.filter(
             live_products(), is_active=True, pk__in=Subquery(product_ids)
         ).order_by().values_list("pk", flat=True)
     )
@@ -190,7 +190,7 @@ def _scoped_linked_quotes(product_ids, now):
     if origins is None:
         return None
     visible_ids = tuple(
-        BaseProduct.objects.filter(live_products(), pk__in=product_ids, is_active=True)
+        CatalogProduct.objects.filter(live_products(), pk__in=product_ids, is_active=True)
         .order_by()
         .values_list("pk", flat=True)
     )
@@ -246,7 +246,7 @@ def public_observed_offer(pk):
             return None
         if predecessor == target:
             return current
-        revision = SourceVariant.objects.filter(
+        revision = RetailerVariant.objects.filter(
             pk=predecessor, page_id=revision.page_id, external_id=revision.external_id
         ).first()
         if not revision:
@@ -297,7 +297,7 @@ def replacement_source_offer(product):
     if product.variants.filter(is_current=True).exists():
         return None
     prior_pages = product.variants.filter(is_current=False).order_by().values("page_id")
-    prior_assignment = SourceVariant.objects.filter(
+    prior_assignment = RetailerVariant.objects.filter(
         page_id=OuterRef("variant__page_id"),
         external_id=OuterRef("variant__external_id"),
         revision__lt=OuterRef("variant__revision"),
@@ -426,11 +426,11 @@ def observed_price_quotes(
         # correlated latest-assignment lookup; never filter the lookup itself
         # by product, which would incorrectly fall back to an older assignment.
         prior_pages = (
-            SourceVariant.objects.filter(is_current=False, product_id__in=visible)
+            RetailerVariant.objects.filter(is_current=False, product_id__in=visible)
             .order_by()
             .values("page_id")
         )
-        prior_assignment = SourceVariant.objects.filter(
+        prior_assignment = RetailerVariant.objects.filter(
             page_id=OuterRef("variant__page_id"),
             external_id=OuterRef("variant__external_id"),
             revision__lt=OuterRef("variant__revision"),

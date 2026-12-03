@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from django.utils import timezone
 
-from catalog.models import AIResult, BaseProduct, Category, Source, Store
+from catalog.models import AIResult, CatalogProduct, Category, Source, Store
 from ingestion.identity_evidence import selected_claim
 from ingestion.services import ingest_record
 from matching.llm import (
@@ -98,7 +98,7 @@ def test_full_audit_includes_existing_selected_claims_without_mutating_catalog(
     assert post.called
     variant.refresh_from_db()
     assert variant.attributes == before
-    assert not BaseProduct.objects.exists()
+    assert not CatalogProduct.objects.exists()
 
 
 def test_full_audit_does_not_offer_a_contradiction_of_stored_identity(source, record):
@@ -146,7 +146,7 @@ def test_verified_claims_are_cached_proposals_without_mutating_catalog(
     assert (
         variant.attributes == before
         and variant.product_id is None
-        and BaseProduct.objects.count() == 0
+        and CatalogProduct.objects.count() == 0
     )
 
 
@@ -379,7 +379,7 @@ def test_adjudication_respects_category_identity_with_source_candidates(
     assert (
         payload["variant"]["attributes"]["size"] != payload["candidates"][0]["attributes"]["size"]
     )
-    assert BaseProduct.objects.count() == 0
+    assert CatalogProduct.objects.count() == 0
 
 
 def test_exact_v2_extra_fields_require_selected_valid_labeled_evidence(source, record):

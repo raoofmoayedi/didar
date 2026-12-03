@@ -16,7 +16,7 @@ from django.utils import timezone
 from catalog.colors import color_matches, filter_color, normalize_color
 from catalog.comparison_identity import NON_IPHONE_PHONE_COMPARISON_CONTRACT, is_non_iphone_phone
 from catalog.condition import public_condition, public_condition_filter
-from catalog.models import BaseProduct, Offer, PriceObservation, SourceVariant
+from catalog.models import CatalogProduct, Offer, PriceRecord, RetailerVariant
 from catalog.profiles import REPLICA_PATTERN, normalize_text
 from catalog.registration import assumes_registration, public_registration_filter
 from catalog.services.visibility import (
@@ -128,7 +128,7 @@ def _validated_members(products, *, current_only):
     if not products:
         return {}
     variants = (
-        SourceVariant.objects.filter(product_id__in=products)
+        RetailerVariant.objects.filter(product_id__in=products)
         .select_related("category")
         .only("pk", "product_id", "page_id", "category__slug", "brand", "model", "title", "attributes")
     )
@@ -376,12 +376,12 @@ def price_history(product, *, color="", condition="new", registration=None, know
     # Joining the two sides of its regex/JSON OR to the entire Offer table
     # produces an expensive plan on PostgreSQL, even for a single product.
     # Include historical revisions: the chart must not lose valid old prices.
-    variants = SourceVariant.objects.filter(product_id=product.pk)
+    variants = RetailerVariant.objects.filter(product_id=product.pk)
     if product.attributes.get("identity_contract") == "exact-v2":
         variants = variants.filter(
             pk__in=_exact_member_ids({product.pk: product}, current_only=False)
         )
-    product_is_replica = BaseProduct.objects.filter(
+    product_is_replica = CatalogProduct.objects.filter(
         replica_entity(""), pk=product.pk
     ).exists()
     variant_claim = replica_entity("") | Q(page__title__iregex=REPLICA_PATTERN)
@@ -398,7 +398,7 @@ def price_history(product, *, color="", condition="new", registration=None, know
         variant_id__in=variant_ids,
         variant__product=product,
     )
-    observations = PriceObservation.objects.filter(
+    observations = PriceRecord.objects.filter(
         offer_id__in=list(offers.order_by().values_list("pk", flat=True)),
         price_toman__gt=0,
         availability="in_stock",
@@ -497,7 +497,7 @@ def price_anomalies(product, *, color="", condition="new", registration=None, of
     # Fetch history once; only genuine in-stock observations enter temporal checks.
     recent = {}
     for observation in (
-        PriceObservation.objects.filter(
+        PriceRecord.objects.filter(
             offer_id__in=[offer.pk for offer in offers],
             availability="in_stock",
             price_toman__gt=0,

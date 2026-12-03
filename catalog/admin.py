@@ -54,7 +54,7 @@ class MetadataOnlyAdmin(admin.ModelAdmin):
         return super().changeform_view(request, object_id, form_url, extra_context)
 
 
-@admin.register(models.BaseProduct)
+@admin.register(models.CatalogProduct)
 class ProductAdmin(MetadataOnlyAdmin):
     editable_metadata = ("title", "description", "image_url")
     list_display = ["title", "category", "brand", "is_demo", "is_active"]
@@ -62,7 +62,7 @@ class ProductAdmin(MetadataOnlyAdmin):
     search_fields = ["title", "brand", "model"]
 
 
-@admin.register(models.SourceVariant)
+@admin.register(models.RetailerVariant)
 class VariantAdmin(MetadataOnlyAdmin):
     list_display = ["title", "category", "revision", "status", "human_verified"]
     list_filter = ["status", "category"]
@@ -85,7 +85,7 @@ class FamilyAdmin(MetadataOnlyAdmin):
     list_display = ["title", "category", "brand", "model"]
 
 
-@admin.register(models.ProductPage)
+@admin.register(models.RetailerProductPage)
 class PageAdmin(MetadataOnlyAdmin):
     editable_metadata = ("title",)
     list_display = ["title", "source", "external_id", "last_seen_at"]
@@ -124,7 +124,7 @@ class SnapshotAdmin(ReadOnlyAuditAdmin):
     list_filter = ["parser_version"]
 
 
-@admin.register(models.PriceObservation)
+@admin.register(models.PriceRecord)
 class ObservationAdmin(ReadOnlyAuditAdmin):
     list_display = ["id", "offer", "price_toman", "availability", "observed_at"]
     list_filter = ["availability"]

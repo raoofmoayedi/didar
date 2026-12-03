@@ -4,7 +4,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 
-from catalog.models import BaseProduct, MatchLabel, SourceVariant
+from catalog.models import CatalogProduct, MatchLabel, RetailerVariant
 from catalog.profiles import EXACT_CONTRACT, EXACT_FIELDS, normalize_attributes, normalize_text
 from catalog.source_scope import SOURCE_SCOPE, compatible_source_member, is_source_scoped
 from ingestion.source_scope import source_scope_for_record
@@ -77,7 +77,7 @@ def match_source_group(variant, expected):
     key = scope["key"]
     with transaction.atomic():
         rows = list(
-            SourceVariant.objects.select_for_update(of=("self",))
+            RetailerVariant.objects.select_for_update(of=("self",))
             .filter(
                 Q(product__isnull=True) | Q(product__identity_key=key),
                 page_id=variant.page_id,
@@ -108,7 +108,7 @@ def match_source_group(variant, expected):
         if not any(row.pk == seed.pk for row, _ in members):
             return None
         product = (
-            BaseProduct.objects.select_for_update(of=("self",)).filter(identity_key=key).first()
+            CatalogProduct.objects.select_for_update(of=("self",)).filter(identity_key=key).first()
         )
         if product:
             if (
@@ -137,7 +137,7 @@ def match_source_group(variant, expected):
             attrs = normalize_attributes(
                 seed.category.slug, {**seed.attributes, "identity_contract": EXACT_CONTRACT}
             )
-            product, created = BaseProduct.objects.get_or_create(
+            product, created = CatalogProduct.objects.get_or_create(
                 identity_key=key,
                 defaults={
                     "category": seed.category,

@@ -1,6 +1,6 @@
 from django import forms
 
-from catalog.models import BaseProduct, Category, Source, Store
+from catalog.models import CatalogProduct, Category, Source, Store
 from catalog.profiles import CLOTHING_ATTRIBUTES, LABELS, normalize_text
 from catalog.services.numeric_ranges import RANGE_FIELDS
 from catalog.services.search_registry import BOOLEAN_FIELDS, NUMERIC_SPEC_FIELDS, SPEC_FIELDS
@@ -161,13 +161,13 @@ class OfferFilterForm(forms.Form):
 class ReportForm(forms.Form):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["product"].queryset = BaseProduct.objects.filter(
+        self.fields["product"].queryset = CatalogProduct.objects.filter(
             live_products(), is_active=True
         )
         self.fields["store"].queryset = Store.objects.filter(live_data(), is_active=True)
 
     product = forms.ModelChoiceField(
-        queryset=BaseProduct.objects.filter(is_active=True),
+        queryset=CatalogProduct.objects.filter(is_active=True),
         required=False,
         widget=forms.HiddenInput,
     )

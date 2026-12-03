@@ -37,7 +37,7 @@ def staff_catalog(client):
         "variants": [{"external_id": "test-sku", "price": None}],
     }
     variant = ingest_record(source, record)[0]
-    product = models.BaseProduct.objects.create(
+    product = models.CatalogProduct.objects.create(
         category=category,
         title=record["title"],
         brand=record["brand"],

@@ -19,7 +19,7 @@ from catalog.comparison_identity import (
     normalize_package_type,
 )
 from catalog.exact_identity import EXACT_CONTRACT
-from catalog.models import BaseProduct, SourceVariant
+from catalog.models import CatalogProduct, RetailerVariant
 from catalog.profiles import UNKNOWN, normalize_brand, normalize_gtin, normalize_text
 from ingestion.macbook_evidence import selected_macbook_facts
 from ingestion.retailer_claims import explicit_package
@@ -166,7 +166,7 @@ def _source_proof(variant, identity=None):
 
 def _candidate_rows(variant, identity):
     return (
-        SourceVariant.objects.filter(
+        RetailerVariant.objects.filter(
             category_id=variant.category_id,
             brand__iexact=identity.brand,
             model__iexact=identity.model,
@@ -193,7 +193,7 @@ def _exact_peers(variant, identity):
 
 def _catalog_candidates(variant, identity):
     """Find exact canonical products, including complete legacy records needing review."""
-    products = BaseProduct.objects.filter(
+    products = CatalogProduct.objects.filter(
         category_id=variant.category_id,
         brand__iexact=identity.brand,
         model__iexact=identity.model,
@@ -241,7 +241,7 @@ def _source_review_candidates(variant):
     if brand in UNKNOWN or model in UNKNOWN:
         return []
     rows = (
-        SourceVariant.objects.filter(
+        RetailerVariant.objects.filter(
             category_id=variant.category_id,
             brand__iexact=brand,
             is_current=True,
@@ -375,7 +375,7 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
     ids = sorted({variant.pk, *peer_ids})
     with transaction.atomic():
         locked_rows = list(
-            SourceVariant.objects.select_for_update(of=("self",))
+            RetailerVariant.objects.select_for_update(of=("self",))
             .filter(pk__in=ids)
             .select_related("category", "page__source__store")
             .order_by("pk")
@@ -412,7 +412,7 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
         # An already confirmed exact-v2 product may retain its historical key.
         target_key = products[0].identity_key if products else identity.key
         existing = (
-            BaseProduct.objects.select_for_update(of=("self",))
+            CatalogProduct.objects.select_for_update(of=("self",))
             .filter(identity_key=target_key)
             .select_related("category")
             .first()
@@ -428,7 +428,7 @@ def _commit_exact_group(variant, identity, peer_ids, products, expected, evidenc
             evidence["exact_peer_ids"] = [row.pk for row in members]
             evidence["independent_store_count"] = len({row.page.source.store_id for row in members})
         attrs = canonical_attributes(identity, [exact_identity_for(row) for row in members])
-        product = existing or BaseProduct(
+        product = existing or CatalogProduct(
             category=locked.category,
             brand=identity.brand,
             model=identity.model,
