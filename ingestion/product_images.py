@@ -40,7 +40,10 @@ def _image_key(url):
 def cached_image_file(url):
     if not isinstance(url, str) or not url:
         return None
-    key = _image_key(url)
+    return cached_original_for_key(_image_key(url))
+
+
+def cached_original_for_key(key):
     candidates = [image_file(key, ext) for ext in CONTENT_TYPES]
     files = [path for path in candidates if path.is_file()]
     return max(files, key=lambda path: path.stat().st_mtime, default=None)
@@ -91,6 +94,11 @@ def _store_image(url, payload):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+    # If image downloads are enabled in the future, derive the card version
+    # during ingestion, never synchronously in a browser request.
+    from .product_thumbnails import build_thumbnail
+
+    build_thumbnail(destination)
 
 
 def cache_source_images(source):

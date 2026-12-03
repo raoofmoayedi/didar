@@ -14,9 +14,10 @@ def safe_http_url(value):
 
 
 @register.filter
-def visual_image_url(product):
+def visual_image_url(product, thumbnail=False):
     return display_image_url(
-        getattr(product, "display_image_url", getattr(product, "image_url", ""))
+        getattr(product, "display_image_url", getattr(product, "image_url", "")),
+        thumbnail=bool(thumbnail),
     )
 
 

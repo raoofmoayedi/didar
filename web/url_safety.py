@@ -43,7 +43,7 @@ def safe_http_url(value):
     return value
 
 
-def display_image_url(value):
+def display_image_url(value, thumbnail=False):
     """Prefer the locally downloaded original photo while retaining its source URL."""
     from ingestion.product_images import cached_image_file
 
@@ -52,5 +52,11 @@ def display_image_url(value):
         return ""
     cached = cached_image_file(url)
     if cached:
+        if thumbnail:
+            from ingestion.product_thumbnails import cached_thumbnail_file
+
+            derivative = cached_thumbnail_file(cached)
+            if derivative:
+                return reverse("product_thumbnail", args=[cached.stem, derivative[0]])
         return reverse("product_image", args=[cached.stem, cached.suffix[1:]])
     return url

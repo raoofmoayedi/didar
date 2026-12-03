@@ -86,7 +86,8 @@ from catalog.services.visibility import (
     scoped_compatible_variants,
 )
 from ingestion.monitoring import crawl_health
-from ingestion.product_images import CONTENT_TYPES, image_file
+from ingestion.product_images import CONTENT_TYPES, cached_original_for_key, image_file
+from ingestion.product_thumbnails import thumbnail_file
 from web.browse_cache import cached_home_catalog, public_browse_cache
 from web.forms import QUERY_FILTER_FIELDS, OfferFilterForm, ReportForm, ReviewQueueForm, SearchForm
 from web.url_safety import display_image_url, safe_http_url, source_product_url
@@ -277,6 +278,21 @@ def product_image(request, key, extension):
         raise Http404("تصویر در دسترس نیست.") from error
     response = FileResponse(stream, content_type=CONTENT_TYPES[extension])
     response["Cache-Control"] = "public, max-age=3600"
+    return response
+
+
+@require_safe
+def product_thumbnail(request, key, version):
+    try:
+        stream = thumbnail_file(key, version).open("rb")
+    except FileNotFoundError:
+        original = cached_original_for_key(key)
+        if original is None:
+            raise Http404("Image unavailable") from None
+        # A client might have cached HTML while a derivative was moved/removed.
+        return redirect("product_image", key=key, extension=original.suffix[1:])
+    response = FileResponse(stream, content_type="image/webp")
+    response["Cache-Control"] = "public, max-age=31536000, immutable"
     return response
 
 

@@ -27,6 +27,11 @@ urlpatterns = [
         views.product_image,
         name="product_image",
     ),
+    re_path(
+        r"^product-thumbnails/(?P<key>[0-9a-f]{64})/(?P<version>[0-9a-f]{16})\.webp$",
+        views.product_thumbnail,
+        name="product_thumbnail",
+    ),
     path("search/", views.search, name="search"),
     path("category/<slug:category_slug>/", views.search, name="category"),
     path("product/<int:pk>/", views.product_detail, name="product"),
