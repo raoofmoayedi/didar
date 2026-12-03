@@ -579,12 +579,12 @@ def search_filter_chips(form, products):
     return chips
 
 
-def _search_facets(current_category):
+def _search_facets(category_ids=()):
     # Facets depend on catalog visibility, not the user's query. Reuse the
     # same public metadata briefly across different searches.
     policy = (
         (
-            current_category.pk if current_category else None,
+            tuple(sorted(category_ids)),
             settings.CATALOG_DEMO_ENABLED,
             settings.CATALOG_CLOTHING_ENABLED,
             settings.CATALOG_NETWORK_ENABLED,
@@ -602,9 +602,9 @@ def _search_facets(current_category):
         return facets
     brands = BaseProduct.objects.filter(public_catalog_products(), is_active=True)
     source_brands = public_observed_offers(unlinked_only=True)
-    if current_category:
-        brands = brands.filter(category=current_category)
-        source_brands = source_brands.filter(variant__category=current_category)
+    if category_ids:
+        brands = brands.filter(category_id__in=category_ids)
+        source_brands = source_brands.filter(variant__category_id__in=category_ids)
     brand_names = set(brands.order_by().values_list("brand", flat=True).distinct())
     brand_names.update(source_brands.order_by().values_list("variant__brand", flat=True).distinct())
     brand_labels = {}
@@ -617,8 +617,8 @@ def _search_facets(current_category):
         page__source__enabled=True,
         page__source__store_id=OuterRef("pk"),
     )
-    if current_category:
-        variants = variants.filter(category=current_category)
+    if category_ids:
+        variants = variants.filter(category_id__in=category_ids)
     else:
         variants = variants.filter(catalog_categories("category__"))
     stores = list(
@@ -637,12 +637,28 @@ def search(request, category_slug=None):
     current_category = Category.objects.filter(
         catalog_categories(), slug=category_slug or request.GET.get("category", "")
     ).first()
-    brand_labels, category_stores = _search_facets(current_category)
+    # A natural-language or model query can already establish the category
+    # even though the visitor did not select one in the form.
+    category_ids = (current_category.pk,) if current_category else ()
+    if not category_ids:
+        inferred = getattr(products, "search_filters", {}).get("category")
+        if inferred:
+            category_ids = tuple(
+                Category.objects.filter(catalog_categories(), slug=inferred).values_list(
+                    "pk", flat=True
+                )
+            )
+        elif page is not None and request.GET.get("q", "").strip():
+            category_ids = tuple(sorted(
+                {product.category_id for product in products}
+                | {offer.variant.category_id for offer in products.source_offers}
+            ))
+    brand_labels, category_stores = _search_facets(category_ids)
     brands = list(brand_labels.values())
     selected_brand = (form["brand"].value() or "").strip()
     selected_key = normalize_search_brand(selected_brand)
     selected_brand = brand_labels.get(selected_key, selected_brand)
-    # Preserve filters from bookmarked URLs, even when a brand leaves the catalog.
+    # Preserve a user's explicit bookmarked filter even if it is not a facet.
     brand_options = brands
     if selected_brand and selected_key not in brand_labels:
         brand_options = [selected_brand, *brands]

@@ -140,6 +140,9 @@ def test_brand_filter_uses_public_store_listings_in_each_category(client, pendin
     for route, params, expected_brands in (
         (reverse("category", args=["phone"]), {}, ["", "Samsung", "Xiaomi"]),
         (reverse("search"), {"category": "laptop"}, ["", "ASUS"]),
+        (reverse("search"), {"q": "گوشی"}, ["", "Samsung", "Xiaomi"]),
+        (reverse("search"), {"q": "لپ تاپ"}, ["", "ASUS"]),
+        (reverse("search"), {"q": "S24"}, ["", "Samsung", "Xiaomi"]),
         (reverse("search"), {}, ["", "ASUS", "Samsung", "Xiaomi"]),
     ):
         response = client.get(route, params)
@@ -153,6 +156,40 @@ def test_brand_filter_uses_public_store_listings_in_each_category(client, pendin
         "سامسونگ",
     }
     assert response.context["selected_brand"] == "Samsung"
+
+
+def test_brand_facets_follow_every_digital_category_and_inferred_query(client, pending_offer, settings):
+    settings.SEARCH_LLM_ENABLED = False
+    categories = [
+        ("phone", "گوشی", "Samsung"),
+        ("television", "تلویزیون", "VisionBrand"),
+        ("laptop", "لپ تاپ", "NotebookBrand"),
+        ("tablet", "تبلت", "TabletBrand"),
+        ("monitor", "مانیتور", "DisplayBrand"),
+        ("audio", "هدفون", "AudioBrand"),
+        ("watch", "ساعت هوشمند", "WatchBrand"),
+        ("console", "کنسول بازی", "ConsoleBrand"),
+    ]
+    for slug, label, brand in categories[1:]:
+        category = Category.objects.create(slug=slug, name=label)
+        variant = SourceVariant.objects.create(
+            page=pending_offer.variant.page, external_id=slug, category=category,
+            title=f"{label} {brand}", brand=brand, model=f"{brand} test",
+            identity_hash=f"facets-{slug}",
+        )
+        Offer.objects.create(variant=variant, seller=pending_offer.seller, price_toman=30_000_000)
+    for slug, label, brand in categories:
+        for path, params in (
+            (reverse("category", args=[slug]), {}),
+            (reverse("search"), {"q": label}),
+        ):
+            response = client.get(path, params)
+            assert response.status_code == 200
+            assert response.context["brands"] == [brand], (slug, params)
+            assert response.context["brand_options"] == [brand]
+    response = client.get(reverse("search"), {"category": "phone", "brand": "NotebookBrand"})
+    assert response.context["brands"] == ["Samsung"]
+    assert response.context["selected_brand"] == "NotebookBrand"
 
 
 def test_offer_shows_original_store_specifications(client, pending_offer):
