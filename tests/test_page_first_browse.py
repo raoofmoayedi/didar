@@ -110,16 +110,65 @@ def test_sql_source_pages_match_full_sort_order_and_independent_page_numbers(bro
 
 
 def test_html_browse_counts_and_page_items_match_existing_search_api(client, browse_market):
-    page = client.get("/category/phone/", {"page": 2, "offer_page": 2})
-    assert page.status_code == 200
+    from bs4 import BeautifulSoup
+
     expected = search_products("", category="phone")
-    assert page.context["result_count"] == len(expected)
-    assert page.context["total_result_count"] == len(expected) + len(expected.source_offers)
-    assert page.context["source_display_count"] == len(expected.source_offers)
-    assert [p.pk for p in page.context["page_obj"]] == [p.pk for p in expected[12:24]]
-    assert [o.pk for o in page.context["source_display_page"]] == [
-        o.pk for o in expected.source_offers[12:24]
-    ]
+    expected_items = [*expected, *expected.source_offers]
+    # Every result belongs to exactly one page, including the boundary at
+    # which canonical products end and unmatched offers begin.
+    actual = []
+    for number in range(1, 7):
+        page = client.get("/category/phone/", {"page": number})
+        assert page.status_code == 200
+        assert page.context["result_count"] == len(expected)
+        assert page.context["total_result_count"] == len(expected_items)
+        assert page.context["source_display_count"] == len(expected.source_offers)
+        assert page.context["catalog_page"].paginator.count == len(expected_items)
+        assert list(page.context["catalog_page"]) == expected_items[(number - 1) * 12:number * 12]
+        actual.extend(page.context["catalog_page"])
+        html = BeautifulSoup(page.content, "html.parser")
+        assert len(html.select(".search-grid")) == 1
+        assert len(html.select("nav.pagination")) == 1
+        assert "\u0635\u0641\u062d\u0647" in html.select_one("nav.pagination").get_text()
+        assert "\u0646\u0645\u0627\u06cc\u0634" in html.select_one(".results-bar").get_text()
+        assert len(html.select(".search-grid article.product-card")) == len(page.context["catalog_page"])
+        assert not html.select("#source-results")
+    assert actual == expected_items
+
+    boundary = client.get("/category/phone/", {"page": 4})
+    assert len(boundary.context["page_obj"]) == 2
+    assert len(boundary.context["source_display_page"]) == 10
+    legacy = client.get("/category/phone/", {"offer_page": 2})
+    assert legacy.context["catalog_page"].number == (len(expected) + 12) // 12 + 1
+    # Explicit page is the sole navigation state; the old parameter cannot
+    # show another independent page beneath it.
+    both = client.get("/category/phone/", {"page": 2, "offer_page": 2})
+    assert list(both.context["catalog_page"]) == expected_items[12:24]
+
+
+@pytest.mark.parametrize("sort", ["price_asc", "price_desc"])
+def test_unified_search_sort_across_both_card_types(client, browse_market, sort):
+    from bs4 import BeautifulSoup
+
+    reference = search_products("", category="phone", sort=sort)
+    expected = [*reference, *reference.source_offers]
+
+    def amount(item):
+        return item.display_price if isinstance(item, BaseProduct) else item.price_toman
+
+    direction = 1 if sort == "price_asc" else -1
+    expected.sort(key=lambda item: (amount(item) is None, direction * (amount(item) or 0)))
+    actual = []
+    for number in range(1, 7):
+        response = client.get("/search/", {"category": "phone", "sort": sort, "page": number})
+        assert response.status_code == 200
+        page = response.context["catalog_page"]
+        actual.extend(page)
+        assert page.paginator.count == len(expected)
+        soup = BeautifulSoup(response.content, "html.parser")
+        assert len(soup.select("nav.pagination")) == 1
+        assert len(soup.select(".search-grid article.product-card")) == len(page)
+    assert actual == expected
 
 
 def test_text_search_skips_price_validation_for_rejected_products(browse_market, monkeypatch):

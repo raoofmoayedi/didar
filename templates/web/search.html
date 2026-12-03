@@ -3,7 +3,7 @@
 {% block body_class %}catalog-page{% endblock %}
 {% block content %}
 <nav class="breadcrumbs"><a href="{% url 'home' %}">دیدار</a><span>/</span><span>{% if current_category %}{{ current_category.name }}{% else %}همهٔ محصولات{% endif %}</span></nav>
-<div class="section-heading search-heading"><div><h1>{% if request.GET.q %}نتایج «{{ request.GET.q }}»{% elif current_category %}{{ current_category.name }}{% else %}کاتالوگ محصولات{% endif %}</h1><p>{{ display_total_result_count|fa }} نتیجه {% if source_display_page.paginator.count %}· {{ source_display_page.paginator.count|fa }} محصول از فروشگاه‌ها{% endif %}{% if current_category %} در {{ current_category.name }}{% endif %}</p></div></div>
+<div class="section-heading search-heading"><div><h1>{% if request.GET.q %}نتایج «{{ request.GET.q }}»{% elif current_category %}{{ current_category.name }}{% else %}کاتالوگ محصولات{% endif %}</h1><p>{{ display_total_result_count|fa }} نتیجه{% if current_category %} در {{ current_category.name }}{% endif %}</p></div></div>
 {% include 'web/query_filters.html' %}
 {% if category_stores %}<div class="section-tabs" aria-label="فروشگاه‌های این دسته"><span>فروشگاه‌های این دسته:</span>{% for store in category_stores %}<a href="{% url 'store' store.slug %}">{{ store.name }}</a>{% endfor %}</div>{% endif %}
 <button id="filters-toggle" class="button secondary filters-toggle" type="button" hidden aria-controls="search-filters" aria-expanded="true">فیلتر و مرتب‌سازی</button><div class="search-layout"><aside id="search-filters" class="filter-panel"><div class="filter-heading"><h2>فیلترها</h2><a href="{% if current_category %}{% url 'category' current_category.slug %}{% else %}{% url 'search' %}{% endif %}">پاک‌کردن</a></div><form action="{% url 'search' %}" method="get" class="stack-form">
@@ -21,27 +21,20 @@
 {% if effective_sort == 'rating' and display_total_result_count and not has_ratings %}<p class="muted">هنوز امتیازی برای این نتایج ثبت نشده است؛ نمایش بر اساس ارتباط با جست‌وجو.</p>{% endif %}
 {% if form.errors %}<div class="notice error"><strong>فیلترها را اصلاح کنید.</strong>{{ form.errors }}</div>{% endif %}
 {% if model_query and result_count %}<div class="notice">ظرفیت و مشخصات نسخهٔ مورد نظر را در جزئیات محصول بررسی کنید.</div>{% endif %}
-{% if result_count %}<div class="results-bar"><span>نمایش {{ page_obj.start_index|fa }} تا {{ page_obj.end_index|fa }} از {{ result_count|fa }} محصول</span></div>{% endif %}
+{% if display_total_result_count %}<div class="results-bar"><span>نمایش {{ catalog_page.start_index|fa }} تا {{ catalog_page.end_index|fa }} از {{ display_total_result_count|fa }} محصول</span></div>{% endif %}
 <div class="product-grid search-grid">
-{% for item in page_obj %}{% include 'web/product_card.html' %}{% empty %}
-{% if not source_display_page.paginator.count %}
+{% for card in catalog_cards %}
+  {% if card.kind == 'product' %}{% include 'web/product_card.html' with item=card.item %}
+  {% elif card.kind == 'clothing' %}{% include 'web/clothing_group_card.html' with group=card.item %}
+  {% else %}{% include 'web/source_offer_card.html' with offer=card.item %}{% endif %}
+{% empty %}
 <div class="empty-state"><svg aria-hidden="true"><use href="#icon-search"></use></svg>
 {% if model_query %}<h2>مدل دقیق پیدا نشد</h2><p>برای «{{ form.q.value }}» با فیلترهای فعلی کالایی در کاتالوگ پیدا نشد. املای مدل و فیلترها را بررسی کنید؛ این نتیجه به معنی ناموجود بودن در بازار نیست.</p>
 {% else %}<h2>محصولی پیدا نشد</h2><p>نام مدل را کوتاه‌تر بنویسید یا بازهٔ قیمت و برند را تغییر دهید.</p>{% endif %}
-<a class="button secondary" href="{% url 'search' %}">دیدن همهٔ محصولات</a></div>{% endif %}{% endfor %}
-</div>{% include 'web/pagination.html' %}
-{% if source_display_page.paginator.count %}
-<section aria-labelledby="source-search-results" id="source-results">
-  <h2 id="source-search-results" class="sr-only">محصولات دیگر</h2>
-  <div class="product-grid search-grid">
-    {% for item in source_display_page %}
-      {% if item.is_clothing_group %}{% include 'web/clothing_group_card.html' with group=item %}
-      {% else %}{% include 'web/source_offer_card.html' with offer=item %}{% endif %}
-    {% endfor %}
-  </div>
-  {% if source_display_page.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی محصولات">{% if source_display_page.has_previous %}<a href="?{% querystring offer_page=source_display_page.previous_page_number source_group_page=None %}#source-results">→ قبلی</a>{% endif %}<span>صفحهٔ {{ source_display_page.number|fa }} از {{ source_display_page.paginator.num_pages|fa }}</span>{% if source_display_page.has_next %}<a href="?{% querystring offer_page=source_display_page.next_page_number source_group_page=None %}#source-results">بعدی ←</a>{% endif %}</nav>{% endif %}
-</section>
-{% endif %}
+<a class="button secondary" href="{% url 'search' %}">دیدن همهٔ محصولات</a></div>
+{% endfor %}
+</div>
+{% if catalog_page.has_other_pages %}<nav class="pagination" aria-label="صفحه‌بندی محصولات">{% if catalog_page.has_previous %}<a href="?{% querystring page=catalog_page.previous_page_number offer_page=None source_group_page=None %}">→ قبلی</a>{% endif %}<span>صفحهٔ {{ catalog_page.number|fa }} از {{ catalog_page.paginator.num_pages|fa }}</span>{% if catalog_page.has_next %}<a href="?{% querystring page=catalog_page.next_page_number offer_page=None source_group_page=None %}">بعدی ←</a>{% endif %}</nav>{% endif %}
 {% if alternatives %}<section aria-labelledby="alternative-models"><div class="section-heading"><div><h2 id="alternative-models">مدل‌های نزدیک</h2><p>این پیشنهادها مدل دقیق درخواستی شما نیستند. فیلترهای انتخاب‌شده روی آن‌ها هم اعمال شده‌اند.</p></div></div><div class="product-grid search-grid">{% for item in alternatives %}{% include 'web/product_card.html' %}{% endfor %}</div></section>{% endif %}
 </section></div>
 {% endblock %}

@@ -9,7 +9,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.core.paginator import Paginator
+from django.core.paginator import Page, Paginator
 from django.db import connection, transaction
 from django.db.models import Avg, Count, Exists, Max, OuterRef, Q, prefetch_related_objects
 from django.http import FileResponse, Http404, HttpResponseRedirect, JsonResponse
@@ -37,7 +37,14 @@ from catalog.models import (
     Store,
 )
 from catalog.profiles import CLOTHING_ATTRIBUTES, LABELS, PROFILES, UNKNOWN, normalize_text
-from catalog.services.browse import attach_browse_prices, browse_product_page, browse_source_pages
+from catalog.services.browse import (
+    PAGE_SIZE,
+    attach_browse_prices,
+    browse_catalog_page,
+    browse_product_page,
+    browse_source_pages,
+    combined_page_number,
+)
 from catalog.services.clothing_groups import (
     ClothingGroup,
     build_clothing_group,
@@ -455,14 +462,67 @@ def _plain_digital_browse(query, data):
     )
 
 
-def _digital_browse_data(request, form, data):
+def _page_subset(items, count, number):
+    paginator = Paginator(range(count), PAGE_SIZE)
+    return Page(items, min(number, paginator.num_pages), paginator)
+
+
+def _ranked_catalog_page(products, sources, request, sort):
+    # Keep the existing canonical/source relevance priority. For an explicit
+    # price/date sort, both kinds of cards must follow the same ordering.
+    items = [*products, *sources]
+
+    def amount(item):
+        if isinstance(item, BaseProduct):
+            return item.display_price
+        if isinstance(item, ClothingGroup):
+            return item.min_price if item.has_eligible_price else item.observed_price
+        return item.price_toman
+
+    if sort in {"price_asc", "price_desc"}:
+        direction = 1 if sort == "price_asc" else -1
+        items.sort(key=lambda item: (amount(item) is None, direction * (amount(item) or 0)))
+    elif sort == "newest":
+        items.sort(
+            key=lambda item: (
+                item.created_at if isinstance(item, BaseProduct)
+                else max(option.offer.last_seen_at for option in item.options)
+                if isinstance(item, ClothingGroup) else item.last_seen_at
+            ),
+            reverse=True,
+        )
+    paginator = Paginator(items, PAGE_SIZE)
+    return paginator.get_page(
+        combined_page_number(
+            request.GET.get("page"),
+            request.GET.get("source_group_page") or request.GET.get("offer_page"),
+            len(products),
+            len(sources),
+        )
+    )
+
+
+def _digital_browse_data(request, form, data, *, unified=False):
     now = timezone.now()
     category = data.get("category", "")
-    page = browse_product_page(category, request.GET.get("page"), now=now)
-    raw, display = browse_source_pages(
-        category, request.GET.get("offer_page"), request.GET.get("source_group_page"), now=now
-    )
+    catalog_page = None
+    if unified:
+        catalog_page, base_items, source_items, base_count, source_count = browse_catalog_page(
+            category,
+            request.GET.get("page"),
+            legacy_source_page=request.GET.get("source_group_page") or request.GET.get("offer_page"),
+            now=now,
+        )
+        page = _page_subset(base_items, base_count, catalog_page.number)
+        raw = display = _page_subset(source_items, source_count, catalog_page.number)
+    else:
+        page = browse_product_page(category, request.GET.get("page"), now=now)
+        raw, display = browse_source_pages(
+            category, request.GET.get("offer_page"), request.GET.get("source_group_page"), now=now
+        )
     products = SearchResults(page.object_list, source_offers=raw.object_list)
+    if catalog_page is not None:
+        products.catalog_page = catalog_page
     products.source_offer_page = raw
     products.source_display_page = display
     products.display_product_page = page
@@ -479,7 +539,7 @@ def _digital_browse_data(request, form, data):
     return form, products, page
 
 
-def search_data(request, category_slug=None, *, page_first=False):
+def search_data(request, category_slug=None, *, page_first=False, unified=False):
     params = request.GET.copy()
     if category_slug is not None:
         params["category"] = get_object_or_404(
@@ -491,7 +551,7 @@ def search_data(request, category_slug=None, *, page_first=False):
     data = form.cleaned_data.copy()
     query = data.pop("q", "")
     if page_first and _plain_digital_browse(query, data):
-        return _digital_browse_data(request, form, data)
+        return _digital_browse_data(request, form, data, unified=unified)
     data["sort"] = data["sort"] if params.get("sort") else None
     products = search_products(query, **data)
     selected_color = getattr(products, "selected_color", "") or normalize_color(data.get("color"))
@@ -515,14 +575,37 @@ def search_data(request, category_slug=None, *, page_first=False):
     for group in products.source_display_groups:
         if isinstance(group, ClothingGroup) and query_string:
             group.url += "&" + query_string
-    products.source_display_page = Paginator(products.source_display_groups, 12).get_page(
-        request.GET.get("source_group_page") or request.GET.get("offer_page")
-    )
-    qualify_offer_images(products.source_offer_page)
     products.display_products = group_verified_clothing(products, **group_options)
-    products.display_product_page = Paginator(products.display_products, 12).get_page(
-        request.GET.get("page")
-    )
+    if unified:
+        catalog_page = _ranked_catalog_page(
+            products.display_products, products.source_display_groups, request,
+            products.effective_sort,
+        )
+        products.catalog_page = catalog_page
+        base_items = [item for item in catalog_page if isinstance(item, BaseProduct)]
+        source_items = [item for item in catalog_page if not isinstance(item, BaseProduct)]
+        representatives = [
+            item.representative if isinstance(item, ClothingGroup) else item
+            for item in source_items
+        ]
+        page = _page_subset(base_items, len(products), catalog_page.number)
+        products.display_product_page = _page_subset(
+            base_items, len(products.display_products), catalog_page.number
+        )
+        products.source_offer_page = _page_subset(
+            representatives, len(products.source_offers), catalog_page.number
+        )
+        products.source_display_page = _page_subset(
+            source_items, len(products.source_display_groups), catalog_page.number
+        )
+    else:
+        products.source_display_page = Paginator(products.source_display_groups, 12).get_page(
+            request.GET.get("source_group_page") or request.GET.get("offer_page")
+        )
+        products.display_product_page = Paginator(products.display_products, 12).get_page(
+            request.GET.get("page")
+        )
+    qualify_offer_images(products.source_offer_page)
     visible = {p.pk: p for p in [*page, *products.display_product_page, *products.alternatives]}
     for product in visible.values():
         product.selected_color = selected_color or getattr(product, "matched_search_color", "")
@@ -660,7 +743,7 @@ def _search_facets(category_ids=()):
 @require_GET
 @public_browse_cache(include_queries=True)
 def search(request, category_slug=None):
-    form, products, page = search_data(request, category_slug, page_first=True)
+    form, products, page = search_data(request, category_slug, page_first=True, unified=True)
     current_category = Category.objects.filter(
         catalog_categories(), slug=category_slug or request.GET.get("category", "")
     ).first()
@@ -699,6 +782,15 @@ def search(request, category_slug=None):
     result_count = products.display_product_page.paginator.count if page is not None else 0
     source_count = products.source_offer_page.paginator.count if page is not None else 0
     source_display_count = products.source_display_page.paginator.count if page is not None else 0
+    catalog_page = getattr(products, "catalog_page", None)
+    catalog_cards = [
+        {
+            "kind": "product" if isinstance(item, BaseProduct)
+            else "clothing" if isinstance(item, ClothingGroup) else "offer",
+            "item": item,
+        }
+        for item in (catalog_page or ())
+    ]
     return render(
         request,
         "web/search.html",
@@ -707,6 +799,8 @@ def search(request, category_slug=None):
             "effective_sort": getattr(products, "effective_sort", "relevance"),
             "has_ratings": any(getattr(p, "rating_count", 0) for p in products),
             "page_obj": getattr(products, "display_product_page", page),
+            "catalog_page": catalog_page,
+            "catalog_cards": catalog_cards,
             "result_count": result_count,
             "total_result_count": (page.paginator.count if page is not None else 0) + source_count,
             "source_offer_page": getattr(products, "source_offer_page", None),
